@@ -393,7 +393,7 @@ class GoogleKeyPoolTest {
         val keysRaw = "AIzaKeyOne00001\nAIzaKeyTwo00002"
         val setting = ProviderSetting.Google(apiKey = keysRaw, keyRotationMode = KeyRotationMode.SEQUENTIAL)
 
-        // Exhaust Hydrogen on Key 1 -> degrades within Key 1 to 3.8 Flash (no cross-key jump!)
+        // Exhaust Hydrogen on Key 1 -> switches across keys to Key 2 Hydrogen (strong-model-first!)
         val firstResult = provider.generateText(
             setting,
             listOf(UIMessage.user("hi")),
@@ -401,22 +401,27 @@ class GoogleKeyPoolTest {
         )
         assertEquals("AIzaKeyOne00001", attemptedPairs[0].first)
         assertTrue("hydrogen" in attemptedPairs[0].second)
-        assertEquals("AIzaKeyOne00001", attemptedPairs[1].first)
-        assertTrue("3.8-flash" in attemptedPairs[1].second)
-        assertEquals(GOOGLE_MODEL_3_8_FLASH, firstResult.model)
+        assertEquals("AIzaKeyTwo00002", attemptedPairs[1].first)
+        assertTrue("hydrogen" in attemptedPairs[1].second)
+        assertEquals(GOOGLE_MODEL_HYDROGEN, firstResult.model)
 
-        // Switching to 3.8 Flash should still use Key 1 cleanly!
+        // Switching to 3.8 Flash: Key 1's 3.8 bucket is still READY despite Hydrogen RPD exhaustion
         provider.generateText(
             setting,
             listOf(UIMessage.user("hi again")),
             TextGenerationParams(model = chatModel, sessionId = "s-38"),
         )
-        assertEquals("AIzaKeyOne00001", attemptedPairs[2].first)
+        provider.generateText(
+            setting,
+            listOf(UIMessage.user("hi third")),
+            TextGenerationParams(model = chatModel, sessionId = "s-38-2"),
+        )
+        assertTrue(attemptedPairs.drop(2).any { it.first == "AIzaKeyOne00001" && "3.8-flash" in it.second })
 
         val snapshot1 = KeyPoolMonitor.inspectPool(keysRaw).first { it.key == "AIzaKeyOne00001" }
         assertEquals(KeyCooldownReason.RPD_EXHAUSTED, snapshot1.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]?.reason)
         assertEquals(KeyCooldownReason.READY, snapshot1.bucketUsage[GoogleQuotaBucket.GEMINI_3_8]?.reason)
-        assertEquals(2, snapshot1.bucketUsage[GoogleQuotaBucket.GEMINI_3_8]?.used)
+        assertEquals(1, snapshot1.bucketUsage[GoogleQuotaBucket.GEMINI_3_8]?.used)
         assertEquals(0, snapshot1.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]?.used)
     }
 
@@ -506,7 +511,37 @@ class GoogleKeyPoolTest {
     }
 
     @Test
-    fun `same key degrades hydrogen to 3_8 then 3_6 on 60s RPM cooldown without jumping to key 2`() {
+    fun `consecutive requests rotate keys round-robin on the same strong model`() {
+        val keysRaw = "key-1\nkey-2\nkey-3"
+        val t0 = 1_760_000_000_000L
+
+        val first = KeyCooldownTracker.nextGoogleCandidate(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0)
+        val second = KeyCooldownTracker.nextGoogleCandidate(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0 + 100L)
+        val third = KeyCooldownTracker.nextGoogleCandidate(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0 + 200L)
+        val fourth = KeyCooldownTracker.nextGoogleCandidate(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0 + 300L)
+
+        assertEquals(
+            listOf(
+                GoogleDispatchCandidate("key-1", GOOGLE_MODEL_HYDROGEN),
+                GoogleDispatchCandidate("key-2", GOOGLE_MODEL_HYDROGEN),
+                GoogleDispatchCandidate("key-3", GOOGLE_MODEL_HYDROGEN),
+                GoogleDispatchCandidate("key-1", GOOGLE_MODEL_HYDROGEN),
+            ),
+            listOf(first, second, third, fourth),
+        )
+
+        // Same-request failover retry (non-empty excluded) reuses current offset and moves to next healthy key
+        val failover = KeyCooldownTracker.nextGoogleCandidate(
+            keysRaw = keysRaw,
+            requestedModelId = GOOGLE_MODEL_HYDROGEN,
+            excluded = setOf(fourth!!),
+            now = t0 + 350L,
+        )
+        assertEquals(GoogleDispatchCandidate("key-2", GOOGLE_MODEL_HYDROGEN), failover)
+    }
+
+    @Test
+    fun `strong model first rotates across healthy keys before degrading to 3_8 and 3_6`() {
         val keysRaw = "key-1\nkey-2\nkey-3"
         val t0 = 1_760_000_000_000L
         val rpmBody = """{"error":{"code":429,"details":[{"retryDelay":"60s"}]}}"""
@@ -516,42 +551,61 @@ class GoogleKeyPoolTest {
             KeyCooldownTracker.planGoogleCandidates(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0).first(),
         )
 
+        // key-1 Hydrogen 冷却 -> 先跨 Key 切到 key-2 Hydrogen，绝不提前降级 3.8
         KeyCooldownTracker.reportGoogleError("key-1", 429, null, rpmBody, GOOGLE_MODEL_HYDROGEN, now = t0)
         assertEquals(
-            GoogleDispatchCandidate("key-1", GOOGLE_MODEL_3_8_FLASH),
+            GoogleDispatchCandidate("key-2", GOOGLE_MODEL_HYDROGEN),
             KeyCooldownTracker.planGoogleCandidates(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0 + 1_000L).first(),
         )
 
-        KeyCooldownTracker.reportGoogleError("key-1", 429, null, rpmBody, GOOGLE_MODEL_3_8_FLASH, now = t0)
+        // 全池 Hydrogen 均冷却 -> 才降级到 3.8 Flash
+        KeyCooldownTracker.reportGoogleError("key-2", 429, null, rpmBody, GOOGLE_MODEL_HYDROGEN, now = t0)
+        KeyCooldownTracker.reportGoogleError("key-3", 429, null, rpmBody, GOOGLE_MODEL_HYDROGEN, now = t0)
+        assertEquals(
+            GoogleDispatchCandidate("key-1", GOOGLE_MODEL_3_8_FLASH),
+            KeyCooldownTracker.planGoogleCandidates(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0 + 2_000L).first(),
+        )
+
+        // 全池 3.8 Flash 也冷却 -> 再降级到 3.6 Flash
+        listOf("key-1", "key-2", "key-3").forEach { key ->
+            KeyCooldownTracker.reportGoogleError(key, 429, null, rpmBody, GOOGLE_MODEL_3_8_FLASH, now = t0)
+        }
         assertEquals(
             GoogleDispatchCandidate("key-1", GOOGLE_MODEL_3_6_FLASH),
-            KeyCooldownTracker.planGoogleCandidates(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0 + 2_000L).first(),
+            KeyCooldownTracker.planGoogleCandidates(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0 + 3_000L).first(),
         )
     }
 
     @Test
-    fun `all 3 primary models short-cooled on key 1 falls back to key 1 3_5 lite and revives hydrogen after 60s`() {
+    fun `all pool primaries short-cooled falls back to first 2 keys 3_5 lite and revives hydrogen after 60s`() {
         val keysRaw = "key-1\nkey-2\nkey-3"
         val t0 = 1_760_000_000_000L
         val rpmBody = """{"error":{"code":429,"details":[{"retryDelay":"60s"}]}}"""
 
-        listOf(GOOGLE_MODEL_HYDROGEN, GOOGLE_MODEL_3_8_FLASH, GOOGLE_MODEL_3_6_FLASH).forEach { model ->
-            KeyCooldownTracker.reportGoogleError("key-1", 429, null, rpmBody, model, now = t0)
+        listOf("key-1", "key-2", "key-3").forEach { key ->
+            listOf(GOOGLE_MODEL_HYDROGEN, GOOGLE_MODEL_3_8_FLASH, GOOGLE_MODEL_3_6_FLASH).forEach { model ->
+                KeyCooldownTracker.reportGoogleError(key, 429, null, rpmBody, model, now = t0)
+            }
         }
 
-        // 1 分钟内全部主力短冷 -> 切 key-1 的 3.5fl 兜底，不跳 key-2
+        // 全池主力短冷 -> 回落前 2 把 Key 的 3.5fl 兜底，绝不使用 key-3
         val duringCooldown = KeyCooldownTracker.planGoogleCandidates(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0 + 5_000L)
-        assertEquals(GoogleDispatchCandidate("key-1", GOOGLE_MODEL_3_5_LITE), duringCooldown.first())
-        assertTrue(duringCooldown.none { it.apiKey == "key-2" && it.modelId == GOOGLE_MODEL_HYDROGEN })
+        assertEquals(
+            listOf(
+                GoogleDispatchCandidate("key-1", GOOGLE_MODEL_3_5_LITE),
+                GoogleDispatchCandidate("key-2", GOOGLE_MODEL_3_5_LITE),
+            ),
+            duringCooldown,
+        )
 
-        // 即使使用 key-1 的 3.5fl 成功，也不解除 key-1 主力的 60s 冷却
+        // 即使使用 key-1 的 3.5fl 成功，也不解除主力的 60s 冷却
         KeyCooldownTracker.reportSuccess("key-1", GOOGLE_MODEL_3_5_LITE, now = t0 + 6_000L)
         assertEquals(
             GoogleDispatchCandidate("key-1", GOOGLE_MODEL_3_5_LITE),
             KeyCooldownTracker.planGoogleCandidates(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0 + 10_000L).first(),
         )
 
-        // 60s 冷却过期后自动复活 key-1 的 Hydrogen
+        // 60s 冷却过期后自动复活 Hydrogen
         assertEquals(
             GoogleDispatchCandidate("key-1", GOOGLE_MODEL_HYDROGEN),
             KeyCooldownTracker.planGoogleCandidates(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0 + 61_000L).first(),
@@ -559,7 +613,7 @@ class GoogleKeyPoolTest {
     }
 
     @Test
-    fun `when active primary key is #3 and all 3 primaries are short-cooled, falls back to #1 3_5 lite without jumping to #4`() {
+    fun `when all pool primaries are exhausted or short-cooled, falls back to first 2 keys 3_5 lite only`() {
         val keysRaw = "key-1\nkey-2\nkey-3\nkey-4"
         val t0 = 1_760_000_000_000L
         val rpdBody = """{"error":{"code":429,"message":"PerDay quota exceeded"}}"""
@@ -571,19 +625,26 @@ class GoogleKeyPoolTest {
                 KeyCooldownTracker.reportGoogleError(key, 429, null, rpdBody, model, now = t0)
             }
         }
-        // #3 处于主力位且 3 档全短冷却（未日满）
-        listOf(GOOGLE_MODEL_HYDROGEN, GOOGLE_MODEL_3_8_FLASH, GOOGLE_MODEL_3_6_FLASH).forEach { model ->
-            KeyCooldownTracker.reportGoogleError("key-3", 429, null, rpmBody, model, now = t0)
+        // #3 和 #4 主力 3 档全部短冷却
+        listOf("key-3", "key-4").forEach { key ->
+            listOf(GOOGLE_MODEL_HYDROGEN, GOOGLE_MODEL_3_8_FLASH, GOOGLE_MODEL_3_6_FLASH).forEach { model ->
+                KeyCooldownTracker.reportGoogleError(key, 429, null, rpmBody, model, now = t0)
+            }
         }
 
         val plan = KeyCooldownTracker.planGoogleCandidates(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0 + 1_000L)
-        assertEquals(GoogleDispatchCandidate("key-1", GOOGLE_MODEL_3_5_LITE), plan.first())
-        assertTrue(plan.none { it.apiKey == "key-4" })
-        assertTrue(plan.none { it.apiKey == "key-3" && it.modelId == GOOGLE_MODEL_3_5_LITE })
+        assertEquals(
+            listOf(
+                GoogleDispatchCandidate("key-1", GOOGLE_MODEL_3_5_LITE),
+                GoogleDispatchCandidate("key-2", GOOGLE_MODEL_3_5_LITE),
+            ),
+            plan,
+        )
+        assertTrue(plan.none { it.apiKey == "key-3" || it.apiKey == "key-4" })
     }
 
     @Test
-    fun `when key 1 all 3 primaries hit RPD_EXHAUSTED, skips key 1 3_5 lite and switches to key 2 hydrogen`() {
+    fun `when key 1 all 3 primaries hit RPD_EXHAUSTED, prioritizes key 2 hydrogen ahead of 3_5 lite`() {
         val keysRaw = "key-1\nkey-2\nkey-3"
         val t0 = 1_760_000_000_000L
         val rpdBody = """{"error":{"code":429,"message":"PerDay quota exceeded"}}"""
@@ -594,7 +655,9 @@ class GoogleKeyPoolTest {
 
         val plan = KeyCooldownTracker.planGoogleCandidates(keysRaw, GOOGLE_MODEL_HYDROGEN, now = t0 + 1_000L)
         assertEquals(GoogleDispatchCandidate("key-2", GOOGLE_MODEL_HYDROGEN), plan.first())
-        assertTrue(plan.none { it.apiKey == "key-1" && it.modelId == GOOGLE_MODEL_3_5_LITE })
+        val firstLiteIdx = plan.indexOfFirst { it.modelId == GOOGLE_MODEL_3_5_LITE }
+        val lastPrimaryIdx = plan.indexOfLast { it.modelId != GOOGLE_MODEL_3_5_LITE }
+        assertTrue(firstLiteIdx > lastPrimaryIdx)
     }
 
     @Test
@@ -704,8 +767,8 @@ class GoogleKeyPoolTest {
             .build()
 
         val provider = GoogleProvider(client)
-        val keysRaw = "key-1\nkey-2"
-        val setting = ProviderSetting.Google(apiKey = keysRaw, keyRotationMode = KeyRotationMode.SEQUENTIAL)
+        val keysRaw = "key-1"
+        val setting = ProviderSetting.Google(apiKey = keysRaw)
         val reasoningHydrogen = hydrogenModel.copy(abilities = listOf(ModelAbility.REASONING))
 
         val genResult = provider.generateText(
@@ -795,11 +858,10 @@ class GoogleKeyPoolTest {
             .build()
 
         val provider = GoogleProvider(client)
-        val keysRaw = "key-1\nkey-2"
+        val keysRaw = "key-1"
         val setting = ProviderSetting.Google(
             apiKey = keysRaw,
             useInteractionsApi = true,
-            keyRotationMode = KeyRotationMode.SEQUENTIAL,
         )
         val reasoningHydrogen = hydrogenModel.copy(abilities = listOf(ModelAbility.REASONING))
 
@@ -868,14 +930,15 @@ class GoogleKeyPoolTest {
     }
 
     @Test
-    fun `streamText fails over on first-token stall timeout and marks stalled model cooling`() = runTest {
-        val attemptedModels = java.util.concurrent.CopyOnWriteArrayList<String>()
+    fun `streamText fails over on first-token stall timeout across keys and marks stalled key cooling`() = runTest {
+        val attemptedPairs = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
         val client = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val req = chain.request()
+                val key = req.header("x-goog-api-key") ?: ""
                 val model = req.url.encodedPath.substringAfter("models/").substringBefore(":")
-                attemptedModels.add(model)
-                if (model == GOOGLE_MODEL_HYDROGEN) {
+                attemptedPairs.add(key to model)
+                if (key == "key-1" && model == GOOGLE_MODEL_HYDROGEN) {
                     try {
                         Thread.sleep(1_500L)
                     } catch (_: InterruptedException) {
@@ -907,24 +970,32 @@ class GoogleKeyPoolTest {
             TextGenerationParams(model = hydrogenModel, sessionId = "s-stall"),
         ).toList()
 
-        assertEquals(listOf(GOOGLE_MODEL_HYDROGEN, GOOGLE_MODEL_3_8_FLASH), attemptedModels)
+        assertEquals(
+            listOf(
+                "key-1" to GOOGLE_MODEL_HYDROGEN,
+                "key-2" to GOOGLE_MODEL_HYDROGEN,
+            ),
+            attemptedPairs,
+        )
         val finishChunk = chunks.filterIsInstance<StreamChunk.Finish>().single()
-        assertEquals(GOOGLE_MODEL_3_8_FLASH, finishChunk.model)
+        assertEquals(GOOGLE_MODEL_HYDROGEN, finishChunk.model)
 
         val snap1 = KeyPoolMonitor.inspectPool(keysRaw).first { it.key == "key-1" }
+        val snap2 = KeyPoolMonitor.inspectPool(keysRaw).first { it.key == "key-2" }
         assertEquals(KeyCooldownReason.SERVER_ERROR, snap1.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]?.reason)
-        assertEquals(1, snap1.bucketUsage[GoogleQuotaBucket.GEMINI_3_8]?.used)
+        assertEquals(1, snap2.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]?.used)
     }
 
     @Test
-    fun `streamText fails over on pre-first-event IOException`() = runTest {
-        val attemptedModels = java.util.concurrent.CopyOnWriteArrayList<String>()
+    fun `streamText fails over on pre-first-event IOException across keys`() = runTest {
+        val attemptedPairs = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
         val client = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val req = chain.request()
+                val key = req.header("x-goog-api-key") ?: ""
                 val model = req.url.encodedPath.substringAfter("models/").substringBefore(":")
-                attemptedModels.add(model)
-                if (model == GOOGLE_MODEL_HYDROGEN) {
+                attemptedPairs.add(key to model)
+                if (key == "key-1") {
                     throw java.io.IOException("connection reset")
                 }
                 val sse = """
@@ -950,7 +1021,13 @@ class GoogleKeyPoolTest {
             TextGenerationParams(model = hydrogenModel, sessionId = "s-io"),
         ).toList()
 
-        assertEquals(listOf(GOOGLE_MODEL_HYDROGEN, GOOGLE_MODEL_3_8_FLASH), attemptedModels)
-        assertEquals(GOOGLE_MODEL_3_8_FLASH, chunks.filterIsInstance<StreamChunk.Finish>().single().model)
+        assertEquals(
+            listOf(
+                "key-1" to GOOGLE_MODEL_HYDROGEN,
+                "key-2" to GOOGLE_MODEL_HYDROGEN,
+            ),
+            attemptedPairs,
+        )
+        assertEquals(GOOGLE_MODEL_HYDROGEN, chunks.filterIsInstance<StreamChunk.Finish>().single().model)
     }
 }
