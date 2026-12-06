@@ -10,6 +10,7 @@ import me.rerere.mediagen.model.MediaGenerationModel
 import me.rerere.mediagen.model.MediaGenerationRequest
 import me.rerere.mediagen.model.MediaGenerationTask
 import me.rerere.mediagen.provider.providers.aliyun.AliyunMediaGenerationProvider
+import me.rerere.mediagen.provider.providers.apimart.ApiMartMediaGenerationProvider
 import me.rerere.mediagen.provider.providers.minimax.MiniMaxMediaGenerationProvider
 import me.rerere.mediagen.provider.providers.openai.OpenAIMediaGenerationProvider
 import me.rerere.mediagen.provider.providers.openrouter.OpenRouterMediaGenerationProvider
@@ -26,6 +27,7 @@ class MediaGenerationManager(
     private val volcengine = VolcengineMediaGenerationProvider(client)
     private val miniMax = MiniMaxMediaGenerationProvider(client)
     private val openRouter = OpenRouterMediaGenerationProvider(client)
+    private val apiMart = ApiMartMediaGenerationProvider(client)
     private val modelsClient = MediaGenerationModelsClient(client)
 
     suspend fun listModels(
@@ -58,7 +60,7 @@ class MediaGenerationManager(
         setting: MediaGenerationProviderSetting,
         model: MediaGenerationModel,
         request: MediaGenerationRequest,
-        interval: Duration = 15.seconds,
+        interval: Duration = 5.seconds,
     ): Flow<MediaGenerationTask> = flow {
         require(interval.isPositive()) { "interval must be positive" }
         val task = create(setting, model, request).getOrThrow()
@@ -75,7 +77,7 @@ class MediaGenerationManager(
         setting: MediaGenerationProviderSetting,
         model: MediaGenerationModel,
         taskId: String,
-        interval: Duration = 15.seconds,
+        interval: Duration = 5.seconds,
     ): Flow<MediaGenerationTask> = flow {
         require(interval.isPositive()) { "interval must be positive" }
         while (true) {
@@ -93,6 +95,7 @@ class MediaGenerationManager(
             is MediaGenerationProviderSetting.Volcengine -> volcengine
             is MediaGenerationProviderSetting.MiniMax -> miniMax
             is MediaGenerationProviderSetting.OpenRouter -> openRouter
+            is MediaGenerationProviderSetting.ApiMart -> apiMart
         }
 
     // 厂商适配器尚未实现该模型的 kind 时返回失败，否则返回 null

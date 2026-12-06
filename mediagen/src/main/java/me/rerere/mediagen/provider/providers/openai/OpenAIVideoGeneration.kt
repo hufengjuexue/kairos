@@ -52,7 +52,7 @@ internal class OpenAIVideoGeneration(
                 builder.postJson(buildCreateBody(model, request))
             }
         }.build()
-        return parseTask(setting, client.executeJson(httpRequest, id), model.modelId)
+        return parseTask(setting, client.executeJson(httpRequest, setting, id), model.modelId)
     }
 
     suspend fun query(
@@ -64,7 +64,7 @@ internal class OpenAIVideoGeneration(
         val httpRequest = OpenAIMediaGenerationProvider.authorizedRequest(setting, "$baseUrl/videos/$taskId")
             .get()
             .build()
-        return parseTask(setting, client.executeJson(httpRequest, id), model.modelId)
+        return parseTask(setting, client.executeJson(httpRequest, setting, id), model.modelId)
     }
 
     internal fun buildCreateBody(

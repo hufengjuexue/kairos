@@ -87,6 +87,7 @@ import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.removeElements
 import me.rerere.ai.util.stringSafe
+import me.rerere.ai.util.logResponseContent
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonPrimitiveOrNull
 import me.rerere.common.http.sse.newEventSource
@@ -119,6 +120,13 @@ class GoogleProvider(
         client = client,
         keyRoulette = keyRoulette,
         firstEventTimeoutMs = firstEventTimeoutMs,
+        authorize = { setting, request ->
+            if (setting.vertexAI && setting.useServiceAccount) {
+                signRequestWithKey(setting, request, key = null).request
+            } else {
+                request
+            }
+        },
     )
 
     override suspend fun getQuota(providerSetting: ProviderSetting.Google): ProviderQuota? =
@@ -126,8 +134,9 @@ class GoogleProvider(
             keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
         }
 
-    // Interactions API 目前只有 Gemini Developer API 提供，Vertex AI 仍走 generateContent
-    private fun ProviderSetting.Google.usesInteractionsApi() = useInteractionsApi && !vertexAI
+    // Vertex AI 只有服务账号走 Interactions，且区域须为 global/us/eu，否则仍走 generateContent
+    private fun ProviderSetting.Google.usesInteractionsApi() = useInteractionsApi &&
+        (!vertexAI || (useServiceAccount && location in VERTEX_INTERACTIONS_LOCATIONS))
 
     private fun buildUrl(providerSetting: ProviderSetting.Google, path: String): HttpUrl {
         return if (!providerSetting.vertexAI) {
@@ -335,18 +344,21 @@ class GoogleProvider(
                 }
             }.getOrNull() ?: return@withContext emptyList()
 
-            Log.d(TAG, "listModels: $body")
+            logResponseContent(TAG) { "listModels: $body" }
             val bodyObject = json.parseToJsonElement(body).jsonObject
             val models = bodyObject["models"]?.jsonArray ?: return@withContext emptyList()
 
             models.mapNotNull {
                 val modelObject = it.jsonObject
 
-                // 忽略非 chat / embedding / decision 模型
-                val modelId = modelObject["name"]!!.jsonPrimitive.content.substringAfter("/")
+                // 忽略非 chat / embedding / decision 模型；兼容缺少 supportedGenerationMethods / displayName 的接口
+                val modelId = modelObject["name"]?.jsonPrimitiveOrNull?.contentOrNull
+                    ?.substringAfter("/")
+                    ?.takeIf { id -> id.isNotBlank() }
+                    ?: return@mapNotNull null
                 val supportedGenerationMethods =
-                    modelObject["supportedGenerationMethods"]?.jsonArray
-                        ?.map { method -> method.jsonPrimitive.content }
+                    (modelObject["supportedGenerationMethods"] as? JsonArray)
+                        ?.mapNotNull { method -> method.jsonPrimitiveOrNull?.contentOrNull }
                         .orEmpty()
                 val isDecisionModel = modelId.contains("decision", ignoreCase = true) ||
                     supportedGenerationMethods.any {
@@ -361,7 +373,8 @@ class GoogleProvider(
 
                 Model(
                     modelId = modelId,
-                    displayName = modelObject["displayName"]?.jsonPrimitive?.contentOrNull ?: modelId,
+                    displayName = modelObject["displayName"]?.jsonPrimitiveOrNull?.contentOrNull
+                        ?.takeIf { name -> name.isNotBlank() } ?: modelId,
                     type = when {
                         isDecisionModel -> ModelType.DECISION
                         "generateContent" in supportedGenerationMethods -> ModelType.CHAT
@@ -520,7 +533,7 @@ class GoogleProvider(
                                 keyRoulette.reportSuccess(it, effectiveModel)
                             }
                         }
-                        Log.i(TAG, "onEvent: $data")
+                        logResponseContent(TAG) { "onEvent: $data" }
 
                         try {
                             val result = decoder.accept(SseEvent(id = id, event = type, data = data))
@@ -718,28 +731,25 @@ class GoogleProvider(
                         ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId) ||
                             ModelRegistry.GEMINI_4.match(modelId = params.model.modelId)
 
-                    when (level) {
-                        ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
-
-                        ReasoningLevel.OFF -> {
-                            if (useThinkingLevel) {
-                                put("thinkingLevel", "minimal")
-                            } else if (!isGeminiPro) {
-                                put("thinkingBudget", 0)
-                                put("includeThoughts", false)
-                            }
+                    if (useThinkingLevel) {
+                        when (level) {
+                            ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
+                            ReasoningLevel.OFF -> put("thinkingLevel", "minimal")
+                            ReasoningLevel.LOW -> put("thinkingLevel", "low")
+                            ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
+                            ReasoningLevel.HIGH -> put("thinkingLevel", "high")
+                            ReasoningLevel.XHIGH, ReasoningLevel.MAX -> put("thinkingLevel", "xhigh")
                         }
-
-                        else -> {
-                            if (useThinkingLevel) {
-                                when (params.reasoningLevel) {
-                                    ReasoningLevel.LOW -> put("thinkingLevel", "low")
-                                    ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
-                                    else -> put("thinkingLevel", "high") // HIGH, XHIGH
+                    } else {
+                        when (level) {
+                            ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
+                            ReasoningLevel.OFF -> {
+                                if (!isGeminiPro) {
+                                    put("thinkingBudget", 0)
+                                    put("includeThoughts", false)
                                 }
-                            } else {
-                                put("thinkingBudget", params.reasoningLevel.budgetTokens)
                             }
+                            else -> put("thinkingBudget", level.budgetTokens)
                         }
                     }
                 })
@@ -867,7 +877,7 @@ class GoogleProvider(
         val parts = parseMessageParts(content["parts"]?.jsonArray)
 
         val groundingMetadata = message["groundingMetadata"]?.jsonObject
-        Log.i(TAG, "parseMessage: $groundingMetadata")
+        logResponseContent(TAG) { "parseMessage: $groundingMetadata" }
         val annotations = parseSearchGroundingMetadata(groundingMetadata)
 
         return UIMessage(
@@ -889,13 +899,27 @@ class GoogleProvider(
                 url = uri
             )
         }
-        Log.i(TAG, "parseSearchGroundingMetadata: $chunks")
+        logResponseContent(TAG) { "parseSearchGroundingMetadata: $chunks" }
         return chunks
     }
 
     private fun parseMessageParts(parts: JsonArray?): List<UIMessagePart> = buildList {
         parts.orEmpty().forEachIndexed { index, element ->
-            val part = parseMessagePart(element.jsonObject, index)
+            val part = parseMessagePart(element.jsonObject, index) ?: return@forEachIndexed
+            if (part is UIMessagePart.Text && part.text.isEmpty() && part.metadata != null) {
+                // 不带文本的签名 part：挂到前一个还没有签名的文本/思考 part 上，否则单独保留
+                val previous = lastOrNull()
+                when {
+                    previous is UIMessagePart.Text && previous.metadata == null ->
+                        set(lastIndex, previous.copy(metadata = part.metadata))
+
+                    previous is UIMessagePart.Reasoning && previous.metadata == null ->
+                        set(lastIndex, previous.copy(metadata = part.metadata))
+
+                    else -> add(part)
+                }
+                return@forEachIndexed
+            }
             if (part !is UIMessagePart.ServerTool) {
                 add(part)
                 return@forEachIndexed
@@ -921,7 +945,7 @@ class GoogleProvider(
         }
     }
 
-    private fun parseMessagePart(jsonObject: JsonObject, index: Int): UIMessagePart {
+    private fun parseMessagePart(jsonObject: JsonObject, index: Int): UIMessagePart? {
         return when {
             jsonObject.containsKey("text") -> {
                 val thought = jsonObject["thought"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -1009,7 +1033,14 @@ class GoogleProvider(
                 )
             }
 
-            else -> error("unknown message part type: $jsonObject")
+            // Gemini 可能单独下发只含 thoughtSignature 的 part
+            jsonObject.containsKey("thoughtSignature") -> UIMessagePart.Text(
+                text = "",
+                metadata = jsonObject.toGoogleThoughtMetadata(),
+            )
+
+            // 未知 part 直接跳过，避免整次请求失败
+            else -> null
         }
     }
 
