@@ -1,14 +1,17 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -65,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.rerere.ai.core.MessageRole
 import me.rerere.hugeicons.HugeIcons
@@ -121,6 +125,24 @@ internal fun BoxScope.MessageJumper(
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
 ) {
     var showMapDialog by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(show) {
+        if (!show) expanded = false
+    }
+
+    LaunchedEffect(expanded, showMapDialog) {
+        if (expanded && !showMapDialog) {
+            delay(3500)
+            expanded = false
+        }
+    }
+
+    LaunchedEffect(state.isScrollInProgress) {
+        if (state.isScrollInProgress && expanded) {
+            expanded = false
+        }
+    }
 
     val nodeCount = conversation.messageNodes.size
     val currentMessageIndex by remember(state, nodeCount) {
@@ -161,87 +183,144 @@ internal fun BoxScope.MessageJumper(
         )
     ) {
         val mapDescription = stringResource(R.string.chat_page_conversation_map)
-        Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Operit AI 风格常驻胶囊触发器：点一下立刻打开「跳转到消息」弹窗
-            Surface(
-                onClick = { showMapDialog = true },
-                shape = RoundedCornerShape(50),
-                tonalElevation = 4.dp,
-                shadowElevation = 2.dp,
-                border = BorderStroke(
-                    width = 0.75.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                ),
-                color = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.84f),
-                modifier = Modifier
-                    .width(24.dp)
-                    .height(54.dp)
-                    .semantics { contentDescription = mapDescription }
-            ) {
+        AnimatedContent(
+            targetState = expanded,
+            transitionSpec = {
+                (fadeIn() + slideInHorizontally(initialOffsetX = { if (onLeft) -it / 2 else it / 2 }))
+                    .togetherWith(
+                        fadeOut() + slideOutHorizontally(targetOffsetX = { if (onLeft) -it / 2 else it / 2 })
+                    )
+            },
+            label = "MessageJumperExpandState",
+        ) { isExpanded ->
+            if (!isExpanded) {
+                // 收起态：紧贴屏幕边缘的极细微把手（外层保留舒适透明触控热区），平时不挡文字和背景
+                val handleShape = if (onLeft) {
+                    RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)
+                } else {
+                    RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)
+                }
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
+                        .width(20.dp)
+                        .height(48.dp)
+                        .semantics { contentDescription = mapDescription }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { expanded = true },
+                    contentAlignment = if (onLeft) Alignment.CenterStart else Alignment.CenterEnd,
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(1.5.dp)
-                            .fillMaxHeight()
+                            .width(5.dp)
+                            .height(34.dp)
+                            .clip(handleShape)
                             .background(
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
-                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.42f),
                             )
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(BiasAlignment(0f, dotBias))
-                            .size(7.dp)
-                            .background(
-                                color = MaterialTheme.colorScheme.primary,
-                                shape = CircleShape,
-                            )
-                    )
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(BiasAlignment(0f, dotBias))
+                                .size(3.5.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                    shape = CircleShape,
+                                )
+                        )
+                    }
                 }
-            }
+            } else {
+                // 展开态：点一下极细把手后滑出完整对话地图与顶/底跳转按钮
+                Column(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            expanded = false
+                            showMapDialog = true
+                        },
+                        shape = RoundedCornerShape(50),
+                        tonalElevation = 4.dp,
+                        shadowElevation = 2.dp,
+                        border = BorderStroke(
+                            width = 0.75.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        ),
+                        color = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.88f),
+                        modifier = Modifier
+                            .width(24.dp)
+                            .height(54.dp)
+                            .semantics { contentDescription = mapDescription }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.5.dp)
+                                    .fillMaxHeight()
+                                    .background(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                        shape = CircleShape,
+                                    )
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(BiasAlignment(0f, dotBias))
+                                    .size(7.dp)
+                                    .background(
+                                        color = MaterialTheme.colorScheme.primary,
+                                        shape = CircleShape,
+                                    )
+                            )
+                        }
+                    }
 
-            if (state.canScrollForward || state.canScrollBackward) {
-                val jumpToBottom = state.canScrollForward
-                Surface(
-                    onClick = {
-                        scope.launch {
-                            if (jumpToBottom) {
-                                val target = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                state.scrollToItem(target)
-                            } else {
-                                state.scrollToItem(0)
+                    if (state.canScrollForward || state.canScrollBackward) {
+                        val jumpToBottom = state.canScrollForward
+                        Surface(
+                            onClick = {
+                                expanded = false
+                                scope.launch {
+                                    if (jumpToBottom) {
+                                        val target = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                        state.scrollToItem(target)
+                                    } else {
+                                        state.scrollToItem(0)
+                                    }
+                                }
+                            },
+                            shape = CircleShape,
+                            tonalElevation = 4.dp,
+                            shadowElevation = 2.dp,
+                            border = BorderStroke(
+                                width = 0.75.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            ),
+                            color = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.88f),
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (jumpToBottom) HugeIcons.ArrowDown01 else HugeIcons.ArrowUp01,
+                                    contentDescription = stringResource(
+                                        if (jumpToBottom) R.string.chat_page_scroll_to_bottom
+                                        else R.string.chat_page_scroll_to_top
+                                    ),
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
-                    },
-                    shape = CircleShape,
-                    tonalElevation = 4.dp,
-                    shadowElevation = 2.dp,
-                    border = BorderStroke(
-                        width = 0.75.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                    ),
-                    color = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.84f),
-                    modifier = Modifier.size(28.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (jumpToBottom) HugeIcons.ArrowDown01 else HugeIcons.ArrowUp01,
-                            contentDescription = stringResource(
-                                if (jumpToBottom) R.string.chat_page_scroll_to_bottom
-                                else R.string.chat_page_scroll_to_top
-                            ),
-                            modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
                 }
             }

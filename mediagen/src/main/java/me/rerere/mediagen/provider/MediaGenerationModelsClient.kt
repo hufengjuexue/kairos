@@ -28,6 +28,7 @@ internal class MediaGenerationModelsClient(
     suspend fun listModels(setting: MediaGenerationProviderSetting): List<RemoteMediaModel> = when (setting) {
         is MediaGenerationProviderSetting.OpenRouter -> listOpenRouterModels(setting)
         is MediaGenerationProviderSetting.Aliyun -> listStandardModels(
+            setting = setting,
             apiKey = setting.apiKey,
             baseUrl = resolveAliyunBaseUrl(setting),
             supportedKinds = setting.supportedKinds,
@@ -36,7 +37,9 @@ internal class MediaGenerationModelsClient(
 
         is MediaGenerationProviderSetting.OpenAI,
         is MediaGenerationProviderSetting.Volcengine,
-        is MediaGenerationProviderSetting.MiniMax -> listStandardModels(
+        is MediaGenerationProviderSetting.MiniMax,
+        is MediaGenerationProviderSetting.ApiMart -> listStandardModels(
+            setting = setting,
             apiKey = setting.apiKey,
             baseUrl = setting.baseUrl,
             supportedKinds = setting.supportedKinds,
@@ -56,7 +59,7 @@ internal class MediaGenerationModelsClient(
                 .addHeader("HTTP-Referer", "https://github.com/hufengjuexue/kairos")
                 .get()
                 .build()
-            parseModelsArray(client.executeJson(req, "openrouter"), MediaKind.VIDEO)
+            parseModelsArray(client.executeJson(req, setting, "openrouter"), MediaKind.VIDEO)
         }
         val imageResult = runCatching {
             val req = bearerRequest("$baseUrl/images/models", setting.apiKey)
@@ -64,7 +67,7 @@ internal class MediaGenerationModelsClient(
                 .addHeader("HTTP-Referer", "https://github.com/hufengjuexue/kairos")
                 .get()
                 .build()
-            parseModelsArray(client.executeJson(req, "openrouter"), MediaKind.IMAGE)
+            parseModelsArray(client.executeJson(req, setting, "openrouter"), MediaKind.IMAGE)
         }
 
         imageResult.getOrNull()?.forEach { results[it.modelId] = it }
@@ -72,6 +75,7 @@ internal class MediaGenerationModelsClient(
         if (results.isNotEmpty()) return results.values.sortedBy { it.modelId }
 
         return listStandardModels(
+            setting = setting,
             apiKey = setting.apiKey,
             baseUrl = baseUrl,
             supportedKinds = setting.supportedKinds,
@@ -80,13 +84,14 @@ internal class MediaGenerationModelsClient(
     }
 
     private suspend fun listStandardModels(
+        setting: MediaGenerationProviderSetting,
         apiKey: String,
         baseUrl: String,
         supportedKinds: Set<MediaKind>,
         providerId: String,
     ): List<RemoteMediaModel> {
         val url = "${baseUrl.trimEnd('/')}/models"
-        val root = client.executeJson(bearerRequest(url, apiKey).get().build(), providerId)
+        val root = client.executeJson(bearerRequest(url, apiKey).get().build(), setting, providerId)
         val array = (root["data"] as? JsonArray) ?: (root["models"] as? JsonArray) ?: return emptyList()
         return array.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null

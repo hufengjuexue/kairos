@@ -3,9 +3,11 @@ package me.rerere.ai.provider.providers.google
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.onFailure
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
@@ -14,6 +16,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -84,6 +87,7 @@ import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.removeElements
 import me.rerere.ai.util.stringSafe
+import me.rerere.ai.util.logResponseContent
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonPrimitiveOrNull
 import me.rerere.common.http.sse.newEventSource
@@ -101,21 +105,38 @@ import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 private const val TAG = "GoogleProvider"
+internal const val DEFAULT_GOOGLE_FIRST_EVENT_TIMEOUT_MS = 10_000L
 
-class GoogleProvider(private val client: OkHttpClient, context: Context? = null) : Provider<ProviderSetting.Google> {
+class GoogleProvider(
+    private val client: OkHttpClient,
+    context: Context? = null,
+    private val firstEventTimeoutMs: Long = DEFAULT_GOOGLE_FIRST_EVENT_TIMEOUT_MS,
+) : Provider<ProviderSetting.Google> {
     private val keyRoulette = if (context != null) KeyRoulette.lru(context) else KeyRoulette.default()
     private val serviceAccountTokenProvider by lazy {
         ServiceAccountTokenProvider(client)
     }
-    private val interactionsAPI = InteractionsAPI(client = client, keyRoulette = keyRoulette)
+    private val interactionsAPI = InteractionsAPI(
+        client = client,
+        keyRoulette = keyRoulette,
+        firstEventTimeoutMs = firstEventTimeoutMs,
+        authorize = { setting, request ->
+            if (setting.vertexAI && setting.useServiceAccount) {
+                signRequestWithKey(setting, request, key = null).request
+            } else {
+                request
+            }
+        },
+    )
 
     override suspend fun getQuota(providerSetting: ProviderSetting.Google): ProviderQuota? =
         client.runQuotaQuery(providerSetting) {
             keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
         }
 
-    // Interactions API 目前只有 Gemini Developer API 提供，Vertex AI 仍走 generateContent
-    private fun ProviderSetting.Google.usesInteractionsApi() = useInteractionsApi && !vertexAI
+    // Vertex AI 只有服务账号走 Interactions，且区域须为 global/us/eu，否则仍走 generateContent
+    private fun ProviderSetting.Google.usesInteractionsApi() = useInteractionsApi &&
+        (!vertexAI || (useServiceAccount && location in VERTEX_INTERACTIONS_LOCATIONS))
 
     private fun buildUrl(providerSetting: ProviderSetting.Google, path: String): HttpUrl {
         return if (!providerSetting.vertexAI) {
@@ -239,7 +260,30 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 request = buildRawRequest(effectiveModel),
                 key = if (useServiceAccount) null else candidate.apiKey,
             )
-            val response = client.newCall(signed.request).await()
+            val response = try {
+                client.newCall(signed.request).await()
+            } catch (e: IOException) {
+                if (!signed.usedKey.isNullOrBlank()) {
+                    keyRoulette.reportGoogleError(
+                        key = signed.usedKey,
+                        statusCode = 504,
+                        responseBody = e.message,
+                        modelId = reportedModel,
+                    )
+                }
+                val hasMoreCandidates = !useServiceAccount &&
+                    attempt + 1 < maxAttempts &&
+                    keyRoulette.nextGoogleCandidate(
+                        keys = effectiveKeys,
+                        requestedModelId = requestedModelId.orEmpty(),
+                        excluded = triedCandidates,
+                    ) != null
+                if (!signed.usedKey.isNullOrBlank() && hasMoreCandidates) {
+                    Log.w(TAG, "Key/model ($reportedModel) failed with network error (${e.message}), failing over (${attempt + 1}/$maxAttempts)")
+                    continue
+                }
+                throw e
+            }
             val bodyStr = response.use { res ->
                 if (res.isSuccessful) {
                     signed.usedKey?.takeIf { it.isNotBlank() }?.let {
@@ -300,18 +344,21 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 }
             }.getOrNull() ?: return@withContext emptyList()
 
-            Log.d(TAG, "listModels: $body")
+            logResponseContent(TAG) { "listModels: $body" }
             val bodyObject = json.parseToJsonElement(body).jsonObject
             val models = bodyObject["models"]?.jsonArray ?: return@withContext emptyList()
 
             models.mapNotNull {
                 val modelObject = it.jsonObject
 
-                // 忽略非 chat / embedding / decision 模型
-                val modelId = modelObject["name"]!!.jsonPrimitive.content.substringAfter("/")
+                // 忽略非 chat / embedding / decision 模型；兼容缺少 supportedGenerationMethods / displayName 的接口
+                val modelId = modelObject["name"]?.jsonPrimitiveOrNull?.contentOrNull
+                    ?.substringAfter("/")
+                    ?.takeIf { id -> id.isNotBlank() }
+                    ?: return@mapNotNull null
                 val supportedGenerationMethods =
-                    modelObject["supportedGenerationMethods"]?.jsonArray
-                        ?.map { method -> method.jsonPrimitive.content }
+                    (modelObject["supportedGenerationMethods"] as? JsonArray)
+                        ?.mapNotNull { method -> method.jsonPrimitiveOrNull?.contentOrNull }
                         .orEmpty()
                 val isDecisionModel = modelId.contains("decision", ignoreCase = true) ||
                     supportedGenerationMethods.any {
@@ -326,7 +373,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
                 Model(
                     modelId = modelId,
-                    displayName = modelObject["displayName"]?.jsonPrimitive?.contentOrNull ?: modelId,
+                    displayName = modelObject["displayName"]?.jsonPrimitiveOrNull?.contentOrNull
+                        ?.takeIf { name -> name.isNotBlank() } ?: modelId,
                     type = when {
                         isDecisionModel -> ModelType.DECISION
                         "generateContent" in supportedGenerationMethods -> ModelType.CHAT
@@ -405,6 +453,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         val attemptIndex = AtomicInteger(0)
         val hasEmittedEvent = AtomicBoolean(false)
         val activeEventSource = AtomicReference<EventSource?>(null)
+        val activeWatchdog = AtomicReference<Job?>(null)
         val triedCandidates = ConcurrentHashMap.newKeySet<GoogleDispatchCandidate>()
         val scope = this
 
@@ -462,6 +511,13 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 val decoder = GoogleStreamDecoder(responseId, effectiveModel)
                 val listenerSuperseded = AtomicBoolean(false)
                 val successReported = AtomicBoolean(false)
+                val attemptEventSource = AtomicReference<EventSource?>(null)
+                val attemptWatchdog = AtomicReference<Job?>(null)
+
+                fun cancelAttemptWatchdog() {
+                    attemptWatchdog.getAndSet(null)?.cancel()
+                }
+
                 val listener = object : EventSourceListener() {
                     override fun onEvent(
                         eventSource: EventSource,
@@ -470,13 +526,14 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         data: String
                     ) {
                         if (listenerSuperseded.get()) return
+                        cancelAttemptWatchdog()
                         hasEmittedEvent.set(true)
                         if (successReported.compareAndSet(false, true)) {
                             signed.usedKey?.takeIf { it.isNotBlank() }?.let {
                                 keyRoulette.reportSuccess(it, effectiveModel)
                             }
                         }
-                        Log.i(TAG, "onEvent: $data")
+                        logResponseContent(TAG) { "onEvent: $data" }
 
                         try {
                             val result = decoder.accept(SseEvent(id = id, event = type, data = data))
@@ -494,17 +551,27 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         response: Response?
                     ) {
                         if (listenerSuperseded.get()) return
+                        cancelAttemptWatchdog()
                         var exception = t
                         val bodyStr = response?.body?.stringSafe()
 
-                        if (!signed.usedKey.isNullOrBlank() && response != null) {
-                            keyRoulette.reportGoogleError(
-                                key = signed.usedKey,
-                                statusCode = response.code,
-                                retryAfterHeader = response.header("Retry-After"),
-                                responseBody = bodyStr,
-                                modelId = effectiveModel,
-                            )
+                        if (!signed.usedKey.isNullOrBlank()) {
+                            if (response != null) {
+                                keyRoulette.reportGoogleError(
+                                    key = signed.usedKey,
+                                    statusCode = response.code,
+                                    retryAfterHeader = response.header("Retry-After"),
+                                    responseBody = bodyStr,
+                                    modelId = effectiveModel,
+                                )
+                            } else if (t != null && !hasEmittedEvent.get()) {
+                                keyRoulette.reportGoogleError(
+                                    key = signed.usedKey,
+                                    statusCode = 504,
+                                    responseBody = t.message,
+                                    modelId = effectiveModel,
+                                )
+                            }
                         }
 
                         val hasMoreCandidates = !useServiceAccount &&
@@ -515,18 +582,19 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                                 excluded = triedCandidates,
                             ) != null
 
+                        val isFailoverTrigger = (response != null && isFailoverStatusCode(response.code)) ||
+                            (response == null && t != null)
                         val canFailover = !hasEmittedEvent.get() &&
                             !signed.usedKey.isNullOrBlank() &&
-                            response != null &&
-                            isFailoverStatusCode(response.code) &&
+                            isFailoverTrigger &&
                             hasMoreCandidates
 
-                        if (canFailover) {
-                            listenerSuperseded.set(true)
+                        if (canFailover && listenerSuperseded.compareAndSet(false, true)) {
                             attemptIndex.incrementAndGet()
+                            val reason = response?.let { "HTTP ${it.code}" } ?: (t?.message ?: "network error")
                             Log.w(
                                 TAG,
-                                "Stream key/model ($effectiveModel) failed with HTTP ${response.code}, failing over (${currentAttempt + 2}/$maxAttempts)"
+                                "Stream key/model ($effectiveModel) failed with $reason, failing over (${currentAttempt + 2}/$maxAttempts)"
                             )
                             launchAttempt()
                             return
@@ -560,13 +628,51 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
                     override fun onClosed(eventSource: EventSource) {
                         if (listenerSuperseded.get()) return
+                        cancelAttemptWatchdog()
                         println("[onClosed] 连接已关闭")
                         sendChunks(decoder.onClosed())
                         close()
                     }
                 }
 
-                activeEventSource.getAndSet(client.newEventSource(signed.request, listener))?.cancel()
+                val eventSource = client.newEventSource(signed.request, listener)
+                attemptEventSource.set(eventSource)
+                activeEventSource.getAndSet(eventSource)?.cancel()
+
+                val watchdog = if (firstEventTimeoutMs > 0L && !useServiceAccount && !signed.usedKey.isNullOrBlank()) {
+                    scope.launch {
+                        delay(firstEventTimeoutMs)
+                        if (hasEmittedEvent.get() || listenerSuperseded.get()) return@launch
+                        val hasMoreCandidates = currentAttempt + 1 < maxAttempts &&
+                            keyRoulette.nextGoogleCandidate(
+                                keys = providerSetting.apiKey,
+                                requestedModelId = params.model.modelId,
+                                excluded = triedCandidates,
+                            ) != null
+                        if (hasMoreCandidates && listenerSuperseded.compareAndSet(false, true)) {
+                            keyRoulette.reportGoogleError(
+                                key = signed.usedKey,
+                                statusCode = 504,
+                                responseBody = "First-token timeout after ${firstEventTimeoutMs}ms",
+                                modelId = effectiveModel,
+                            )
+                            attemptIndex.incrementAndGet()
+                            Log.w(
+                                TAG,
+                                "Stream key/model ($effectiveModel) stalled >${firstEventTimeoutMs}ms before first token, failing over (${currentAttempt + 2}/$maxAttempts)"
+                            )
+                            attemptEventSource.get()?.cancel()
+                            launchAttempt()
+                        }
+                    }
+                } else {
+                    null
+                }
+                attemptWatchdog.set(watchdog)
+                activeWatchdog.getAndSet(watchdog)?.cancel()
+                if (hasEmittedEvent.get() || listenerSuperseded.get()) {
+                    watchdog?.cancel()
+                }
             }
         }
 
@@ -574,6 +680,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
 
         awaitClose {
             println("[awaitClose] 关闭eventSource")
+            activeWatchdog.getAndSet(null)?.cancel()
             activeEventSource.get()?.cancel()
         }
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
@@ -624,28 +731,25 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                         ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId) ||
                             ModelRegistry.GEMINI_4.match(modelId = params.model.modelId)
 
-                    when (level) {
-                        ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
-
-                        ReasoningLevel.OFF -> {
-                            if (useThinkingLevel) {
-                                put("thinkingLevel", "minimal")
-                            } else if (!isGeminiPro) {
-                                put("thinkingBudget", 0)
-                                put("includeThoughts", false)
-                            }
+                    if (useThinkingLevel) {
+                        when (level) {
+                            ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
+                            ReasoningLevel.OFF -> put("thinkingLevel", "minimal")
+                            ReasoningLevel.LOW -> put("thinkingLevel", "low")
+                            ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
+                            ReasoningLevel.HIGH -> put("thinkingLevel", "high")
+                            ReasoningLevel.XHIGH, ReasoningLevel.MAX -> put("thinkingLevel", "xhigh")
                         }
-
-                        else -> {
-                            if (useThinkingLevel) {
-                                when (params.reasoningLevel) {
-                                    ReasoningLevel.LOW -> put("thinkingLevel", "low")
-                                    ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
-                                    else -> put("thinkingLevel", "high") // HIGH, XHIGH
+                    } else {
+                        when (level) {
+                            ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
+                            ReasoningLevel.OFF -> {
+                                if (!isGeminiPro) {
+                                    put("thinkingBudget", 0)
+                                    put("includeThoughts", false)
                                 }
-                            } else {
-                                put("thinkingBudget", params.reasoningLevel.budgetTokens)
                             }
+                            else -> put("thinkingBudget", level.budgetTokens)
                         }
                     }
                 })
@@ -773,7 +877,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         val parts = parseMessageParts(content["parts"]?.jsonArray)
 
         val groundingMetadata = message["groundingMetadata"]?.jsonObject
-        Log.i(TAG, "parseMessage: $groundingMetadata")
+        logResponseContent(TAG) { "parseMessage: $groundingMetadata" }
         val annotations = parseSearchGroundingMetadata(groundingMetadata)
 
         return UIMessage(
@@ -795,13 +899,27 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 url = uri
             )
         }
-        Log.i(TAG, "parseSearchGroundingMetadata: $chunks")
+        logResponseContent(TAG) { "parseSearchGroundingMetadata: $chunks" }
         return chunks
     }
 
     private fun parseMessageParts(parts: JsonArray?): List<UIMessagePart> = buildList {
         parts.orEmpty().forEachIndexed { index, element ->
-            val part = parseMessagePart(element.jsonObject, index)
+            val part = parseMessagePart(element.jsonObject, index) ?: return@forEachIndexed
+            if (part is UIMessagePart.Text && part.text.isEmpty() && part.metadata != null) {
+                // 不带文本的签名 part：挂到前一个还没有签名的文本/思考 part 上，否则单独保留
+                val previous = lastOrNull()
+                when {
+                    previous is UIMessagePart.Text && previous.metadata == null ->
+                        set(lastIndex, previous.copy(metadata = part.metadata))
+
+                    previous is UIMessagePart.Reasoning && previous.metadata == null ->
+                        set(lastIndex, previous.copy(metadata = part.metadata))
+
+                    else -> add(part)
+                }
+                return@forEachIndexed
+            }
             if (part !is UIMessagePart.ServerTool) {
                 add(part)
                 return@forEachIndexed
@@ -827,7 +945,7 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
         }
     }
 
-    private fun parseMessagePart(jsonObject: JsonObject, index: Int): UIMessagePart {
+    private fun parseMessagePart(jsonObject: JsonObject, index: Int): UIMessagePart? {
         return when {
             jsonObject.containsKey("text") -> {
                 val thought = jsonObject["thought"]?.jsonPrimitive?.booleanOrNull ?: false
@@ -915,7 +1033,14 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
                 )
             }
 
-            else -> error("unknown message part type: $jsonObject")
+            // Gemini 可能单独下发只含 thoughtSignature 的 part
+            jsonObject.containsKey("thoughtSignature") -> UIMessagePart.Text(
+                text = "",
+                metadata = jsonObject.toGoogleThoughtMetadata(),
+            )
+
+            // 未知 part 直接跳过，避免整次请求失败
+            else -> null
         }
     }
 

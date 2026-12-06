@@ -1,13 +1,13 @@
 {
-  "version": "1.4.2",
-  "versionCode": 202,
-  "publishedAt": "2026-11-30T21:46:28Z",
-  "changelog": "Kairos v1.4.2：\n\n1. 【RP 记忆体系重构】置顶核心记忆统一为 /core.md（人物关系与设定）与 /state.md（当前状态与伏笔），启动与导入旧备份时自动幂等迁移旧路径；剔除机械 [stated] 前缀，记忆整理升级为冷热联动同步\n2. 【无损分片与压缩前全量打捞】移除尾注记忆 420 字硬截断，改为按完整 Markdown 段落切块（超长段按 1800 字安全边界切分）；压缩检查点前全量打捞待折叠轮次并放宽单条截断上限\n3. 【三阶 RP 教程收口】内置 6 页三阶新手指引（从 1 把 Key 极速开局到号池接力与 Gemini App + NotebookLM 静态下沉工作流），设置主页顶栏常驻一键重看入口",
+  "version": "1.4.3",
+  "versionCode": 203,
+  "publishedAt": "2026-12-06T14:50:00Z",
+  "changelog": "Kairos v1.4.3：\n\n1. 【Google 号池路由重构】新增 10 秒首包超时自动秒切（TTFB Watchdog）与未吐字网络异常自动切号，5xx/卡死冷却升级为 60s→120s→180s 指数退避，补齐 Gemini 3.6/3.8 注册与 xhigh 推理支持\n2. 【极小贴边消息地图】右侧对话地图平时自动收起为 5dp 贴边微把手不挡文字背景，点击滑出完整控制条，滑动/操作/3.5 秒后自动收回\n3. 【时间提醒静默防复读】原生时间提醒增加静默环境约束，兼顾前缀缓存与防轻量模型反复报时\n4. 【追平 RikkaHub 3.3.4+ 上游】合入会话草稿持久化、发送后滚动模式、后台手动压缩、VPN 更新下载修复、记忆搜索隔离、Kimi 搜索、DeepSeek TTS 与多项稳定性修复",
   "downloads": [
     {
-      "name": "kairos-1.4.2-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.4.2/kairos-1.4.2-arm64-v8a.apk",
-      "size": "约 15.3 MB"
+      "name": "kairos-1.4.3-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.4.3/kairos-1.4.3-arm64-v8a.apk",
+      "size": "约 15.6 MB"
     }
   ]
 }

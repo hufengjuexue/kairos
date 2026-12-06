@@ -65,9 +65,9 @@ private fun buildTimeReminderMessage(gapSeconds: Long?, instant: Instant): UIMes
     val timeStr = javaInstant.toLocalDateTime()
     val content = if (gapSeconds != null) {
         val gapText = formatGap(gapSeconds)
-        "<time_reminder>Current time: $dayOfWeek, $timeStr ($gapText since last message)</time_reminder>"
+        "<time_reminder>Current time: $dayOfWeek, $timeStr ($gapText since last message). Ambient context only; do not mention or comment on the time unless relevant.</time_reminder>"
     } else {
-        "<time_reminder>Current time: $dayOfWeek, $timeStr</time_reminder>"
+        "<time_reminder>Current time: $dayOfWeek, $timeStr. Ambient context only; do not mention or comment on the time unless relevant.</time_reminder>"
     }
     return UIMessage.user(content).copy(isSynthetic = true)
 }

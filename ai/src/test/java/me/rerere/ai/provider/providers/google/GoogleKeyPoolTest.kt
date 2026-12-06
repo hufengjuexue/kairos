@@ -857,4 +857,100 @@ class GoogleKeyPoolTest {
         )
         assertTrue(litePlan.none { it.apiKey == "key-3" })
     }
+
+    @Test
+    fun `classifyGoogleCooldown backs off 5xx and stalled timeout errors from 60s to 180s`() {
+        val now = 1_760_000_000_000L
+        assertEquals(KeyCooldownReason.SERVER_ERROR to 60_000L, classifyGoogleCooldown(503, 1, null, "overloaded", now))
+        assertEquals(KeyCooldownReason.SERVER_ERROR to 120_000L, classifyGoogleCooldown(504, 2, null, "timeout", now))
+        assertEquals(KeyCooldownReason.SERVER_ERROR to 180_000L, classifyGoogleCooldown(503, 3, null, "overloaded", now))
+        assertEquals(KeyCooldownReason.SERVER_ERROR to 180_000L, classifyGoogleCooldown(503, 5, null, "overloaded", now))
+    }
+
+    @Test
+    fun `streamText fails over on first-token stall timeout and marks stalled model cooling`() = runTest {
+        val attemptedModels = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val model = req.url.encodedPath.substringAfter("models/").substringBefore(":")
+                attemptedModels.add(model)
+                if (model == GOOGLE_MODEL_HYDROGEN) {
+                    try {
+                        Thread.sleep(1_500L)
+                    } catch (_: InterruptedException) {
+                        throw java.io.IOException("canceled")
+                    }
+                    throw java.io.IOException("stalled")
+                }
+                val sse = """
+                    data: {"candidates":[{"content":{"role":"model","parts":[{"text":"fast fallback"}]},"finishReason":"STOP"}]}
+
+                """.trimIndent() + "\n"
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val provider = GoogleProvider(client, firstEventTimeoutMs = 150L)
+        val keysRaw = "key-1\nkey-2"
+        val setting = ProviderSetting.Google(apiKey = keysRaw)
+
+        val chunks = provider.streamText(
+            setting,
+            listOf(UIMessage.user("hello stall")),
+            TextGenerationParams(model = hydrogenModel, sessionId = "s-stall"),
+        ).toList()
+
+        assertEquals(listOf(GOOGLE_MODEL_HYDROGEN, GOOGLE_MODEL_3_8_FLASH), attemptedModels)
+        val finishChunk = chunks.filterIsInstance<StreamChunk.Finish>().single()
+        assertEquals(GOOGLE_MODEL_3_8_FLASH, finishChunk.model)
+
+        val snap1 = KeyPoolMonitor.inspectPool(keysRaw).first { it.key == "key-1" }
+        assertEquals(KeyCooldownReason.SERVER_ERROR, snap1.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]?.reason)
+        assertEquals(1, snap1.bucketUsage[GoogleQuotaBucket.GEMINI_3_8]?.used)
+    }
+
+    @Test
+    fun `streamText fails over on pre-first-event IOException`() = runTest {
+        val attemptedModels = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val model = req.url.encodedPath.substringAfter("models/").substringBefore(":")
+                attemptedModels.add(model)
+                if (model == GOOGLE_MODEL_HYDROGEN) {
+                    throw java.io.IOException("connection reset")
+                }
+                val sse = """
+                    data: {"candidates":[{"content":{"role":"model","parts":[{"text":"recovered"}]},"finishReason":"STOP"}]}
+
+                """.trimIndent() + "\n"
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val provider = GoogleProvider(client, firstEventTimeoutMs = 5_000L)
+        val setting = ProviderSetting.Google(apiKey = "key-1\nkey-2")
+
+        val chunks = provider.streamText(
+            setting,
+            listOf(UIMessage.user("hello io error")),
+            TextGenerationParams(model = hydrogenModel, sessionId = "s-io"),
+        ).toList()
+
+        assertEquals(listOf(GOOGLE_MODEL_HYDROGEN, GOOGLE_MODEL_3_8_FLASH), attemptedModels)
+        assertEquals(GOOGLE_MODEL_3_8_FLASH, chunks.filterIsInstance<StreamChunk.Finish>().single().model)
+    }
 }

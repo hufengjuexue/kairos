@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import me.rerere.tts.model.AudioChunk
 import me.rerere.tts.model.TTSRequest
+import me.rerere.tts.provider.providers.DeepSeekTTSProvider
 import me.rerere.tts.provider.providers.ElevenLabsTTSProvider
 import me.rerere.tts.provider.providers.FishAudioTTSProvider
 import me.rerere.tts.provider.providers.GeminiTTSProvider
@@ -33,6 +34,7 @@ internal fun isAvailableRelayProvider(setting: TTSProviderSetting): Boolean = wh
     is TTSProviderSetting.Step -> setting.apiKey.isNotBlank()
     is TTSProviderSetting.FishAudio -> setting.apiKey.isNotBlank()
     is TTSProviderSetting.Volcengine -> setting.apiKey.isNotBlank()
+    is TTSProviderSetting.DeepSeek -> setting.apiKey.isNotBlank()
     is TTSProviderSetting.SystemTTS -> false
 }
 
@@ -74,6 +76,7 @@ class TTSManager internal constructor(
     private val elevenLabsProvider = ElevenLabsTTSProvider()
     private val fishAudioProvider = FishAudioTTSProvider()
     private val volcengineProvider = VolcengineTTSProvider()
+    private val deepSeekProvider = DeepSeekTTSProvider()
 
     fun generateSpeech(
         providerSetting: TTSProviderSetting,
@@ -134,6 +137,7 @@ class TTSManager internal constructor(
             is TTSProviderSetting.FishAudio -> fishAudioProvider.generateSpeech(requireContext(providerSetting), providerSetting, request)
             is TTSProviderSetting.Step -> stepProvider.generateSpeech(requireContext(providerSetting), providerSetting, request)
             is TTSProviderSetting.Volcengine -> volcengineProvider.generateSpeech(requireContext(providerSetting), providerSetting, request)
+            is TTSProviderSetting.DeepSeek -> deepSeekProvider.generateSpeech(requireContext(providerSetting), providerSetting, request)
         }
     }
 
@@ -160,6 +164,7 @@ class TTSManager internal constructor(
             is TTSProviderSetting.FishAudio -> fishAudioProvider.promptGuidance
             is TTSProviderSetting.Step -> stepProvider.promptGuidance
             is TTSProviderSetting.Volcengine -> volcengineProvider.promptGuidance
+            is TTSProviderSetting.DeepSeek -> deepSeekProvider.promptGuidance
         }
     }
 }
