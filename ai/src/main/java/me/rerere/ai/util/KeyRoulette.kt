@@ -667,10 +667,11 @@ internal object KeyCooldownTracker {
         excluded: Set<GoogleDispatchCandidate> = emptySet(),
         now: Long = System.currentTimeMillis(),
     ): GoogleDispatchCandidate? {
-        val offset = if (excluded.isEmpty()) {
-            dispatchCursor.getAndIncrement()
-        } else {
-            (dispatchCursor.get() - 1).coerceAtLeast(0)
+        val multiKey = parseApiKeys(keysRaw).size > 1
+        val offset = when {
+            !multiKey -> 0
+            excluded.isEmpty() -> dispatchCursor.getAndIncrement()
+            else -> (dispatchCursor.get() - 1).coerceAtLeast(0)
         }
         return planGoogleCandidates(
             keysRaw = keysRaw,
