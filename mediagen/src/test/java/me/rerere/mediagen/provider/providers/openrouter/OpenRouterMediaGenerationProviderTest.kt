@@ -386,7 +386,7 @@ class OpenRouterMediaGenerationProviderTest {
         requests.forEach { request ->
             assertEquals("relay", request.header("X-Relay-Token"))
             assertEquals(listOf("Bearer override"), request.headers("Authorization"))
-            assertEquals("RikkaHub", request.header("X-Title"))
+            assertEquals("Kairos", request.header("X-Title"))
         }
     }
 
