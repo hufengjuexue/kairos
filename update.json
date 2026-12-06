@@ -1,13 +1,13 @@
 {
-  "version": "1.4.3",
-  "versionCode": 203,
-  "publishedAt": "2026-12-06T14:50:00Z",
-  "changelog": "Kairos v1.4.3：\n\n1. 【Google 号池路由重构】新增 10 秒首包超时自动秒切（TTFB Watchdog）与未吐字网络异常自动切号，5xx/卡死冷却升级为 60s→120s→180s 指数退避，补齐 Gemini 3.6/3.8 注册与 xhigh 推理支持\n2. 【极小贴边消息地图】右侧对话地图平时自动收起为 5dp 贴边微把手不挡文字背景，点击滑出完整控制条，滑动/操作/3.5 秒后自动收回\n3. 【时间提醒静默防复读】原生时间提醒增加静默环境约束，兼顾前缀缓存与防轻量模型反复报时\n4. 【追平 RikkaHub 3.3.4+ 上游】合入会话草稿持久化、发送后滚动模式、后台手动压缩、VPN 更新下载修复、记忆搜索隔离、Kimi 搜索、DeepSeek TTS 与多项稳定性修复",
+  "version": "1.4.4",
+  "versionCode": 204,
+  "publishedAt": "2026-12-06T15:52:00Z",
+  "changelog": "Kairos v1.4.4（紧急热修复）：\n\n1. 【修复升级闪退】新增 Room v34→v35 幂等迁移（workspaces.storage_mounts），彻底解决从 v1.4.2 原地升级时的数据库 schema 校验闪退，数据 100% 无损保留\n2. 【包含 v1.4.3 全部更新】Google 10 秒首包秒切 + 5xx 退避 + 3.6/3.8 注册、极小贴边消息地图、原生时间提醒防复读、RikkaHub 3.3.4+ 上游全量同步",
   "downloads": [
     {
-      "name": "kairos-1.4.3-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.4.3/kairos-1.4.3-arm64-v8a.apk",
-      "size": "约 15.6 MB"
+      "name": "kairos-1.4.4-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.4.4/kairos-1.4.4-arm64-v8a.apk",
+      "size": "约 16.5 MB"
     }
   ]
 }
