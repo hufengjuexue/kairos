@@ -424,7 +424,8 @@ internal object KeyCooldownTracker {
                         ?: min(120_000L, 15_000L * (1L shl min(errors - 1, 3)))
                     )
                 statusCode in 401..403 -> KeyCooldownReason.AUTH_ERROR to 300_000L
-                statusCode in 500..599 -> KeyCooldownReason.SERVER_ERROR to 15_000L
+                statusCode in 500..599 -> KeyCooldownReason.SERVER_ERROR to
+                    min(180_000L, 60_000L * (1L shl min(errors - 1, 2)))
                 else -> KeyCooldownReason.READY to 0L
             }
             if (durationMs <= 0L) {
@@ -863,7 +864,10 @@ internal fun classifyGoogleCooldown(
 ): Pair<KeyCooldownReason, Long> {
     return when {
         statusCode in 401..403 -> KeyCooldownReason.AUTH_ERROR to 300_000L
-        statusCode in 500..599 -> KeyCooldownReason.SERVER_ERROR to 15_000L
+        statusCode in 500..599 -> {
+            val durationMs = min(180_000L, 60_000L * (1L shl min(consecutiveErrors - 1, 2)))
+            KeyCooldownReason.SERVER_ERROR to durationMs
+        }
         statusCode == 429 -> {
             if (isGoogleDailyQuotaExhausted(responseBody)) {
                 KeyCooldownReason.RPD_EXHAUSTED to msUntilNextPacificMidnight(nowMs)

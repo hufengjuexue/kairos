@@ -51,6 +51,10 @@ class ModelRegistryTest {
         assertFalse(ModelRegistry.GEMINI_3_SERIES.match("gemini-4-pro"))
         assertEquals(visionInput, ModelRegistry.MODEL_INPUT_MODALITIES.getData("gemini-4-pro"))
         assertEquals(toolReasoning, ModelRegistry.MODEL_ABILITIES.getData("gemini-4-flash"))
+        assertTrue(ModelRegistry.GEMINI_3_SERIES.match("gemini-3.6-flash"))
+        assertTrue(ModelRegistry.GEMINI_3_SERIES.match("gemini-3.8-flash"))
+        assertEquals(visionInput, ModelRegistry.MODEL_INPUT_MODALITIES.getData("gemini-3.8-flash"))
+        assertEquals(toolReasoning, ModelRegistry.MODEL_ABILITIES.getData("gemini-3.8-flash"))
     }
 
     @Test

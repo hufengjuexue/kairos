@@ -2,9 +2,11 @@ package me.rerere.ai.provider.providers.google
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.onFailure
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
@@ -12,6 +14,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -92,6 +95,7 @@ private const val TAG = "InteractionsAPI"
 internal class InteractionsAPI(
     private val client: OkHttpClient,
     private val keyRoulette: KeyRoulette = KeyRoulette.default(),
+    private val firstEventTimeoutMs: Long = DEFAULT_GOOGLE_FIRST_EVENT_TIMEOUT_MS,
 ) {
     private fun isFailoverStatusCode(code: Int): Boolean =
         code == 429 || code in 401..403 || code in 500..599
@@ -143,7 +147,30 @@ internal class InteractionsAPI(
             val request = buildRequest(providerSetting, params, usedKey, attemptBytes)
 
             // await() waits for the response headers; reading the body can still block.
-            val parsed = client.newCall(request).await().use { response ->
+            val response = try {
+                client.newCall(request).await()
+            } catch (e: IOException) {
+                if (usedKey.isNotBlank()) {
+                    keyRoulette.reportGoogleError(
+                        key = usedKey,
+                        statusCode = 504,
+                        responseBody = e.message,
+                        modelId = effectiveModel,
+                    )
+                }
+                val hasMoreCandidates = attempt + 1 < maxAttempts &&
+                    keyRoulette.nextGoogleCandidate(
+                        keys = providerSetting.apiKey,
+                        requestedModelId = params.model.modelId,
+                        excluded = triedCandidates,
+                    ) != null
+                if (usedKey.isNotBlank() && hasMoreCandidates) {
+                    Log.w(TAG, "Interactions key/model ($effectiveModel) failed with network error (${e.message}), failing over (${attempt + 1}/$maxAttempts)")
+                    continue
+                }
+                throw e
+            }
+            val parsed = response.use { response ->
                 if (response.isSuccessful) {
                     if (usedKey.isNotBlank()) keyRoulette.reportSuccess(usedKey, effectiveModel)
                     val bodyJson = json.parseToJsonElement(response.body.string()).jsonObject
@@ -186,6 +213,7 @@ internal class InteractionsAPI(
         val attemptIndex = AtomicInteger(0)
         val hasEmittedEvent = AtomicBoolean(false)
         val activeEventSource = AtomicReference<EventSource?>(null)
+        val activeWatchdog = AtomicReference<Job?>(null)
         val triedCandidates = ConcurrentHashMap.newKeySet<GoogleDispatchCandidate>()
         val scope = this
 
@@ -220,6 +248,12 @@ internal class InteractionsAPI(
                 val decoder = InteractionsStreamDecoder(fallbackModel = effectiveModel)
                 val listenerSuperseded = AtomicBoolean(false)
                 val successReported = AtomicBoolean(false)
+                val attemptEventSource = AtomicReference<EventSource?>(null)
+                val attemptWatchdog = AtomicReference<Job?>(null)
+
+                fun cancelAttemptWatchdog() {
+                    attemptWatchdog.getAndSet(null)?.cancel()
+                }
 
                 val listener = object : EventSourceListener() {
                     override fun onEvent(
@@ -229,6 +263,7 @@ internal class InteractionsAPI(
                         data: String
                     ) {
                         if (listenerSuperseded.get()) return
+                        cancelAttemptWatchdog()
                         hasEmittedEvent.set(true)
                         if (successReported.compareAndSet(false, true) && usedKey.isNotBlank()) {
                             keyRoulette.reportSuccess(usedKey, effectiveModel)
@@ -246,17 +281,27 @@ internal class InteractionsAPI(
 
                     override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                         if (listenerSuperseded.get()) return
+                        cancelAttemptWatchdog()
                         var exception = t
                         val bodyRaw = response?.body?.stringSafe()
 
-                        if (usedKey.isNotBlank() && response != null) {
-                            keyRoulette.reportGoogleError(
-                                key = usedKey,
-                                statusCode = response.code,
-                                retryAfterHeader = response.header("Retry-After"),
-                                responseBody = bodyRaw,
-                                modelId = effectiveModel,
-                            )
+                        if (usedKey.isNotBlank()) {
+                            if (response != null) {
+                                keyRoulette.reportGoogleError(
+                                    key = usedKey,
+                                    statusCode = response.code,
+                                    retryAfterHeader = response.header("Retry-After"),
+                                    responseBody = bodyRaw,
+                                    modelId = effectiveModel,
+                                )
+                            } else if (t != null && !hasEmittedEvent.get()) {
+                                keyRoulette.reportGoogleError(
+                                    key = usedKey,
+                                    statusCode = 504,
+                                    responseBody = t.message,
+                                    modelId = effectiveModel,
+                                )
+                            }
                         }
 
                         val hasMoreCandidates = currentAttempt + 1 < maxAttempts &&
@@ -266,18 +311,19 @@ internal class InteractionsAPI(
                                 excluded = triedCandidates,
                             ) != null
 
+                        val isFailoverTrigger = (response != null && isFailoverStatusCode(response.code)) ||
+                            (response == null && t != null)
                         val canFailover = !hasEmittedEvent.get() &&
                             usedKey.isNotBlank() &&
-                            response != null &&
-                            isFailoverStatusCode(response.code) &&
+                            isFailoverTrigger &&
                             hasMoreCandidates
 
-                        if (canFailover) {
-                            listenerSuperseded.set(true)
+                        if (canFailover && listenerSuperseded.compareAndSet(false, true)) {
                             attemptIndex.incrementAndGet()
+                            val reason = response?.let { "HTTP ${it.code}" } ?: (t?.message ?: "network error")
                             Log.w(
                                 TAG,
-                                "Interactions stream ($effectiveModel) failed with HTTP ${response.code}, failing over (${currentAttempt + 2}/$maxAttempts)"
+                                "Interactions stream ($effectiveModel) failed with $reason, failing over (${currentAttempt + 2}/$maxAttempts)"
                             )
                             launchAttempt()
                             return
@@ -298,18 +344,57 @@ internal class InteractionsAPI(
 
                     override fun onClosed(eventSource: EventSource) {
                         if (listenerSuperseded.get()) return
+                        cancelAttemptWatchdog()
                         sendChunks(decoder.onClosed())
                         close()
                     }
                 }
 
-                activeEventSource.getAndSet(client.newEventSource(request, listener))?.cancel()
+                val eventSource = client.newEventSource(request, listener)
+                attemptEventSource.set(eventSource)
+                activeEventSource.getAndSet(eventSource)?.cancel()
+
+                val watchdog = if (firstEventTimeoutMs > 0L && usedKey.isNotBlank()) {
+                    scope.launch {
+                        delay(firstEventTimeoutMs)
+                        if (hasEmittedEvent.get() || listenerSuperseded.get()) return@launch
+                        val hasMoreCandidates = currentAttempt + 1 < maxAttempts &&
+                            keyRoulette.nextGoogleCandidate(
+                                keys = providerSetting.apiKey,
+                                requestedModelId = params.model.modelId,
+                                excluded = triedCandidates,
+                            ) != null
+                        if (hasMoreCandidates && listenerSuperseded.compareAndSet(false, true)) {
+                            keyRoulette.reportGoogleError(
+                                key = usedKey,
+                                statusCode = 504,
+                                responseBody = "First-token timeout after ${firstEventTimeoutMs}ms",
+                                modelId = effectiveModel,
+                            )
+                            attemptIndex.incrementAndGet()
+                            Log.w(
+                                TAG,
+                                "Interactions stream ($effectiveModel) stalled >${firstEventTimeoutMs}ms before first token, failing over (${currentAttempt + 2}/$maxAttempts)"
+                            )
+                            attemptEventSource.get()?.cancel()
+                            launchAttempt()
+                        }
+                    }
+                } else {
+                    null
+                }
+                attemptWatchdog.set(watchdog)
+                activeWatchdog.getAndSet(watchdog)?.cancel()
+                if (hasEmittedEvent.get() || listenerSuperseded.get()) {
+                    watchdog?.cancel()
+                }
             }
         }
 
         launchAttempt()
 
         awaitClose {
+            activeWatchdog.getAndSet(null)?.cancel()
             activeEventSource.get()?.cancel()
         }
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
