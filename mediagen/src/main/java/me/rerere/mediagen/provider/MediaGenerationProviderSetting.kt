@@ -81,7 +81,7 @@ sealed class MediaGenerationProviderSetting {
         override val supportedKinds: Set<MediaKind>
             get() = setOf(MediaKind.IMAGE, MediaKind.VIDEO)
 
-        override fun downloadHeaders(url: String): Map<String, String> = sameOriginBearer(url)
+        override fun vendorDownloadHeaders(): Map<String, String> = bearer()
 
         override fun copyProvider(
             id: Uuid,
