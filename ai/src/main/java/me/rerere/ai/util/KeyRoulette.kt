@@ -195,12 +195,12 @@ interface KeyRoulette {
         excluded: Set<GoogleDispatchCandidate> = emptySet(),
         now: Long = System.currentTimeMillis(),
     ): GoogleDispatchCandidate? =
-        planGoogleCandidates(
-            keys = keys,
+        KeyCooldownTracker.nextGoogleCandidate(
+            keysRaw = keys,
             requestedModelId = requestedModelId,
-            now = now,
             excluded = excluded,
-        ).firstOrNull()
+            now = now,
+        )
 
     companion object {
         fun default(): KeyRoulette = DefaultKeyRoulette()
@@ -262,6 +262,7 @@ internal object KeyCooldownTracker {
     // 键格式: key 级误差用 "apiKey"，模型级 429 用 "apiKey|normalizedModelId"
     private val map = ConcurrentHashMap<String, KeyCooldownState>()
     private val dailyCounts = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
+    private val dispatchCursor = AtomicInteger(0)
     @Volatile
     private var currentPtDate: String = currentPacificDateString(System.currentTimeMillis())
 
@@ -524,6 +525,7 @@ internal object KeyCooldownTracker {
     }
 
     fun resetAll() {
+        dispatchCursor.set(0)
         var changed = false
         if (map.isNotEmpty()) {
             map.clear()
@@ -648,11 +650,43 @@ internal object KeyCooldownTracker {
         }
     }
 
+    private fun <T> rotateList(items: List<T>, offset: Int): List<T> {
+        if (items.size <= 1) return items
+        val start = Math.floorMod(offset, items.size)
+        if (start == 0) return items
+        return buildList(items.size) {
+            for (i in items.indices) {
+                add(items[(start + i) % items.size])
+            }
+        }
+    }
+
+    fun nextGoogleCandidate(
+        keysRaw: String,
+        requestedModelId: String,
+        excluded: Set<GoogleDispatchCandidate> = emptySet(),
+        now: Long = System.currentTimeMillis(),
+    ): GoogleDispatchCandidate? {
+        val offset = if (excluded.isEmpty()) {
+            dispatchCursor.getAndIncrement()
+        } else {
+            (dispatchCursor.get() - 1).coerceAtLeast(0)
+        }
+        return planGoogleCandidates(
+            keysRaw = keysRaw,
+            requestedModelId = requestedModelId,
+            now = now,
+            excluded = excluded,
+            rotationOffset = offset,
+        ).firstOrNull()
+    }
+
     fun planGoogleCandidates(
         keysRaw: String,
         requestedModelId: String,
         now: Long = System.currentTimeMillis(),
         excluded: Set<GoogleDispatchCandidate> = emptySet(),
+        rotationOffset: Int = dispatchCursor.get(),
     ): List<GoogleDispatchCandidate> {
         val keyList = parseApiKeys(keysRaw)
         if (keyList.isEmpty()) {
@@ -663,99 +697,69 @@ internal object KeyCooldownTracker {
             }
         }
 
+        val rotatedKeys = rotateList(keyList, rotationOffset)
         val bucket = classifyGoogleModelBucket(requestedModelId)
         if (bucket == GoogleQuotaBucket.GEMINI_4_HYDROGEN ||
             bucket == GoogleQuotaBucket.GEMINI_3_8 ||
             bucket == GoogleQuotaBucket.GEMINI_3_6
         ) {
             val primaryChain = resolveGoogleFallbackChain(requestedModelId)
-            val liteKeys = keyList.take(2)
+            val liteKeys = rotateList(keyList.take(2), rotationOffset)
+            val result = mutableListOf<GoogleDispatchCandidate>()
 
-            for (k in keyList.indices) {
-                val key = keyList[k]
-                if (isKeyGloballyBlocked(key, now)) continue
-
-                val nonExhaustedModels = primaryChain.filter { model ->
-                    !isModelDailyExhausted(key, model, now)
-                }
-                if (nonExhaustedModels.isEmpty()) {
-                    // 该 Key 的主力档位本日已全数 RPD 耗尽：立即跳过，绝不消耗该 Key 的 3.5fl
-                    continue
-                }
-
-                val result = mutableListOf<GoogleDispatchCandidate>()
-                nonExhaustedModels.forEach { model ->
+            // 强模型优先 + 全池健康 Key 跨 Key 逐次轮询：先跑完同档全部健康 Key，再降下一档
+            for (model in primaryChain) {
+                for (key in rotatedKeys) {
+                    if (isKeyGloballyBlocked(key, now) || isModelDailyExhausted(key, model, now)) continue
                     val candidate = GoogleDispatchCandidate(key, model)
                     if (candidate !in excluded && isHealthy(key, model, now)) {
                         result.add(candidate)
                     }
                 }
-
-                val liteOrder = if (k in 0..1) {
-                    listOf(key)
-                } else {
-                    liteKeys
-                }
-                liteOrder.forEach { lk ->
-                    if (!isKeyGloballyBlocked(lk, now) && !isModelDailyExhausted(lk, GOOGLE_MODEL_3_5_LITE, now)) {
-                        val candidate = GoogleDispatchCandidate(lk, GOOGLE_MODEL_3_5_LITE)
-                        if (candidate !in excluded && isHealthy(lk, GOOGLE_MODEL_3_5_LITE, now)) {
-                            result.add(candidate)
-                        }
-                    }
-                }
-
-                if (result.isEmpty() && excluded.isEmpty()) {
-                    val cooledBackup = buildList {
-                        liteOrder.forEach { lk ->
-                            if (!isKeyGloballyBlocked(lk, now) && !isModelDailyExhausted(lk, GOOGLE_MODEL_3_5_LITE, now)) {
-                                add(GoogleDispatchCandidate(lk, GOOGLE_MODEL_3_5_LITE))
-                            }
-                        }
-                        nonExhaustedModels.forEach { model ->
-                            add(GoogleDispatchCandidate(key, model))
-                        }
-                    }.minByOrNull { cooldownUntil(it.apiKey, it.modelId) }
-                    if (cooledBackup != null) {
-                        result.add(cooledBackup)
-                    }
-                }
-
-                return result
             }
 
-            // 全部 Key 的主力梯队都今日 RPD 耗尽或全局失败 -> 统一降落到前 2 把 Key 的 3.5fl
-            val liteFallbacks = liteKeys.mapNotNull { lk ->
-                if (isKeyGloballyBlocked(lk, now) || isModelDailyExhausted(lk, GOOGLE_MODEL_3_5_LITE, now)) {
-                    null
-                } else {
-                    val candidate = GoogleDispatchCandidate(lk, GOOGLE_MODEL_3_5_LITE)
-                    if (candidate !in excluded && isHealthy(lk, GOOGLE_MODEL_3_5_LITE, now)) candidate else null
+            // 全部主力档位当前均不可用（冷却或日满）时，追加前 2 把 Key 的 3.5fl 兜底
+            for (lk in liteKeys) {
+                if (isKeyGloballyBlocked(lk, now) || isModelDailyExhausted(lk, GOOGLE_MODEL_3_5_LITE, now)) continue
+                val candidate = GoogleDispatchCandidate(lk, GOOGLE_MODEL_3_5_LITE)
+                if (candidate !in excluded && isHealthy(lk, GOOGLE_MODEL_3_5_LITE, now)) {
+                    result.add(candidate)
                 }
             }
-            if (liteFallbacks.isNotEmpty()) return liteFallbacks
+
+            if (result.isNotEmpty()) return result
 
             if (excluded.isEmpty()) {
-                val cooledLite = liteKeys
-                    .filter { !isKeyGloballyBlocked(it, now) && !isModelDailyExhausted(it, GOOGLE_MODEL_3_5_LITE, now) }
-                    .map { GoogleDispatchCandidate(it, GOOGLE_MODEL_3_5_LITE) }
-                    .minByOrNull { cooldownUntil(it.apiKey, it.modelId) }
-                if (cooledLite != null) return listOf(cooledLite)
+                val cooled = buildList {
+                    for (model in primaryChain) {
+                        for (key in rotatedKeys) {
+                            if (!isKeyGloballyBlocked(key, now) && !isModelDailyExhausted(key, model, now)) {
+                                add(GoogleDispatchCandidate(key, model))
+                            }
+                        }
+                    }
+                    for (lk in liteKeys) {
+                        if (!isKeyGloballyBlocked(lk, now) && !isModelDailyExhausted(lk, GOOGLE_MODEL_3_5_LITE, now)) {
+                            add(GoogleDispatchCandidate(lk, GOOGLE_MODEL_3_5_LITE))
+                        }
+                    }
+                }.minByOrNull { cooldownUntil(it.apiKey, it.modelId) }
+                if (cooled != null) return listOf(cooled)
 
-                val safety = keyList
+                val safety = rotatedKeys
                     .map { GoogleDispatchCandidate(it, requestedModelId) }
                     .minByOrNull { cooldownUntil(it.apiKey, it.modelId) }
-                    ?: GoogleDispatchCandidate(keyList.first(), requestedModelId)
+                    ?: GoogleDispatchCandidate(rotatedKeys.first(), requestedModelId)
                 return listOf(safety)
             }
             return emptyList()
         }
 
-        // 直选 3.5 Flash Lite 时限定前 2 把 Key；其余模型保持单模型跨 Key 顺序轮换
+        // 直选 3.5 Flash Lite 时限定前 2 把 Key；其余模型跨全池健康 Key 逐次轮询
         val candidateKeys = if (bucket == GoogleQuotaBucket.GEMINI_3_5_LITE) {
-            keyList.take(2)
+            rotateList(keyList.take(2), rotationOffset)
         } else {
-            keyList
+            rotatedKeys
         }
 
         val healthy = candidateKeys.mapNotNull { key ->

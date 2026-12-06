@@ -53,7 +53,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.rerere.ui.toast.ToastType
 import me.rerere.ai.provider.ClaudePromptCacheTtl
-import me.rerere.ai.provider.KeyRotationMode
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.ProviderQuota
 import me.rerere.ai.provider.UsageWindow
@@ -643,38 +642,6 @@ private fun ProviderConfigureGoogle(
     }
 
     CardGroup {
-        if (!useServiceAccount) {
-            formItem(
-                headlineContent = { Text("多 Key 调度策略") },
-                supportingContent = {
-                    Text(
-                        when (provider.keyRotationMode) {
-                            KeyRotationMode.SEQUENTIAL ->
-                                "推荐防风控：同模型优先用第 1 把可用 Key，用尽或撞 429 再切下一把，避免多项目横跳"
-                            KeyRotationMode.STICKY ->
-                                "不同对话分散绑定不同 Key，单场对话内锁定同一把以保前缀缓存"
-                            KeyRotationMode.ROUND_ROBIN ->
-                                "每次请求在健康池里轮换不同 Key，分散 5 RPM 高频并发限制"
-                        }
-                    )
-                },
-            ) {
-                ConnectedChoiceButtons(
-                    options = KeyRotationMode.entries,
-                    selected = provider.keyRotationMode,
-                    onSelect = { onEdit(provider.copy(keyRotationMode = it)) },
-                ) { mode, selected ->
-                    ConnectedChoiceLabel(
-                        text = when (mode) {
-                            KeyRotationMode.SEQUENTIAL -> "顺序吃空"
-                            KeyRotationMode.STICKY -> "缓存优先"
-                            KeyRotationMode.ROUND_ROBIN -> "逐次轮询"
-                        },
-                        selected = selected,
-                    )
-                }
-            }
-        }
         switchItem(
             checked = provider.vertexAI,
             onCheckedChange = { onEdit(provider.copy(vertexAI = it)) },
