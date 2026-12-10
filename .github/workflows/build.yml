@@ -89,6 +89,33 @@ jobs:
             esac
           done
           ls -la release-output/
+      - name: Generate Release Notes
+        env:
+          REL_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.rename.outputs.version) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          ver = os.environ["REL_VERSION"]
+          p = pathlib.Path("update.json")
+          changelog = ""
+          if p.exists():
+              data = json.loads(p.read_text(encoding="utf-8"))
+              changelog = (data.get("changelog") or "").strip()
+
+          lines = [f"## Kairos {ver}", ""]
+          if changelog:
+              lines.extend(["### What's New / 更新日志", "", changelog, ""])
+
+          v_num = ver.lstrip("v")
+          lines.extend([
+              "### APK Selection / 安装包选择指南",
+              "",
+              f"- **`kairos-{v_num}-arm64-v8a.apk`** (~16.5 MB) — Recommended for most modern Android phones (ARM64) / **绝大多数安卓手机首选**",
+              f"- **`kairos-{v_num}-universal.apk`** (~19.2 MB) — Universal build (ARM64 + x86_64) for emulators or unknown CPU architectures / 全架构通用包（模拟器或不确定架构时选用）",
+          ])
+          pathlib.Path("release-output/release_body.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
       - name: Upload build log
         uses: actions/upload-artifact@v4
         if: failure()
@@ -112,4 +139,5 @@ jobs:
           name: Kairos ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.rename.outputs.version) }}
           draft: false
           prerelease: false
+          body_path: release-output/release_body.md
           files: release-output/*.apk

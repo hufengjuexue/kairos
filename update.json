@@ -1,13 +1,18 @@
 {
-  "version": "1.4.5",
-  "versionCode": 205,
-  "publishedAt": "2026-12-06T16:25:00Z",
-  "changelog": "Kairos v1.4.5（号池极速跨 Key 轮询）：\n\n1. 【跨 Key 逐次轮询 + 强模型优先】改掉原单 Key 死磕策略，每次请求在全池健康 Key 之间自动轮转分散并发，优先跑完同档全部健康 Key（Hydrogen → 3.8 → 3.6），全部不可用时再降级至前 2 把 Key 的 3.5 Flash Lite 兜底\n2. 【设置页极简去噪】移除 Gemini 配置页不再需要的「多 Key 调度策略」三个多余按钮（顺序吃空 / 缓存优先 / 逐次轮询），开箱默认极速体验",
+  "version": "1.4.6",
+  "versionCode": 206,
+  "publishedAt": "2026-12-10T04:15:00Z",
+  "changelog": "Kairos v1.4.6（稳态防闪退与上游同步）：\n\n1. 【导入大段提示词防闪退】修复 AssistantPromptPage / ConversationSystemPromptCard 在大文本提示词下切后台触发 TransactionTooLargeException 闪退\n2. 【交互与排版升级】同步上游思考链文本视图（ChainOfThought Text Style）、左滑进入对话地图开关（防公式滑动误触），并修复 WebView 遵循关闭 LaTeX 渲染设置\n3. 【供应商与翻译优化】翻译目标语言改用英文名称提升准确率；新增小米 MiMo 默认余额查询；保持零商业推广中转站纯净内置清单\n4. 【基座与发布规范化】升级 AGP 9.4.1 / Kotlin 2.5.0 / Compose BOM 2026.12.00 / Material3 1.5.0，并全面完善自动 Release 更新日志与 Daily Build 产物通道",
   "downloads": [
     {
-      "name": "kairos-1.4.5-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.4.5/kairos-1.4.5-arm64-v8a.apk",
+      "name": "kairos-1.4.6-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.4.6/kairos-1.4.6-arm64-v8a.apk",
       "size": "约 16.5 MB"
+    },
+    {
+      "name": "kairos-1.4.6-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.4.6/kairos-1.4.6-universal.apk",
+      "size": "约 19.2 MB"
     }
   ]
 }
