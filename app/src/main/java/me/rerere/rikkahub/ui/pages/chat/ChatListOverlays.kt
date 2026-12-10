@@ -72,7 +72,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.blur.material3.Material3
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -223,51 +227,53 @@ internal fun BoxScope.MessageJumper(
             label = "MessageJumperExpandState",
         ) { isExpanded ->
             if (!isExpanded) {
-                // 收起态：与顶栏胶囊同源的纤细液态玻璃胶囊（14×48dp 完整圆角，离边 6dp 避开折射裁切毛刺，外层 32×64dp 舒适触控热区）
+                // 收起态：0dp 紧贴屏幕最边缘的纤细半胶囊液态玻璃条（9×44dp，落在消息卡片 16dp 留白缝隙内不压正文、不抢视野焦点）
+                val handleShape = if (onLeft) {
+                    RoundedCornerShape(topEnd = 9.dp, bottomEnd = 9.dp)
+                } else {
+                    RoundedCornerShape(topStart = 9.dp, bottomStart = 9.dp)
+                }
                 Box(
                     modifier = Modifier
-                        .width(32.dp)
-                        .height(64.dp)
+                        .width(28.dp)
+                        .height(60.dp)
                         .semantics { contentDescription = mapDescription }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) { expanded = true }
-                        .padding(
-                            start = if (onLeft) 6.dp else 0.dp,
-                            end = if (onLeft) 0.dp else 6.dp,
-                        ),
+                        ) { expanded = true },
                     contentAlignment = if (onLeft) Alignment.CenterStart else Alignment.CenterEnd,
                 ) {
                     MessageJumperGlassCapsule(
                         hazeState = hazeState,
                         displaySetting = displaySetting,
-                        shape = CircleShape,
+                        shape = handleShape,
+                        subtleSurface = true,
                         modifier = Modifier
-                            .width(14.dp)
-                            .height(48.dp),
+                            .width(9.dp)
+                            .height(44.dp),
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(vertical = 8.dp),
+                                .padding(vertical = 7.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .width(1.5.dp)
+                                    .width(1.2.dp)
                                     .fillMaxHeight()
                                     .background(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.22f),
                                         shape = CircleShape,
                                     )
                             )
                             Box(
                                 modifier = Modifier
                                     .align(BiasAlignment(0f, dotBias))
-                                    .size(4.5.dp)
+                                    .size(3.5.dp)
                                     .background(
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
                                         shape = CircleShape,
                                     )
                             )
@@ -275,11 +281,11 @@ internal fun BoxScope.MessageJumper(
                     }
                 }
             } else {
-                // 展开态：上下彻底分离的两颗独立液态玻璃胶囊（上方对话地图进度轨胶囊 + 8dp 间距 + 下方独立跳顶/跳底圆胶囊）
+                // 展开态：贴边紧凑排布的上下两颗独立液态玻璃胶囊（上方对话地图进度轨 + 8dp 间距 + 下方独立跳顶/跳底圆钮）
                 val canJump = state.canScrollForward || state.canScrollBackward
                 val jumpToBottom = state.canScrollForward
                 Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -506,16 +512,14 @@ private fun ChatMessageMapDialog(
         dismissWithAnimation(onDismiss)
     }
 
-    val scrimAlpha by animateFloatAsState(
-        targetValue = if (contentVisible) 0.34f else 0f,
-        animationSpec = tween(180),
-        label = "MessageMapScrimAlpha",
-    )
+    val panelShape = RoundedCornerShape(24.dp)
+    val mapBlurStyle = HazeBlurStyle.Material3 {
+        blurRadius(28.dp)
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = scrimAlpha))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -546,19 +550,38 @@ private fun ChatMessageMapDialog(
                     animationSpec = tween(190),
                 ),
         ) {
-            MessageJumperGlassCapsule(
-                hazeState = hazeState,
-                displaySetting = displaySetting,
-                shape = RoundedCornerShape(24.dp),
-                subtleSurface = true,
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth(0.90f)
                     .widthIn(max = 460.dp)
                     .heightIn(min = 240.dp, max = 560.dp)
+                    .clip(panelShape)
+                    .then(
+                        if (displaySetting.enableBlurEffect) {
+                            Modifier.hazeBlur(
+                                input = HazeInput.Sources(hazeState),
+                                style = mapBlurStyle,
+                            )
+                        } else {
+                            Modifier
+                        }
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                     ) {},
+                shape = panelShape,
+                color = if (displaySetting.enableBlurEffect) {
+                    MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.42f)
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(
+                        alpha = if (displaySetting.enableBlurEffect) 0.28f else 0.5f,
+                    ),
+                ),
             ) {
             Column(
                 modifier = Modifier
@@ -687,7 +710,7 @@ private fun ChatMessageMapDialog(
                             .fillMaxWidth()
                             .weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 4.dp),
+                        contentPadding = PaddingValues(bottom = 12.dp),
                     ) {
                         items(
                             items = filteredEntries,
