@@ -13,6 +13,7 @@
 [**简体中文**](README_CN.md) | [**English**](README.md)
 
 [![Release](https://img.shields.io/github/v/release/hufengjuexue/kairos?label=Release&color=brightgreen)](https://github.com/hufengjuexue/kairos/releases)
+[![Downloads](https://img.shields.io/github/downloads/hufengjuexue/kairos/total?label=Downloads&color=blue)](https://github.com/hufengjuexue/kairos/releases)
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://github.com/hufengjuexue/kairos/releases)
 [![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
 
@@ -23,8 +24,8 @@
 ## 核心设计
 
 **Kairos** 坚持「前端克制留白、大脑完全自主」的设计原则：
-* **原汁原味 Compose 交互**：保留 RikkaHub 干净流畅的原生界面与排版手感，剔除一切网页套壳、花哨悬浮挂件与远古采样器滑块玄学。
-* **前缀缓存死保（Prompt Caching First）**：头部系统提示词、常驻核心档案（`/profile.md`、`/preferences.md`）与记忆目录保持字节级稳定，消除跨天或更新文档导致的缓存击穿。
+* **原汁原味 Compose 交互**：保留 RikkaHub 干净流畅的原生界面与排版手感，剔除网页套壳、花哨悬浮挂件、远古采样器滑块玄学与一切内置商业推广中转站广告。
+* **前缀缓存死保（Prompt Caching First）**：头部系统提示词、常驻核心档案（`/core.md`、`/state.md`，自动向下兼容 `/profile.md`、`/preferences.md`）与记忆目录保持字节级稳定，消除跨天或更新文档导致的缓存击穿。
 * **尾部近因召回（`MemoryVectorTailTransformer`）**：长篇 `topics/*.md` 档案与被上下文窗口截断的早期历史对话，按语义在请求发出前就近召回，仅在最后一条 `USER` 消息前作为合成记忆上下文动态注入。
 
 ---
@@ -42,9 +43,11 @@
 * **V2 / V3 PNG 与 JSON 一键直导**：完整导入角色头像、系统设定、开场白、`mes_example` 示例对话与 `post_history_instructions`。
 * **内嵌世界书与正则自动解包**：自动提取角色卡内的 `character_book` 转为独立世界书并关联当前助手，同时自动解析 `extensions.regex_scripts`（兼容 `/pattern/flags` 语法）为消息正则规则。
 
-### 三、 原生体验与独立身份
-* **主流模型直连**：原生支持 Anthropic、Google、OpenAI、DeepSeek、Grok 及各类 OpenAI 兼容端点，并支持单独配置 Embedding 向量模型。
-* **完全独立包名**：采用独立身份 `me.kairos.app` 与自适应图标体系（支持 Android Material You 单色主题取色）。
+### 三、 前沿接口、号池轮询与独立身份
+* **纯净无广直连**：原生支持 Anthropic、Google、OpenAI、DeepSeek、Grok、小米 MiMo 及各类 OpenAI 兼容端点，内置列表彻底剥离商业推广中转。
+* **Google 极速跨 Key 智能号池（`KeyRoulette`）**：多 Key 自动跨 Key 轮询分散并发，按强模型优先梯队调度（`Hydrogen → 3.8 → 3.6`，全池不可用时自动降级前排 Key 的 `3.5 Flash Lite` 兜底），支持 10 秒首包超时秒切与 5xx 退避冷却。
+* **现代 VoiceDesign 语音引擎**：聚焦表现力语音合成，保留 **Gemini 3.8 TTS** 与 **小米 MiMo V2.5 TTS** 并发/接力，剔除陈旧弱语音引擎。
+* **完全独立包名**：采用独立身份 `me.kairos.app`（可与原版 RikkaHub 双开共存）与自适应图标体系（支持 Android Material You 单色主题取色）。
 
 ---
 
@@ -52,24 +55,24 @@
 
 > **好体验 = 逻辑底座（基线） × 语言颗粒度（上限）** —— 好模型本身就懂怎么演，与其堆砌万字破限八股与采样器玄学，不如用干净的前缀缓存与精准的动态记忆托住它的发挥。
 
-### 1. 现代化 RP：Source 解耦与前缀缓存优先
-* **告别堆料与玄学**：剔除繁冗采样滑块、防代皮念经与无意义前端挂件；将世界观、人物设定与长期档案沉入本地 **Source（知识库 / Markdown 记忆仓）** 与 **Room 时序关系图谱**。
-* **前缀字节级稳态**：系统提示词、核心角色档案与记忆目录严格固定在对话前缀并保持字节稳定，让云端 Prompt Caching 命中率拉满、长对话成本锐减。
-
-### 2. 三模型协作架构（`Chat × Embedding × Decision`）
+### 1. 三模型协作架构（`Chat × Embedding × Decision`）
 Kairos 将繁重的长期记忆检索拆解给各司其职的三类模型，日常对话只需 3 个槽位：
 1. **01 · 主对话模型（Chat Model）**：专注故事推进、人设逻辑与文风表达，承担主线叙事与工具调度。
 2. **02 · 向量嵌入模型（Embedding Model · 一阶段粗召回）**：将 `topics/*.md` 档案与滑出窗口的早期回合编码为轻量本地 `VEC1` 向量索引（未配置时自动降级为词法召回），毫秒级初筛候选记忆片段。
 3. **03 · 决策重排模型（Decision / Rerank Model · 二阶段裁决）**：支持 `gemini-decision-1`（`/v1beta/decisions` 单次前向批量打分）或轻量无思考 `Chat` 重排模型，从候选中精准筛选 Top-K 记忆，并由 `MemoryVectorTailTransformer` **仅在最后一条 `USER` 消息前就近尾部注入**，在不破坏任何前缀缓存的前提下给出恰逢其时的记忆呼应。
 
-### 3. 专注于 RP，但不止于 RP（够用的轻量 Agent 能力）
+### 2. 专注于 RP，但不止于 RP（够用的轻量 Agent 能力）
 在极致聚焦角色扮演体验的同时，Kairos 完整继承并克制保留了 **RikkaHub** 扎实的原生生产力与轻量 Agent 基座：**MCP 工具协议接入**、**Agent Skills**、**PRoot Ubuntu / SSH 工作区文件与终端**、**联网搜索**及基础文档多模态交互——不捆绑数百 MB 的沉重本地运行时，却足以随时从沉浸叙事无缝切入轻量工程与资料协助。
 
 ---
 
-## 快速上手
+## 快速上手与下载
 
-1. **安装应用**：前往 [Releases](https://github.com/hufengjuexue/kairos/releases) 下载最新的 `kairos-*.apk`。
+1. **下载安装**：
+   * 前往 [**GitHub Releases**](https://github.com/hufengjuexue/kairos/releases/latest) 下载，或在 [**Komi Store**](https://komistore.app/) 搜索 **`Kairos`** 一键安装与跟进更新。
+   * **APK 怎么选？**
+     * `kairos-*-arm64-v8a.apk`（约 16.5 MB）—— **绝大多数现代安卓手机首选**（ARM64 架构，体积更小）。
+     * `kairos-*-universal.apk`（约 19.2 MB）—— 全架构通用包（含 ARM64 + x86_64，适合模拟器或不确定手机架构时使用）。
 2. **配齐三模型**：进入「设置 → 模型设置」，配置 **主对话模型**；再按需指定 **向量嵌入模型**（一阶段粗召回）与 **决策重排模型**（二阶段精选，留空可由系统智能匹配/降级）。
 3. **导入角色**：直接导入 V2/V3 规格 PNG 或 JSON 角色卡即可开始对话。
 
