@@ -1,18 +1,18 @@
 {
-  "version": "1.4.6",
-  "versionCode": 206,
-  "publishedAt": "2026-12-10T04:15:00Z",
-  "changelog": "Kairos v1.4.6（稳态防闪退与上游同步）：\n\n1. 【导入大段提示词防闪退】修复 AssistantPromptPage / ConversationSystemPromptCard 在大文本提示词下切后台触发 TransactionTooLargeException 闪退\n2. 【交互与排版升级】同步上游思考链文本视图（ChainOfThought Text Style）、左滑进入对话地图开关（防公式滑动误触），并修复 WebView 遵循关闭 LaTeX 渲染设置\n3. 【供应商与翻译优化】翻译目标语言改用英文名称提升准确率；新增小米 MiMo 默认余额查询；保持零商业推广中转站纯净内置清单\n4. 【基座与发布规范化】升级 AGP 9.4.1 / Kotlin 2.5.0 / Compose BOM 2026.12.00 / Material3 1.5.0，并全面完善自动 Release 更新日志与 Daily Build 产物通道",
+  "version": "1.5.0",
+  "versionCode": 210,
+  "publishedAt": "2026-12-10T06:00:00Z",
+  "changelog": "Kairos v1.5.0（视觉交互全面打磨与上游备份互通）：\n\n1. 【纯矢量电影级开屏动画】重制冷启动开屏：纯黑 OLED 幕布下双弧对称延伸成型 → 中心奇点星芒点亮 → 白金斜向光束贯穿中心并同步指数放大冲屏穿越（全程约 1.05 秒，纯矢量零锯齿）\n2. 【液态玻璃分层视觉降噪】针对 Haze 2.2 精细区分顶栏与底栏材质：顶栏胶囊压暗边缘高光更克制耐看；底部高频输入框去除双重细亮描边、适度增厚散射沉底，把视觉焦点还给正文与角色\n3. 【贴边玻璃半胶囊与双向原点对话地图】右侧快速跳转升级为 10×44dp 贴边液态玻璃半胶囊（兼容全面屏手势不走滑动），点按弹性鼓出显眼展开态与顶/底快捷标，再点按以侧边为原点双向展开/收拢对话地图\n4. 【输入栏快捷括号升级】改为与工具栏一致的透明底样式，短按插入/包裹默认符号，长按弹出常用符号快捷栏（（）/()/【】/[]/“”/**）；设置页同步改名为「默认插入符号」并提供常用预设一键点选与自定义\n5. 【支持导出上游 RikkaHub 兼容备份】「备份与恢复」新增一键导出官方 RikkaHub 可直接导入的兼容备份（自动降级至 Room v34 并过滤 Kairos 独有枚举）；开局新手指引扩充为 7 页，首屏明示 RikkaHub 基因与双向备份互通，同步跨 Key 轮询机制与 Gemini Notebook 名称",
   "downloads": [
     {
-      "name": "kairos-1.4.6-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.4.6/kairos-1.4.6-arm64-v8a.apk",
-      "size": "约 16.5 MB"
+      "name": "kairos-1.5.0-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.0/kairos-1.5.0-arm64-v8a.apk",
+      "size": "约 16.8 MB"
     },
     {
-      "name": "kairos-1.4.6-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.4.6/kairos-1.4.6-universal.apk",
-      "size": "约 19.2 MB"
+      "name": "kairos-1.5.0-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.0/kairos-1.5.0-universal.apk",
+      "size": "约 19.5 MB"
     }
   ]
 }

@@ -3,8 +3,12 @@ package me.rerere.rikkahub.ui.pages.chat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -48,6 +52,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +62,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.res.stringResource
@@ -67,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -76,8 +83,10 @@ import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowUp01
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.ui.components.ai.chatInputHaze
 import kotlin.math.abs
 
 // 消息列表上浮着的小组件：底部的建议回复、侧边的快速跳转与对话地图
@@ -118,6 +127,8 @@ internal fun ChatSuggestionsRow(
 internal fun BoxScope.MessageJumper(
     show: Boolean,
     onLeft: Boolean,
+    hazeState: HazeState,
+    displaySetting: DisplaySetting,
     scope: CoroutineScope,
     state: LazyListState,
     conversation: Conversation,
@@ -183,27 +194,48 @@ internal fun BoxScope.MessageJumper(
         )
     ) {
         val mapDescription = stringResource(R.string.chat_page_conversation_map)
+        val edgeOrigin = remember(onLeft) { TransformOrigin(if (onLeft) 0f else 1f, 0.5f) }
         AnimatedContent(
             targetState = expanded,
             transitionSpec = {
-                (fadeIn() + slideInHorizontally(initialOffsetX = { if (onLeft) -it / 2 else it / 2 }))
+                (fadeIn(tween(180)) +
+                    scaleIn(
+                        initialScale = 0.72f,
+                        transformOrigin = edgeOrigin,
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 520f),
+                    ) +
+                    slideInHorizontally(
+                        initialOffsetX = { if (onLeft) -it / 2 else it / 2 },
+                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 520f),
+                    ))
                     .togetherWith(
-                        fadeOut() + slideOutHorizontally(targetOffsetX = { if (onLeft) -it / 2 else it / 2 })
+                        fadeOut(tween(150)) +
+                            scaleOut(
+                                targetScale = 0.72f,
+                                transformOrigin = edgeOrigin,
+                                animationSpec = tween(150),
+                            ) +
+                            slideOutHorizontally(
+                                targetOffsetX = { if (onLeft) -it / 2 else it / 2 },
+                                animationSpec = tween(150),
+                            )
                     )
             },
             label = "MessageJumperExpandState",
         ) { isExpanded ->
+            val glassContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            val glassEnabled = displaySetting.enableBlurEffect
             if (!isExpanded) {
-                // 收起态：紧贴屏幕边缘的极细微把手（外层保留舒适透明触控热区），平时不挡文字和背景
+                // 收起态：紧贴屏幕边缘的液态玻璃半胶囊（10×44dp，外层 28×56dp 舒适触控热区，兼容全面屏手势不走滑动）
                 val handleShape = if (onLeft) {
-                    RoundedCornerShape(topEnd = 4.dp, bottomEnd = 4.dp)
+                    RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp)
                 } else {
-                    RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp)
+                    RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp)
                 }
                 Box(
                     modifier = Modifier
-                        .width(20.dp)
-                        .height(48.dp)
+                        .width(28.dp)
+                        .height(56.dp)
                         .semantics { contentDescription = mapDescription }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -211,30 +243,59 @@ internal fun BoxScope.MessageJumper(
                         ) { expanded = true },
                     contentAlignment = if (onLeft) Alignment.CenterStart else Alignment.CenterEnd,
                 ) {
-                    Box(
+                    Surface(
                         modifier = Modifier
-                            .width(5.dp)
-                            .height(34.dp)
+                            .width(10.dp)
+                            .height(44.dp)
                             .clip(handleShape)
-                            .background(
-                                color = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.42f),
-                            )
-                            .padding(vertical = 4.dp),
-                        contentAlignment = Alignment.Center,
+                            .chatInputHaze(
+                                hazeState = hazeState,
+                                displaySetting = displaySetting,
+                                containerColor = glassContainerColor,
+                                shape = handleShape,
+                            ),
+                        shape = handleShape,
+                        border = BorderStroke(
+                            width = 0.75.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(
+                                alpha = if (glassEnabled) 0.24f else 0.38f,
+                            ),
+                        ),
+                        color = if (glassEnabled) {
+                            Color.Transparent
+                        } else {
+                            MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.62f)
+                        },
                     ) {
                         Box(
                             modifier = Modifier
-                                .align(BiasAlignment(0f, dotBias))
-                                .size(3.5.dp)
-                                .background(
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                                    shape = CircleShape,
-                                )
-                        )
+                                .fillMaxSize()
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.5.dp)
+                                    .fillMaxHeight()
+                                    .background(
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.22f),
+                                        shape = CircleShape,
+                                    )
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(BiasAlignment(0f, dotBias))
+                                    .size(4.5.dp)
+                                    .background(
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                        shape = CircleShape,
+                                    )
+                            )
+                        }
                     }
                 }
             } else {
-                // 展开态：点一下极细把手后滑出完整对话地图与顶/底跳转按钮
+                // 展开态：点一下贴边半胶囊后鼓出的显眼液态玻璃操作胶囊（对话地图 + 顶/底快捷标）
                 Column(
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -245,17 +306,30 @@ internal fun BoxScope.MessageJumper(
                             expanded = false
                             showMapDialog = true
                         },
-                        shape = RoundedCornerShape(50),
-                        tonalElevation = 4.dp,
-                        shadowElevation = 2.dp,
+                        shape = CircleShape,
+                        tonalElevation = if (glassEnabled) 0.dp else 4.dp,
+                        shadowElevation = if (glassEnabled) 0.dp else 2.dp,
                         border = BorderStroke(
                             width = 0.75.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(
+                                alpha = if (glassEnabled) 0.36f else 0.55f,
+                            ),
                         ),
-                        color = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.88f),
+                        color = if (glassEnabled) {
+                            Color.Transparent
+                        } else {
+                            MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.88f)
+                        },
                         modifier = Modifier
-                            .width(24.dp)
-                            .height(54.dp)
+                            .width(26.dp)
+                            .height(58.dp)
+                            .clip(CircleShape)
+                            .chatInputHaze(
+                                hazeState = hazeState,
+                                displaySetting = displaySetting,
+                                containerColor = glassContainerColor,
+                                shape = CircleShape,
+                            )
                             .semantics { contentDescription = mapDescription }
                     ) {
                         Box(
@@ -300,14 +374,28 @@ internal fun BoxScope.MessageJumper(
                                 }
                             },
                             shape = CircleShape,
-                            tonalElevation = 4.dp,
-                            shadowElevation = 2.dp,
+                            tonalElevation = if (glassEnabled) 0.dp else 4.dp,
+                            shadowElevation = if (glassEnabled) 0.dp else 2.dp,
                             border = BorderStroke(
                                 width = 0.75.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(
+                                    alpha = if (glassEnabled) 0.24f else 0.55f,
+                                ),
                             ),
-                            color = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.88f),
-                            modifier = Modifier.size(28.dp),
+                            color = if (glassEnabled) {
+                                Color.Transparent
+                            } else {
+                                MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.88f)
+                            },
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .chatInputHaze(
+                                    hazeState = hazeState,
+                                    displaySetting = displaySetting,
+                                    containerColor = glassContainerColor,
+                                    shape = CircleShape,
+                                ),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -331,6 +419,7 @@ internal fun BoxScope.MessageJumper(
         ChatMessageMapDialog(
             nodes = conversation.messageNodes,
             activeMessageIndex = currentMessageIndex,
+            fromLeft = onLeft,
             onJumpToMessage = { index ->
                 showMapDialog = false
                 onJumpToMessage(index)
@@ -354,6 +443,7 @@ private data class MessageMapEntry(
 private fun ChatMessageMapDialog(
     nodes: List<MessageNode>,
     activeMessageIndex: Int,
+    fromLeft: Boolean,
     onJumpToMessage: (Int) -> Unit,
     onToggleFavorite: ((MessageNode) -> Unit)?,
     onDismiss: () -> Unit,
@@ -406,20 +496,79 @@ private fun ChatMessageMapDialog(
         }
     }
 
+    val animScope = rememberCoroutineScope()
+    var contentVisible by remember { mutableStateOf(false) }
+    var dismissing by remember { mutableStateOf(false) }
+    val origin = remember(fromLeft) { TransformOrigin(if (fromLeft) 0f else 1f, 0.5f) }
+
+    LaunchedEffect(Unit) {
+        contentVisible = true
+    }
+
+    fun dismissWithAnimation(after: () -> Unit) {
+        if (dismissing) return
+        dismissing = true
+        contentVisible = false
+        animScope.launch {
+            delay(200)
+            after()
+        }
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        onDismissRequest = { dismissWithAnimation(onDismiss) },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = false,
+            dismissOnBackPress = true,
+        ),
     ) {
-        Surface(
+        Box(
             modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .widthIn(max = 460.dp)
-                .heightIn(min = 240.dp, max = 600.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp,
-            shadowElevation = 8.dp,
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { dismissWithAnimation(onDismiss) },
+            contentAlignment = Alignment.Center,
         ) {
+            AnimatedVisibility(
+                visible = contentVisible,
+                enter = fadeIn(tween(180)) +
+                    scaleIn(
+                        initialScale = 0.16f,
+                        transformOrigin = origin,
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+                    ) +
+                    slideInHorizontally(
+                        initialOffsetX = { if (fromLeft) -it / 3 else it / 3 },
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+                    ),
+                exit = fadeOut(tween(170)) +
+                    scaleOut(
+                        targetScale = 0.16f,
+                        transformOrigin = origin,
+                        animationSpec = tween(190),
+                    ) +
+                    slideOutHorizontally(
+                        targetOffsetX = { if (fromLeft) -it / 3 else it / 3 },
+                        animationSpec = tween(190),
+                    ),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth(0.90f)
+                        .widthIn(max = 460.dp)
+                        .heightIn(min = 240.dp, max = 600.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) {},
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -448,7 +597,7 @@ private fun ChatMessageMapDialog(
                         )
                     }
                     TextButton(
-                        onClick = onDismiss,
+                        onClick = { dismissWithAnimation(onDismiss) },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     ) {
                         Text(text = stringResource(R.string.skill_detail_page_close))
@@ -559,7 +708,7 @@ private fun ChatMessageMapDialog(
                                 isActive = isActive,
                                 roleLabel = if (entry.isUser) roleUserText else roleAiText,
                                 searchQuery = trimmedQuery,
-                                onClick = { onJumpToMessage(entry.index) },
+                                onClick = { dismissWithAnimation { onJumpToMessage(entry.index) } },
                                 onToggleFavorite = if (onToggleFavorite != null) {
                                     { onToggleFavorite(entry.node) }
                                 } else {
@@ -569,6 +718,8 @@ private fun ChatMessageMapDialog(
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

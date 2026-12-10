@@ -51,6 +51,7 @@ fun ImportExportTab(
     val context = LocalContext.current
     val selectedBackupItems by vm.localBackupItems.collectAsStateWithLifecycle()
     var isExporting by remember { mutableStateOf(false) }
+    var exportUpstreamCompatible by remember { mutableStateOf(false) }
     var isRestoring by remember { mutableStateOf(false) }
     var showImportConfirmDialog by remember { mutableStateOf(false) }
     var deepSeekImportResult by remember { mutableStateOf<DeepSeekImportResult?>(null) }
@@ -67,7 +68,7 @@ fun ImportExportTab(
                 isExporting = true
                 runCatching {
                     // 导出文件
-                    val exportFile = vm.exportToFile()
+                    val exportFile = vm.exportToFile(upstreamCompatible = exportUpstreamCompatible)
 
                     // 复制到用户选择的位置
                     context.contentResolver.openOutputStream(targetUri)?.use { outputStream ->
@@ -205,6 +206,7 @@ fun ImportExportTab(
             item(
                 onClick = if (!isExporting) {
                     {
+                        exportUpstreamCompatible = false
                         val timestamp = LocalDateTime.now()
                             .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
                         createDocumentLauncher.launch("kairos_backup_$timestamp.zip")
@@ -213,14 +215,46 @@ fun ImportExportTab(
                 headlineContent = { Text(stringResource(R.string.backup_page_local_backup_export)) },
                 supportingContent = {
                     Text(
-                        if (isExporting) {
+                        if (isExporting && !exportUpstreamCompatible) {
                             stringResource(R.string.backup_page_exporting)
                         } else {
                             stringResource(R.string.backup_page_export_desc)
                         }
                     )
                 },
-                leadingContent = { BackupActionIcon(HugeIcons.FileExport, loading = isExporting) },
+                leadingContent = {
+                    BackupActionIcon(
+                        HugeIcons.FileExport,
+                        loading = isExporting && !exportUpstreamCompatible,
+                    )
+                },
+            )
+
+            item(
+                onClick = if (!isExporting) {
+                    {
+                        exportUpstreamCompatible = true
+                        val timestamp = LocalDateTime.now()
+                            .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
+                        createDocumentLauncher.launch("kairos_upstream_compat_backup_$timestamp.zip")
+                    }
+                } else null,
+                headlineContent = { Text(stringResource(R.string.backup_page_export_upstream)) },
+                supportingContent = {
+                    Text(
+                        if (isExporting && exportUpstreamCompatible) {
+                            stringResource(R.string.backup_page_exporting)
+                        } else {
+                            stringResource(R.string.backup_page_export_upstream_desc)
+                        }
+                    )
+                },
+                leadingContent = {
+                    BackupActionIcon(
+                        HugeIcons.FileExport,
+                        loading = isExporting && exportUpstreamCompatible,
+                    )
+                },
             )
 
             item(

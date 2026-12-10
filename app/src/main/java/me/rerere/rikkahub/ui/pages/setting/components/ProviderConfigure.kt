@@ -1445,13 +1445,13 @@ internal fun KairosRpGuideDialog(
                             title = "终极玩法 A：AIS 自建多项目免费号池（配齐三模型 API）",
                             body = "• Google AI Studio 简直是为这 3 个模型量身定做：单个独立项目每天免费给 3.6 Flash (20) + 3.8 Flash (20) + 4 Hydrogen (20) 共 60 次主力对话，外加 Embedding 2 (1,000 次/日) 和 Decision 1 (10,000 次/日)！\n" +
                                 "• 避坑铁律：同项目多建 Key 额度共享无效！必须点「创建新项目」，每项目只拿 1 把 Key（中性命名如 rp-01，别一口气暴建）。\n" +
-                                "• 回到 Google 设置页点「批量导入」直接粘贴多项目 Key 保存即可：单 Key 内自动按 Hydrogen → 3.8 → 3.6 吃强轮弱（1 分钟全冷却回 #1/#2 的 3.5fl 兜底，前 3 个 RPD 日满立刻切下一把 Key 不等 500；3.5fl / Embedding / Decision 自动锁定前 2 把 Key），无需手动调任何开关。",
+                                "• 回到 Google 设置页点「批量导入」直接粘贴多项目 Key 保存即可：全池跨 Key 逐次轮询，优先跑完同档全部健康 Key（Hydrogen → 3.8 → 3.6），10 秒首包超时秒切，全池不可用时再降级前 2 把 Key 的 3.5fl 兜底（Embedding / Decision 同样锁定前 2 把 Key），无需手动调任何开关。",
                         )
                         GoogleGuideSectionCard(
-                            title = "终极玩法 B：官方 Gemini App + NotebookLM 绿色 RP",
+                            title = "终极玩法 B：官方 Gemini App + Gemini Notebook 绿色 RP",
                             body = "• 连 API 号池都懒得配？直接用官方纯谷歌免费全家桶实现零折腾绿色 RP：\n" +
-                                "• NotebookLM 做静态 Source：把原作小说、人物设定集与世界观全丢进 Google NotebookLM，专门提炼角色关系网、场景锚点与精细大纲。\n" +
-                                "• 官方 Gemini App 开演：直接在官方 Gemini App（gemini.google.com 或客户端 / Gem）里直接挂载导入你建好的 NotebookLM 笔记本作为 Source，开聊仅需 1~2 句定调 —— 0 反代、100% 原生绿色畅玩。",
+                                "• Gemini Notebook 做静态 Source：把原作小说、人物设定集与世界观全丢进 Gemini Notebook（原 NotebookLM），专门提炼角色关系网、场景锚点与精细大纲。\n" +
+                                "• 官方 Gemini App 开演：直接在官方 Gemini App（gemini.google.com 或客户端 / Gem）里直接挂载导入你建好的笔记本作为 Source，开聊仅需 1~2 句定调 —— 0 反代、100% 原生绿色畅玩。",
                         )
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1485,7 +1485,7 @@ internal fun KairosRpGuideDialog(
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("NotebookLM", maxLines = 1)
+                                Text("Gemini Notebook", maxLines = 1)
                             }
                         }
                     }

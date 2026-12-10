@@ -95,6 +95,7 @@ import me.rerere.hugeicons.stroke.ComputerTerminal01
 import me.rerere.hugeicons.stroke.Fullscreen
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.datastore.BackgroundEffectType
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getQuickMessagesOfAssistant
 import me.rerere.rikkahub.data.files.FilesManager
@@ -248,10 +249,22 @@ fun ChatInput(
                         displaySetting = settings.displaySetting,
                         containerColor = containerColor,
                         shape = containerShape,
+                        subtleSurface = true,
                     ),
                 shape = containerShape,
                 tonalElevation = 0.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                border = if (settings.displaySetting.enableBlurEffect &&
+                    settings.displaySetting.backgroundEffectType == BackgroundEffectType.GLASS
+                ) {
+                    null
+                } else {
+                    BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(
+                            alpha = if (settings.displaySetting.enableBlurEffect) 0.2f else 0.5f,
+                        ),
+                    )
+                },
                 color = if (settings.displaySetting.enableBlurEffect) Color.Transparent else containerColor,
             ) {
                 Column(
@@ -319,34 +332,82 @@ fun ChatInput(
                             // Optional quick bracket wrapper button for RP action narration
                             val bracketSymbol = settings.displaySetting.bracketButtonSymbol
                             if (settings.displaySetting.enableBracketButton && bracketSymbol.isNotBlank()) {
-                                Surface(
-                                    onClick = {
-                                        state.textContent.edit {
-                                            val min = selection.min
-                                            val max = selection.max
-                                            if (bracketSymbol.length >= 2 && min < max) {
-                                                val mid = bracketSymbol.length / 2
-                                                val wrapped = bracketSymbol.substring(0, mid) +
-                                                    asCharSequence().subSequence(min, max).toString() +
-                                                    bracketSymbol.substring(mid)
-                                                replace(min, max, wrapped)
-                                                selection = TextRange(min + wrapped.length)
-                                            } else {
-                                                replace(min, max, bracketSymbol)
-                                                val caret = if (bracketSymbol.length >= 2) min + bracketSymbol.length / 2 else min + bracketSymbol.length
-                                                selection = TextRange(caret)
+                                val haptic = LocalHapticFeedback.current
+                                var showBracketMenu by remember { mutableStateOf(false) }
+                                val insertBracket: (String) -> Unit = { symbol ->
+                                    state.textContent.edit {
+                                        val min = selection.min
+                                        val max = selection.max
+                                        if (symbol.length >= 2 && min < max) {
+                                            val mid = symbol.length / 2
+                                            val wrapped = symbol.substring(0, mid) +
+                                                asCharSequence().subSequence(min, max).toString() +
+                                                symbol.substring(mid)
+                                            replace(min, max, wrapped)
+                                            selection = TextRange(min + wrapped.length)
+                                        } else {
+                                            replace(min, max, symbol)
+                                            val caret = if (symbol.length >= 2) min + symbol.length / 2 else min + symbol.length
+                                            selection = TextRange(caret)
+                                        }
+                                    }
+                                }
+                                val presetSymbols = remember(bracketSymbol) {
+                                    (listOf(bracketSymbol) + listOf("（）", "()", "【】", "[]", "“”", "**")).distinct()
+                                }
+                                Box {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .combinedClickable(
+                                                onClick = { insertBracket(bracketSymbol) },
+                                                onLongClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    showBracketMenu = true
+                                                },
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = bracketSymbol,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showBracketMenu,
+                                        onDismissRequest = { showBracketMenu = false },
+                                        shape = RoundedCornerShape(16.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            presetSymbols.forEach { sym ->
+                                                Surface(
+                                                    onClick = {
+                                                        showBracketMenu = false
+                                                        insertBracket(sym)
+                                                    },
+                                                    shape = CircleShape,
+                                                    color = if (sym == bracketSymbol) {
+                                                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                                                    } else {
+                                                        Color.Transparent
+                                                    },
+                                                ) {
+                                                    Text(
+                                                        text = sym,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    )
+                                                }
                                             }
                                         }
-                                    },
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                ) {
-                                    Text(
-                                        text = bracketSymbol,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    )
+                                    }
                                 }
                             }
 
