@@ -120,6 +120,15 @@ const float SY = 0.4954;
 const float SLOPE_DX_DY = -0.50858;
 const float RAD_TO_DEG = 57.2957795;
 
+struct ArcGeom {
+    float dIn;
+    float dOut;
+    float wCross;
+    float uLen;
+    float sdf;
+    float endMask;
+};
+
 float sstep(float e0, float e1, float x) {
     float t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);
@@ -137,37 +146,55 @@ float easeOutCubic(float x) {
 
 float easeOutBackSubtle(float x) {
     float c = clamp(x, 0.0, 1.0);
-    float c1 = 0.85;
+    float c1 = 0.75;
     float c3 = c1 + 1.0;
     float m = c - 1.0;
     return 1.0 + c3 * m * m * m + c1 * m * m;
 }
 
-float3 evalWire(
-    float2 p,
-    float cx, float cy, float r,
-    float a0, float a1,
-    float wireP, float tipActive, float wireRemain, float forgeBoost,
-    float halfW, float3 col, float wrap360
-) {
-    float2 d = p - float2(cx, cy);
-    float dr = abs(length(d) - r);
-    float ang = atan(d.y, d.x) * RAD_TO_DEG;
-    if (wrap360 > 0.5 && ang < 0.0) {
-        ang += 360.0;
+float2 projectPlaneZ(float2 uv, float3 e1, float3 e2, float3 e3, float zLocal) {
+    float D = 2.35;
+    float rhsU = (D - zLocal * e3.z) * uv.x - D * zLocal * e3.x;
+    float rhsV = (D - zLocal * e3.z) * uv.y - D * zLocal * e3.y;
+    float a11 = D * e1.x + uv.x * e1.z;
+    float a12 = D * e2.x + uv.x * e2.z;
+    float a21 = D * e1.y + uv.y * e1.z;
+    float a22 = D * e2.y + uv.y * e2.z;
+    float det = a11 * a22 - a12 * a21;
+    if (abs(det) < 1e-5) {
+        det = 1e-5;
     }
-    float u = (ang - a0) / (a1 - a0);
-    if (u < -0.02 || u > 1.02) {
-        return float3(0.0);
+    return float2(
+        (rhsU * a22 - rhsV * a12) / det + SX,
+        (a11 * rhsV - a21 * rhsU) / det + SY
+    );
+}
+
+ArcGeom evalArcGeom(float2 p) {
+    bool isLeft = (p.x - SX - SLOPE_DX_DY * (p.y - SY)) < 0.0;
+    float dIn;
+    float dOut;
+    float uLen;
+    if (isLeft) {
+        dIn = 0.3382 - length(p - float2(0.1390, 0.4120));
+        dOut = length(p - float2(0.0707, 0.3949)) - 0.3473;
+        float angL = atan(p.y - 0.4120, p.x - 0.1390) * RAD_TO_DEG;
+        uLen = (angL - (-48.0)) / (73.0 - (-48.0));
+    } else {
+        dIn = 0.3260 - length(p - float2(0.8439, 0.5951));
+        dOut = length(p - float2(0.9010, 0.6096)) - 0.3240;
+        float angR = atan(p.y - 0.5951, p.x - 0.8439) * RAD_TO_DEG;
+        if (angR < 0.0) angR += 360.0;
+        uLen = (angR - 128.0) / (255.0 - 128.0);
     }
-    float endFade = clamp(u / 0.09, 0.0, 1.0) * clamp((1.0 - u) / 0.09, 0.0, 1.0);
-    float drawn = sstep(wireP + 0.015, wireP - 0.015, u);
-    float core = exp(-safePow(dr / halfW, 2.6)) * 1.35;
-    float halo = exp(-safePow(dr / (halfW * 3.2), 2.0)) * 0.36;
-    float tip = exp(-safePow((u - wireP) / 0.045, 2.0)) * exp(-safePow(dr / (halfW * 2.6), 2.0)) * tipActive;
-    float3 outCol = ((core + halo) * drawn * endFade * wireRemain * forgeBoost) * col;
-    outCol += (tip * endFade * 1.30) * float3(1.0, 0.99, 0.94);
-    return outCol;
+    ArcGeom g;
+    g.dIn = dIn;
+    g.dOut = dOut;
+    g.wCross = clamp(dIn / max(dIn + dOut, 1e-4), 0.0, 1.0);
+    g.uLen = uLen;
+    g.sdf = min(dIn, dOut);
+    g.endMask = sstep(-0.02, 0.14, uLen) * (1.0 - sstep(0.86, 1.02, uLen));
+    return g;
 }
 
 half4 main(float2 fragCoord) {
@@ -182,12 +209,12 @@ half4 main(float2 fragCoord) {
     float pxScale = minDim / 432.0;
     float2 center = float2(uRes.x * 0.5, uRes.y * 0.485);
 
-    // 1. 全程不断气 C1 镜头推进 + 3D 翻身展面
+    // 1. 全程不断气 C1 镜头推进 + 强化 30° 3D 翻身展面
     float tWarp = 1.76;
     float scale = 1.0;
     if (t <= tWarp) {
         float p = t / tWarp;
-        scale = 0.86 + 0.21 * (0.60 * p + 0.40 * safePow(p, 1.55));
+        scale = 0.87 + 0.20 * (0.60 * p + 0.40 * safePow(p, 1.55));
     } else {
         float dt = t - tWarp;
         float u = min(dt / 0.62, 1.0);
@@ -198,132 +225,158 @@ half4 main(float2 fragCoord) {
     float tiltPitch = 0.0;
     if (t < 0.86) {
         float k = t / 0.86;
-        tiltYaw = 18.0 - 4.0 * k;
-        tiltPitch = -8.0 + 2.0 * k;
+        tiltYaw = 30.0 - 6.0 * k;
+        tiltPitch = -13.0 + 3.0 * k;
     } else {
-        float unfold = easeOutBackSubtle((t - 0.86) / 0.44);
-        tiltYaw = 14.0 * (1.0 - unfold);
-        tiltPitch = -6.0 * (1.0 - unfold);
+        float unfold = easeOutBackSubtle((t - 0.86) / 0.48);
+        tiltYaw = 24.0 * (1.0 - unfold);
+        tiltPitch = -10.0 * (1.0 - unfold);
     }
 
-    // 3D 透视平面反算（锚定在奇点 (SX, SY)）
-    float2 uv = (fragCoord - center) / (stagePx * scale);
     float yawRad = tiltYaw / RAD_TO_DEG;
     float pitchRad = tiltPitch / RAD_TO_DEG;
     float cyR = cos(yawRad);
     float syR = sin(yawRad);
     float cxR = cos(pitchRad);
     float sxR = sin(pitchRad);
-    float D = 2.4;
     float3 e1 = float3(cyR, 0.0, -syR);
     float3 e2 = float3(syR * sxR, cxR, cyR * sxR);
-    float a11 = D * e1.x + uv.x * e1.z;
-    float a12 = D * e2.x + uv.x * e2.z;
-    float a21 = D * e1.y + uv.y * e1.z;
-    float a22 = D * e2.y + uv.y * e2.z;
-    float det = a11 * a22 - a12 * a21;
-    if (abs(det) < 1e-5) {
-        det = 1e-5;
-    }
-    float2 pArc = float2(
-        (D * uv.x * a22 - D * uv.y * a12) / det + SX,
-        (a11 * D * uv.y - a21 * D * uv.x) / det + SY
-    );
+    float3 e3 = float3(syR * cxR, -sxR, cyR * cxR);
+
+    float2 uv = (fragCoord - center) / (stagePx * scale);
+    // 物理像素级 1px 抗锯齿步长（冲屏放大 15x 依然刀锋锐利）+ 等比基准线宽单位（适配 1.5K/2K 屏视觉一致）
+    float aaStep = 1.0 / (stagePx * scale);
+    float lineUnit = (minDim / 540.0) / (stagePx * scale);
+
+    float2 pF = projectPlaneZ(uv, e1, e2, e3, 0.0);
+    float2 pM = projectPlaneZ(uv, e1, e2, e3, -0.016);
+    float2 pB = projectPlaneZ(uv, e1, e2, e3, -0.032);
+
+    ArcGeom gF = evalArcGeom(pF);
+    ArcGeom gM = evalArcGeom(pM);
+    ArcGeom gB = evalArcGeom(pB);
+
+    float distSparkF = length(pF - float2(SX, SY));
+    float wireP = easeOutCubic(t / 0.44);
+    float tIgnite = 0.86;
+    float waveP = clamp((t - tIgnite) / 0.44, 0.0, 1.0);
+    float waveR = safePow(waveP, 0.80) * 0.65;
+
+    float metalReveal = (t > tIgnite) ? sstep(distSparkF - 0.012, distSparkF + 0.080, waveR) : 0.0;
+    float forgeWaveGlow = exp(-safePow((distSparkF - waveR) / 0.032, 2.0))
+        * sstep(tIgnite, tIgnite + 0.035, t)
+        * (1.0 - sstep(1.22, 1.34, t));
+    float wireRemain = (t > tIgnite) ? (1.0 - sstep(distSparkF + 0.008, distSparkF + 0.11, waveR)) : 1.0;
 
     float3 frame = float3(0.0);
 
-    // 2. 双弧纹理空间：极清纯线稿 -> 5 根根根分明顺弧精工弦线 -> 0.86s 点火光浪熔铸为 3D 拉丝金属
-    if (pArc.x >= 0.0 && pArc.x <= 1.0 && pArc.y >= 0.0 && pArc.y <= 1.0) {
-        float3 arcImg = float3(arcTex.eval(pArc * uTexSize).rgb);
-        float lumA = dot(arcImg, float3(0.299, 0.587, 0.114));
-        float maxA = max(arcImg.r, max(arcImg.g, arcImg.b));
-        float arcBodyMask = clamp((maxA - 0.012) / 0.055, 0.0, 1.0);
-        float distSpark = length(pArc - float2(SX, SY));
+    float frontSolid = sstep(-aaStep * 0.9, aaStep * 0.9, gF.sdf) * gF.endMask;
+    float midSolid = sstep(-aaStep * 0.9, aaStep * 0.9, gM.sdf) * gM.endMask;
+    float backSolid = sstep(-aaStep * 0.9, aaStep * 0.9, gB.sdf) * gB.endMask;
+    float extrudeSide = clamp(max(midSolid, backSolid) - frontSolid, 0.0, 1.0);
 
-        float wireP = easeOutCubic(t / 0.44);
-        float tIgnite = 0.86;
-        float waveP = clamp((t - tIgnite) / 0.46, 0.0, 1.0);
-        float waveR = safePow(waveP, 0.82) * 0.64;
+    // 层 1A：3D 背面立体骨架线稿（冷钢青银，与前表面亮白金构成一眼可见的 3D 纵深）
+    if (t < 1.36 && wireRemain > 0.001 && gB.uLen >= -0.02 && gB.uLen <= 1.02) {
+        float wBack = lineUnit * 1.15;
+        float backInLine = exp(-safePow(abs(gB.dIn) / wBack, 2.4));
+        float backOutLine = exp(-safePow(abs(gB.dOut) / wBack, 2.4));
+        float drawnB = sstep(wireP + 0.015, wireP - 0.015, gB.uLen);
+        float endFadeB = clamp(gB.uLen / 0.09, 0.0, 1.0) * clamp((1.0 - gB.uLen) / 0.09, 0.0, 1.0);
+        float backWire = (backInLine * 0.65 + backOutLine * 0.55) * drawnB * endFadeB * wireRemain * (1.0 - frontSolid * 0.65);
+        frame += (backWire * (1.0 + forgeWaveGlow * 1.5)) * float3(0.52, 0.58, 0.72);
+    }
 
-        float metalReveal = (t > tIgnite) ? sstep(distSpark - 0.015, distSpark + 0.095, waveR) : 0.0;
-        float forgeWaveGlow = exp(-safePow((distSpark - waveR) / 0.042, 2.0))
-            * sstep(tIgnite, tIgnite + 0.04, t)
-            * (1.0 - sstep(1.24, 1.36, t));
-        float wireRemain = (t > tIgnite) ? (1.0 - sstep(distSpark + 0.01, distSpark + 0.13, waveR)) : 1.0;
+    // 层 1B：真实 3D 金属实体侧壁（点火后露出的冷金立体厚度切面 + 锐利背面棱线）
+    if (t > tIgnite && metalReveal > 0.001) {
+        float sideRimGold = exp(-safePow(distSparkF / 0.28, 2.0));
+        float3 sideCol = mix(float3(0.34, 0.36, 0.42), float3(0.96, 0.82, 0.52), sideRimGold);
+        float backEdgeSharp = exp(-safePow(abs(gB.sdf) / (lineUnit * 1.1), 2.4)) * gB.endMask * (1.0 - frontSolid);
+        float3 sideRgb = (extrudeSide * sideCol * 0.92 + backEdgeSharp * float3(0.85, 0.80, 0.68) * 0.75) * metalReveal;
+        frame += sideRgb * (1.0 + forgeWaveGlow * 1.2);
+    }
 
-        float3 wireRgb = float3(0.0);
-        if (t < 1.38 && wireRemain > 0.001) {
-            float tipActive = 1.0 - sstep(0.38, 0.50, t);
-            float forgeBoost = 1.0 + forgeWaveGlow * 1.55;
-            float3 colIn = float3(1.0, 0.95, 0.82);
-            float3 colOut = float3(0.86, 0.90, 0.98);
-            wireRgb += evalWire(pArc, 0.1390, 0.4120, 0.3382, -48.0,  73.0, wireP, tipActive, wireRemain, forgeBoost, 0.0033, colIn,  0.0);
-            wireRgb += evalWire(pArc, 0.0707, 0.3949, 0.3473, -40.0,  67.0, wireP, tipActive, wireRemain, forgeBoost, 0.0026, colOut, 0.0);
-            wireRgb += evalWire(pArc, 0.8439, 0.5951, 0.3260, 128.0, 255.0, wireP, tipActive, wireRemain, forgeBoost, 0.0033, colIn,  1.0);
-            wireRgb += evalWire(pArc, 0.9010, 0.6096, 0.3240, 137.0, 256.0, wireP, tipActive, wireRemain, forgeBoost, 0.0026, colOut, 1.0);
-        }
+    // 层 2：无限分辨率前表面拉丝钛黑金属 + 瑞士腕表级双倒角亮棱
+    if (t > tIgnite && metalReveal > 0.001 && (frontSolid > 0.001 || gF.endMask > 0.001)) {
+        float texValid = (pF.x >= 0.0 && pF.x <= 1.0 && pF.y >= 0.0 && pF.y <= 1.0) ? 1.0 : 0.0;
+        float3 texCol = float3(arcTex.eval(clamp(pF, 0.0, 1.0) * uTexSize).rgb) * texValid;
 
-        // 5 根根根分明的顺弧精工弦线（0.36s ~ 0.82s 双向交替织密闭合，点火前 0% 灰底干扰）
-        float3 weaveRgb = float3(0.0);
-        if (t > 0.34 && t < 1.38 && wireRemain > 0.001 && arcBodyMask > 0.02) {
-            bool isLeft = (pArc.x - SX - SLOPE_DX_DY * (pArc.y - SY)) < 0.0;
-            float dIn;
-            float dOut;
-            float uLen;
-            if (isLeft) {
-                dIn = 0.3382 - length(pArc - float2(0.1390, 0.4120));
-                dOut = length(pArc - float2(0.0707, 0.3949)) - 0.3473;
-                float angL = atan(pArc.y - 0.4120, pArc.x - 0.1390) * RAD_TO_DEG;
-                uLen = clamp((angL - (-48.0)) / (73.0 - (-48.0)), 0.0, 1.0);
-            } else {
-                dIn = 0.3260 - length(pArc - float2(0.8439, 0.5951));
-                dOut = length(pArc - float2(0.9010, 0.6096)) - 0.3240;
-                float angR = atan(pArc.y - 0.5951, pArc.x - 0.8439) * RAD_TO_DEG;
-                if (angR < 0.0) angR += 360.0;
-                uLen = clamp((angR - 128.0) / (255.0 - 128.0), 0.0, 1.0);
-            }
-            if (dIn >= -0.004 && dOut >= -0.004) {
-                float wCross = clamp(dIn / max(dIn + dOut, 1e-4), 0.0, 1.0);
-                float endFadeBand = clamp(uLen / 0.10, 0.0, 1.0) * clamp((1.0 - uLen) / 0.10, 0.0, 1.0);
-                float forgeMul = 1.0 + forgeWaveGlow * 1.65;
-                for (int i = 0; i < 5; i++) {
-                    float fi = float(i);
-                    float sp = 0.17 + fi * 0.165;
-                    float rank = 2.0 - abs(fi - 2.0);
-                    float t0 = 0.36 + rank * 0.12;
-                    float spProg = easeOutCubic((t - t0) / 0.24);
-                    if (spProg > 0.001) {
-                        float dirU = (i == 0 || i == 2 || i == 4) ? uLen : (1.0 - uLen);
-                        float sCore = exp(-safePow(abs(wCross - sp) / 0.022, 2.4));
-                        float sDrawn = sstep(spProg + 0.02, spProg - 0.02, dirU);
-                        float sTip = exp(-safePow((dirU - spProg) / 0.05, 2.0)) * (1.0 - sstep(t0 + 0.20, t0 + 0.27, t));
-                        float kGold = 1.0 - sp;
-                        float3 sCol = mix(float3(0.82, 0.86, 0.95), float3(1.0, 0.93, 0.76), kGold);
-                        float sAmp = sCore * (0.78 * sDrawn + 0.85 * sTip) * endFadeBand * wireRemain * forgeMul;
-                        weaveRgb += sAmp * sCol;
-                    }
+        // 屏幕原生分辨率超清顺弧拉丝微纹（冲屏放大 15x 依旧丝丝锋利不糊）
+        float brushed = 0.50 * sin(gF.wCross * 135.0 + gF.uLen * 2.5)
+            + 0.32 * sin(gF.wCross * 290.0 - gF.uLen * 4.0)
+            + 0.18 * sin(gF.wCross * 520.0 + gF.uLen * 6.0);
+        float brushedMul = 1.0 + 0.14 * brushed;
+
+        // 内外解析倒角高光棱边（Bevel Specular Edge）
+        float innerBevel = exp(-safePow(abs(gF.dIn - lineUnit * 1.2) / (lineUnit * 1.35), 2.2)) * gF.endMask;
+        float outerBevel = exp(-safePow(abs(gF.dOut - lineUnit * 1.1) / (lineUnit * 1.25), 2.2)) * gF.endMask;
+        float nearSpark = exp(-safePow(distSparkF / 0.26, 2.0));
+        float3 innerBevelCol = mix(float3(0.82, 0.74, 0.56), float3(1.00, 0.92, 0.72), nearSpark) * (0.42 + 0.85 * nearSpark);
+        float3 outerBevelCol = float3(0.62, 0.66, 0.76) * 0.42;
+
+        float crownSheen = exp(-safePow((gF.wCross - 0.32) / 0.24, 2.0)) * 0.10 * frontSolid;
+        float sheenR = ((t - 1.24) / 0.56) * 0.64;
+        float sheenBand = exp(-safePow((distSparkF - sheenR) / 0.065, 2.0))
+            * sstep(1.24, 1.34, t)
+            * (1.0 - sstep(1.66, 1.80, t));
+
+        float3 baseMetal = (texCol * brushedMul + crownSheen * float3(0.9, 0.88, 0.82)) * frontSolid;
+        float3 bevelRgb = innerBevel * innerBevelCol + outerBevel * outerBevelCol;
+
+        float rimPulse = 0.25 + 0.80 * exp(-safePow((t - 0.94) / 0.085, 2.0)) + 0.95 * exp(-safePow((t - 1.78) / 0.08, 2.0));
+        float3 forgeSheen = baseMetal * (forgeWaveGlow * 1.15 + sheenBand * 0.52) * float3(1.18, 1.03, 0.80);
+        float3 bevelBoost = bevelRgb * (1.0 + forgeWaveGlow * 1.4 + rimPulse * 0.35 * nearSpark);
+
+        float3 frontMetalRgb = (baseMetal + bevelBoost + forgeSheen) * metalReveal;
+        frame = frame * (1.0 - frontSolid * metalReveal) + frontMetalRgb;
+    }
+
+    // 层 3：刀锋级前表面矢量线稿 + 5 根根根分明顺弧精工弦线
+    if (t < 1.36 && wireRemain > 0.001 && gF.uLen >= -0.02 && gF.uLen <= 1.02) {
+        float tipActive = 1.0 - sstep(0.38, 0.50, t);
+        float drawnF = sstep(wireP + 0.015, wireP - 0.015, gF.uLen);
+        float endFadeF = clamp(gF.uLen / 0.09, 0.0, 1.0) * clamp((1.0 - gF.uLen) / 0.09, 0.0, 1.0);
+        float forgeBoost = 1.0 + forgeWaveGlow * 1.55;
+
+        float wIn = lineUnit * 1.55;
+        float wOut = lineUnit * 1.30;
+        float inCore = exp(-safePow(abs(gF.dIn) / wIn, 2.8)) * 1.30;
+        float inHalo = exp(-safePow(abs(gF.dIn) / (wIn * 2.6), 2.0)) * 0.16;
+        float outCore = exp(-safePow(abs(gF.dOut) / wOut, 2.8)) * 1.20;
+        float outHalo = exp(-safePow(abs(gF.dOut) / (wOut * 2.5), 2.0)) * 0.14;
+
+        float tipIn = exp(-safePow((gF.uLen - wireP) / 0.04, 2.0)) * exp(-safePow(abs(gF.dIn) / (wIn * 2.2), 2.0)) * tipActive;
+        float tipOut = exp(-safePow((gF.uLen - wireP) / 0.04, 2.0)) * exp(-safePow(abs(gF.dOut) / (wOut * 2.2), 2.0)) * tipActive;
+
+        frame += ((inCore + inHalo) * drawnF * endFadeF * wireRemain * forgeBoost) * float3(1.0, 0.95, 0.82);
+        frame += ((outCore + outHalo) * drawnF * endFadeF * wireRemain * forgeBoost) * float3(0.88, 0.92, 1.00);
+        frame += ((tipIn + tipOut) * endFadeF * 1.25) * float3(1.0, 0.99, 0.95);
+
+        if (t > 0.34 && gF.sdf >= -aaStep * 0.5 && gF.endMask > 0.02) {
+            float arcThick = max(gF.dIn + gF.dOut, 1e-4);
+            float wStrandNorm = max((lineUnit * 1.05) / arcThick, 0.014);
+            float endFadeBand = clamp(gF.uLen / 0.10, 0.0, 1.0) * clamp((1.0 - gF.uLen) / 0.10, 0.0, 1.0);
+            float forgeMul = 1.0 + forgeWaveGlow * 1.65;
+            for (int i = 0; i < 5; i++) {
+                float fi = float(i);
+                float sp = 0.17 + fi * 0.165;
+                float rank = 2.0 - abs(fi - 2.0);
+                float t0 = 0.36 + rank * 0.12;
+                float spProg = easeOutCubic((t - t0) / 0.24);
+                if (spProg > 0.001) {
+                    float dirU = (i == 0 || i == 2 || i == 4) ? gF.uLen : (1.0 - gF.uLen);
+                    float sCore = exp(-safePow(abs(gF.wCross - sp) / wStrandNorm, 2.6));
+                    float sDrawn = sstep(spProg + 0.02, spProg - 0.02, dirU);
+                    float sTip = exp(-safePow((dirU - spProg) / 0.045, 2.0)) * (1.0 - sstep(t0 + 0.20, t0 + 0.27, t));
+                    float kGold = 1.0 - sp;
+                    float3 sCol = mix(float3(0.84, 0.88, 0.98), float3(1.0, 0.93, 0.76), kGold);
+                    float sAmp = sCore * (0.88 * sDrawn + 0.90 * sTip) * endFadeBand * wireRemain * forgeMul;
+                    frame += sAmp * sCol;
                 }
             }
         }
-
-        // 稳态流光扫掠 + 奇点照亮内壁的暖金反光脉冲
-        float sheenR = ((t - 1.24) / 0.56) * 0.64;
-        float sheenBand = exp(-safePow((distSpark - sheenR) / 0.07, 2.0))
-            * sstep(1.24, 1.34, t)
-            * (1.0 - sstep(1.66, 1.80, t));
-        float innerRimMask = exp(-safePow(distSpark / 0.22, 2.0)) * clamp(lumA * 2.4, 0.0, 1.0);
-        float rimPulse = (0.35 * sstep(tIgnite, tIgnite + 0.22, t)
-            + 0.85 * exp(-safePow((t - 0.94) / 0.085, 2.0))
-            + 0.95 * exp(-safePow((t - 1.78) / 0.08, 2.0))) * metalReveal;
-
-        float3 metalCol = arcImg * metalReveal;
-        float3 forgeSheen = arcImg * (forgeWaveGlow * 1.10 + sheenBand * 0.50) * float3(1.18, 1.03, 0.80);
-        float3 rimLayer = (innerRimMask * rimPulse) * float3(1.0, 0.86, 0.56);
-
-        frame = clamp(metalCol + wireRgb + weaveRgb + forgeSheen + rimLayer, 0.0, 2.0);
     }
 
-    // 3. 左下 -> 右上 `/` 锋利光束（0.80s 破空切入 -> 0.86s 点火 -> 细金丝留驻 -> 1.76s 二爆穿屏）
+    // 层 4：左下 -> 右上 `/` 刀锋锐利光束
     if (t >= 0.78) {
         float bp = clamp((t - 0.78) / 0.18, 0.0, 1.0);
         float bpEased = safePow(bp, 0.72);
@@ -343,32 +396,32 @@ half4 main(float2 fragCoord) {
         float headS = bpEased * vLen;
         float inBeam = sstep(headS + 14.0 * pxScale, headS - 6.0 * pxScale, sAlong)
             * sstep(-20.0 * pxScale, 80.0 * pxScale, sAlong);
-        float headTip = exp(-safePow((sAlong - headS) / (26.0 * pxScale), 2.0))
-            * exp(-safePow(dPerp / 4.0, 2.0))
+        float headTip = exp(-safePow((sAlong - headS) / (24.0 * pxScale), 2.0))
+            * exp(-safePow(dPerp / 3.2, 2.0))
             * (1.0 - sstep(0.92, 1.04, t));
 
-        float ignitePulse = exp(-safePow((t - 0.88) / 0.09, 2.0));
-        float warpPulse = exp(-safePow((t - 1.78) / 0.11, 2.0));
-        float beamIntensity = 0.42 + 0.95 * ignitePulse + 0.95 * warpPulse;
+        float ignitePulse = exp(-safePow((t - 0.88) / 0.085, 2.0));
+        float warpPulse = exp(-safePow((t - 1.78) / 0.105, 2.0));
+        float beamIntensity = 0.45 + 0.95 * ignitePulse + 0.95 * warpPulse;
 
         float distAlongCenter = abs((fragCoord.y - center.y) / (uRes.y * 0.42));
         float axialFalloff = exp(-safePow(distAlongCenter, 1.8) * max(1.35 - 0.95 * (ignitePulse + warpPulse), 0.08));
 
-        float beamW = 1.0 + 0.55 * warpPulse + 0.35 * sstep(1.76, 2.15, t);
-        float coreLine = exp(-safePow(dPerp / (0.95 * beamW), 2.0)) * inBeam;
-        float haloLine = exp(-safePow(dPerp / (4.4 * beamW), 2.0)) * inBeam * 0.42;
-        float wideGlow = exp(-safePow(dPerp / (15.0 * beamW), 2.0)) * inBeam * (0.12 + 0.18 * (ignitePulse + warpPulse));
+        float beamW = 1.0 + 0.48 * warpPulse + 0.30 * sstep(1.76, 2.15, t);
+        float coreLine = exp(-safePow(dPerp / (0.80 * beamW), 2.2)) * inBeam;
+        float haloLine = exp(-safePow(dPerp / (3.4 * beamW), 2.0)) * inBeam * 0.36;
+        float wideGlow = exp(-safePow(dPerp / (12.0 * beamW), 2.0)) * inBeam * (0.09 + 0.14 * (ignitePulse + warpPulse));
 
         float beamFade = 1.0 - sstep(1.96, 2.28, t);
-        float3 beamRgb = (coreLine * 1.10 + headTip * 1.25) * float3(1.0, 0.99, 0.95)
+        float3 beamRgb = (coreLine * 1.18 + headTip * 1.25) * float3(1.0, 0.99, 0.96)
             + (haloLine + wideGlow) * float3(1.0, 0.85, 0.56);
         frame += beamRgb * (beamIntensity * axialFalloff * beamFade);
     }
 
-    // 4. 中心暖金奇点（0.72s 闭合浮现 -> 0.86s 点火爆亮 -> 稳态呼吸 -> 1.76s 冲屏二爆）
+    // 层 5：中心暖金奇点（锐利炽白核 + 克制暖金晕）
     float emerge = sstep(0.70, 0.83, t) * 0.45;
-    float igniteBurst = sstep(0.84, 0.91, t) * 0.65 + exp(-safePow((t - 0.88) / 0.07, 2.0)) * 0.95;
-    float warpBurst = exp(-safePow((t - 1.78) / 0.085, 2.0)) * 1.15;
+    float igniteBurst = sstep(0.84, 0.91, t) * 0.65 + exp(-safePow((t - 0.88) / 0.068, 2.0)) * 0.95;
+    float warpBurst = exp(-safePow((t - 1.78) / 0.082, 2.0)) * 1.15;
     float sparkFade = 1.0 - sstep(1.86, 2.14, t);
     float sparkEnergy = (emerge + igniteBurst + warpBurst) * sparkFade;
 
@@ -377,24 +430,23 @@ half4 main(float2 fragCoord) {
         float2 dScVec = (fragCoord - center) / pxScale;
         float dSc = length(dScVec);
 
-        float core = exp(-safePow(dSc / max(4.0 * sRadScale, 0.5), 2.2));
-        float mid = exp(-safePow(dSc / max(13.5 * sRadScale, 1.0), 1.7)) * 0.72;
-        float halo = exp(-safePow(dSc / max(44.0 * sRadScale, 1.0), 1.4)) * 0.30;
+        float core = exp(-safePow(dSc / max(3.6 * sRadScale, 0.5), 2.4));
+        float mid = exp(-safePow(dSc / max(11.5 * sRadScale, 1.0), 1.8)) * 0.68;
+        float halo = exp(-safePow(dSc / max(36.0 * sRadScale, 1.0), 1.5)) * 0.24;
 
-        float flashK = exp(-safePow((t - 0.88) / 0.07, 2.0)) + exp(-safePow((t - 1.78) / 0.08, 2.0));
-        float anamorphic = exp(-safePow(abs(dScVec.y) / (1.5 * sRadScale), 2.0))
-            * exp(-safePow(abs(dScVec.x) / (45.0 * (0.25 + flashK)), 2.0))
-            * (0.08 + 0.60 * flashK);
+        float flashK = exp(-safePow((t - 0.88) / 0.068, 2.0)) + exp(-safePow((t - 1.78) / 0.08, 2.0));
+        float anamorphic = exp(-safePow(abs(dScVec.y) / (1.25 * sRadScale), 2.0))
+            * exp(-safePow(abs(dScVec.x) / (42.0 * (0.25 + flashK)), 2.0))
+            * (0.08 + 0.58 * flashK);
 
-        float3 sparkRgb = core * 1.25 * float3(1.0, 0.99, 0.94)
+        float3 sparkRgb = core * 1.28 * float3(1.0, 0.99, 0.95)
             + mid * float3(1.0, 0.87, 0.58)
             + halo * float3(0.96, 0.76, 0.42)
             + anamorphic * float3(1.0, 0.92, 0.74);
         frame += sparkRgb * sparkEnergy;
     }
 
-    // 柔和电影色调映射（保住白金质感不死白），以预乘 Alpha 输出实现无缝穿屏溶解
-    frame = clamp(frame / (1.0 + 0.22 * frame), 0.0, 1.0);
+    frame = clamp(frame / (1.0 + 0.20 * frame), 0.0, 1.0);
     return half4(half3(frame * overlayAlpha), half(overlayAlpha));
 }
 """

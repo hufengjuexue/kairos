@@ -28,8 +28,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -524,7 +526,9 @@ private fun ChatMessageMapDialog(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) { dismissWithAnimation(onDismiss) }
-            .padding(vertical = 84.dp),
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(top = 56.dp, bottom = 112.dp),
         contentAlignment = Alignment.Center,
     ) {
         AnimatedVisibility(
@@ -552,9 +556,9 @@ private fun ChatMessageMapDialog(
         ) {
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth(0.90f)
-                    .widthIn(max = 460.dp)
-                    .heightIn(min = 240.dp, max = 560.dp)
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 480.dp)
+                    .heightIn(min = 280.dp)
                     .clip(panelShape)
                     .then(
                         if (displaySetting.enableBlurEffect) {
@@ -586,8 +590,8 @@ private fun ChatMessageMapDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
