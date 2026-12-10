@@ -1,11 +1,16 @@
 package me.rerere.rikkahub.ui.components.onboarding
 
+import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.Paint
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -71,9 +76,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -94,15 +102,319 @@ import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.ui.toast.ToastType
+import kotlin.math.exp
+import kotlin.math.min
+import kotlin.math.pow
 
 private val PureObsidianBackdrop = Color(0xFF000000)
+private const val KAIROS_SPLASH_DURATION_SEC = 2.42f
+
+private const val KAIROS_SPLASH_AGSL = """
+uniform shader arcTex;
+uniform float2 uRes;
+uniform float2 uTexSize;
+uniform float uTime;
+
+const float SX = 0.5000;
+const float SY = 0.4954;
+const float SLOPE_DX_DY = -0.50858;
+const float RAD_TO_DEG = 57.2957795;
+
+float sstep(float e0, float e1, float x) {
+    float t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+float safePow(float x, float y) {
+    return pow(max(abs(x), 1e-5), y);
+}
+
+float easeOutCubic(float x) {
+    float c = clamp(x, 0.0, 1.0);
+    float inv = 1.0 - c;
+    return 1.0 - inv * inv * inv;
+}
+
+float easeOutBackSubtle(float x) {
+    float c = clamp(x, 0.0, 1.0);
+    float c1 = 0.85;
+    float c3 = c1 + 1.0;
+    float m = c - 1.0;
+    return 1.0 + c3 * m * m * m + c1 * m * m;
+}
+
+float3 evalWire(
+    float2 p,
+    float cx, float cy, float r,
+    float a0, float a1,
+    float wireP, float tipActive, float wireRemain, float forgeBoost,
+    float halfW, float3 col, float wrap360
+) {
+    float2 d = p - float2(cx, cy);
+    float dr = abs(length(d) - r);
+    float ang = atan(d.y, d.x) * RAD_TO_DEG;
+    if (wrap360 > 0.5 && ang < 0.0) {
+        ang += 360.0;
+    }
+    float u = (ang - a0) / (a1 - a0);
+    if (u < -0.02 || u > 1.02) {
+        return float3(0.0);
+    }
+    float endFade = clamp(u / 0.09, 0.0, 1.0) * clamp((1.0 - u) / 0.09, 0.0, 1.0);
+    float drawn = sstep(wireP + 0.015, wireP - 0.015, u);
+    float core = exp(-safePow(dr / halfW, 2.6)) * 1.35;
+    float halo = exp(-safePow(dr / (halfW * 3.2), 2.0)) * 0.36;
+    float tip = exp(-safePow((u - wireP) / 0.045, 2.0)) * exp(-safePow(dr / (halfW * 2.6), 2.0)) * tipActive;
+    float3 outCol = ((core + halo) * drawn * endFade * wireRemain * forgeBoost) * col;
+    outCol += (tip * endFade * 1.30) * float3(1.0, 0.99, 0.94);
+    return outCol;
+}
+
+half4 main(float2 fragCoord) {
+    float t = uTime;
+    float overlayAlpha = 1.0 - sstep(1.98, 2.38, t);
+    if (overlayAlpha <= 0.001) {
+        return half4(0.0);
+    }
+
+    float minDim = min(uRes.x, uRes.y);
+    float stagePx = minDim * 1.05;
+    float pxScale = minDim / 432.0;
+    float2 center = float2(uRes.x * 0.5, uRes.y * 0.485);
+
+    // 1. 全程不断气 C1 镜头推进 + 3D 翻身展面
+    float tWarp = 1.76;
+    float scale = 1.0;
+    if (t <= tWarp) {
+        float p = t / tWarp;
+        scale = 0.86 + 0.21 * (0.60 * p + 0.40 * safePow(p, 1.55));
+    } else {
+        float dt = t - tWarp;
+        float u = min(dt / 0.62, 1.0);
+        scale = 1.07 + 0.118 * dt + 14.5 * safePow(u, 3.35);
+    }
+
+    float tiltYaw = 0.0;
+    float tiltPitch = 0.0;
+    if (t < 0.86) {
+        float k = t / 0.86;
+        tiltYaw = 18.0 - 4.0 * k;
+        tiltPitch = -8.0 + 2.0 * k;
+    } else {
+        float unfold = easeOutBackSubtle((t - 0.86) / 0.44);
+        tiltYaw = 14.0 * (1.0 - unfold);
+        tiltPitch = -6.0 * (1.0 - unfold);
+    }
+
+    // 3D 透视平面反算（锚定在奇点 (SX, SY)）
+    float2 uv = (fragCoord - center) / (stagePx * scale);
+    float yawRad = tiltYaw / RAD_TO_DEG;
+    float pitchRad = tiltPitch / RAD_TO_DEG;
+    float cyR = cos(yawRad);
+    float syR = sin(yawRad);
+    float cxR = cos(pitchRad);
+    float sxR = sin(pitchRad);
+    float D = 2.4;
+    float3 e1 = float3(cyR, 0.0, -syR);
+    float3 e2 = float3(syR * sxR, cxR, cyR * sxR);
+    float a11 = D * e1.x + uv.x * e1.z;
+    float a12 = D * e2.x + uv.x * e2.z;
+    float a21 = D * e1.y + uv.y * e1.z;
+    float a22 = D * e2.y + uv.y * e2.z;
+    float det = a11 * a22 - a12 * a21;
+    if (abs(det) < 1e-5) {
+        det = 1e-5;
+    }
+    float2 pArc = float2(
+        (D * uv.x * a22 - D * uv.y * a12) / det + SX,
+        (a11 * D * uv.y - a21 * D * uv.x) / det + SY
+    );
+
+    float3 frame = float3(0.0);
+
+    // 2. 双弧纹理空间：极清纯线稿 -> 5 根根根分明顺弧精工弦线 -> 0.86s 点火光浪熔铸为 3D 拉丝金属
+    if (pArc.x >= 0.0 && pArc.x <= 1.0 && pArc.y >= 0.0 && pArc.y <= 1.0) {
+        float3 arcImg = float3(arcTex.eval(pArc * uTexSize).rgb);
+        float lumA = dot(arcImg, float3(0.299, 0.587, 0.114));
+        float maxA = max(arcImg.r, max(arcImg.g, arcImg.b));
+        float arcBodyMask = clamp((maxA - 0.012) / 0.055, 0.0, 1.0);
+        float distSpark = length(pArc - float2(SX, SY));
+
+        float wireP = easeOutCubic(t / 0.44);
+        float tIgnite = 0.86;
+        float waveP = clamp((t - tIgnite) / 0.46, 0.0, 1.0);
+        float waveR = safePow(waveP, 0.82) * 0.64;
+
+        float metalReveal = (t > tIgnite) ? sstep(distSpark - 0.015, distSpark + 0.095, waveR) : 0.0;
+        float forgeWaveGlow = exp(-safePow((distSpark - waveR) / 0.042, 2.0))
+            * sstep(tIgnite, tIgnite + 0.04, t)
+            * (1.0 - sstep(1.24, 1.36, t));
+        float wireRemain = (t > tIgnite) ? (1.0 - sstep(distSpark + 0.01, distSpark + 0.13, waveR)) : 1.0;
+
+        float3 wireRgb = float3(0.0);
+        if (t < 1.38 && wireRemain > 0.001) {
+            float tipActive = 1.0 - sstep(0.38, 0.50, t);
+            float forgeBoost = 1.0 + forgeWaveGlow * 1.55;
+            float3 colIn = float3(1.0, 0.95, 0.82);
+            float3 colOut = float3(0.86, 0.90, 0.98);
+            wireRgb += evalWire(pArc, 0.1390, 0.4120, 0.3382, -48.0,  73.0, wireP, tipActive, wireRemain, forgeBoost, 0.0033, colIn,  0.0);
+            wireRgb += evalWire(pArc, 0.0707, 0.3949, 0.3473, -40.0,  67.0, wireP, tipActive, wireRemain, forgeBoost, 0.0026, colOut, 0.0);
+            wireRgb += evalWire(pArc, 0.8439, 0.5951, 0.3260, 128.0, 255.0, wireP, tipActive, wireRemain, forgeBoost, 0.0033, colIn,  1.0);
+            wireRgb += evalWire(pArc, 0.9010, 0.6096, 0.3240, 137.0, 256.0, wireP, tipActive, wireRemain, forgeBoost, 0.0026, colOut, 1.0);
+        }
+
+        // 5 根根根分明的顺弧精工弦线（0.36s ~ 0.82s 双向交替织密闭合，点火前 0% 灰底干扰）
+        float3 weaveRgb = float3(0.0);
+        if (t > 0.34 && t < 1.38 && wireRemain > 0.001 && arcBodyMask > 0.02) {
+            bool isLeft = (pArc.x - SX - SLOPE_DX_DY * (pArc.y - SY)) < 0.0;
+            float dIn;
+            float dOut;
+            float uLen;
+            if (isLeft) {
+                dIn = 0.3382 - length(pArc - float2(0.1390, 0.4120));
+                dOut = length(pArc - float2(0.0707, 0.3949)) - 0.3473;
+                float angL = atan(pArc.y - 0.4120, pArc.x - 0.1390) * RAD_TO_DEG;
+                uLen = clamp((angL - (-48.0)) / (73.0 - (-48.0)), 0.0, 1.0);
+            } else {
+                dIn = 0.3260 - length(pArc - float2(0.8439, 0.5951));
+                dOut = length(pArc - float2(0.9010, 0.6096)) - 0.3240;
+                float angR = atan(pArc.y - 0.5951, pArc.x - 0.8439) * RAD_TO_DEG;
+                if (angR < 0.0) angR += 360.0;
+                uLen = clamp((angR - 128.0) / (255.0 - 128.0), 0.0, 1.0);
+            }
+            if (dIn >= -0.004 && dOut >= -0.004) {
+                float wCross = clamp(dIn / max(dIn + dOut, 1e-4), 0.0, 1.0);
+                float endFadeBand = clamp(uLen / 0.10, 0.0, 1.0) * clamp((1.0 - uLen) / 0.10, 0.0, 1.0);
+                float forgeMul = 1.0 + forgeWaveGlow * 1.65;
+                for (int i = 0; i < 5; i++) {
+                    float fi = float(i);
+                    float sp = 0.17 + fi * 0.165;
+                    float rank = 2.0 - abs(fi - 2.0);
+                    float t0 = 0.36 + rank * 0.12;
+                    float spProg = easeOutCubic((t - t0) / 0.24);
+                    if (spProg > 0.001) {
+                        float dirU = (i == 0 || i == 2 || i == 4) ? uLen : (1.0 - uLen);
+                        float sCore = exp(-safePow(abs(wCross - sp) / 0.022, 2.4));
+                        float sDrawn = sstep(spProg + 0.02, spProg - 0.02, dirU);
+                        float sTip = exp(-safePow((dirU - spProg) / 0.05, 2.0)) * (1.0 - sstep(t0 + 0.20, t0 + 0.27, t));
+                        float kGold = 1.0 - sp;
+                        float3 sCol = mix(float3(0.82, 0.86, 0.95), float3(1.0, 0.93, 0.76), kGold);
+                        float sAmp = sCore * (0.78 * sDrawn + 0.85 * sTip) * endFadeBand * wireRemain * forgeMul;
+                        weaveRgb += sAmp * sCol;
+                    }
+                }
+            }
+        }
+
+        // 稳态流光扫掠 + 奇点照亮内壁的暖金反光脉冲
+        float sheenR = ((t - 1.24) / 0.56) * 0.64;
+        float sheenBand = exp(-safePow((distSpark - sheenR) / 0.07, 2.0))
+            * sstep(1.24, 1.34, t)
+            * (1.0 - sstep(1.66, 1.80, t));
+        float innerRimMask = exp(-safePow(distSpark / 0.22, 2.0)) * clamp(lumA * 2.4, 0.0, 1.0);
+        float rimPulse = (0.35 * sstep(tIgnite, tIgnite + 0.22, t)
+            + 0.85 * exp(-safePow((t - 0.94) / 0.085, 2.0))
+            + 0.95 * exp(-safePow((t - 1.78) / 0.08, 2.0))) * metalReveal;
+
+        float3 metalCol = arcImg * metalReveal;
+        float3 forgeSheen = arcImg * (forgeWaveGlow * 1.10 + sheenBand * 0.50) * float3(1.18, 1.03, 0.80);
+        float3 rimLayer = (innerRimMask * rimPulse) * float3(1.0, 0.86, 0.56);
+
+        frame = clamp(metalCol + wireRgb + weaveRgb + forgeSheen + rimLayer, 0.0, 2.0);
+    }
+
+    // 3. 左下 -> 右上 `/` 锋利光束（0.80s 破空切入 -> 0.86s 点火 -> 细金丝留驻 -> 1.76s 二爆穿屏）
+    if (t >= 0.78) {
+        float bp = clamp((t - 0.78) / 0.18, 0.0, 1.0);
+        float bpEased = safePow(bp, 0.72);
+        float yBot = uRes.y + 60.0 * pxScale;
+        float yTop = -60.0 * pxScale;
+        float xBot = center.x + SLOPE_DX_DY * (yBot - center.y);
+        float xTop = center.x + SLOPE_DX_DY * (yTop - center.y);
+
+        float2 seg = float2(xTop - xBot, yTop - yBot);
+        float vLen = length(seg);
+        float2 uDir = seg / vLen;
+
+        float2 rel = fragCoord - float2(xBot, yBot);
+        float sAlong = dot(rel, uDir);
+        float dPerp = abs(rel.x * (-uDir.y) + rel.y * uDir.x) / pxScale;
+
+        float headS = bpEased * vLen;
+        float inBeam = sstep(headS + 14.0 * pxScale, headS - 6.0 * pxScale, sAlong)
+            * sstep(-20.0 * pxScale, 80.0 * pxScale, sAlong);
+        float headTip = exp(-safePow((sAlong - headS) / (26.0 * pxScale), 2.0))
+            * exp(-safePow(dPerp / 4.0, 2.0))
+            * (1.0 - sstep(0.92, 1.04, t));
+
+        float ignitePulse = exp(-safePow((t - 0.88) / 0.09, 2.0));
+        float warpPulse = exp(-safePow((t - 1.78) / 0.11, 2.0));
+        float beamIntensity = 0.42 + 0.95 * ignitePulse + 0.95 * warpPulse;
+
+        float distAlongCenter = abs((fragCoord.y - center.y) / (uRes.y * 0.42));
+        float axialFalloff = exp(-safePow(distAlongCenter, 1.8) * max(1.35 - 0.95 * (ignitePulse + warpPulse), 0.08));
+
+        float beamW = 1.0 + 0.55 * warpPulse + 0.35 * sstep(1.76, 2.15, t);
+        float coreLine = exp(-safePow(dPerp / (0.95 * beamW), 2.0)) * inBeam;
+        float haloLine = exp(-safePow(dPerp / (4.4 * beamW), 2.0)) * inBeam * 0.42;
+        float wideGlow = exp(-safePow(dPerp / (15.0 * beamW), 2.0)) * inBeam * (0.12 + 0.18 * (ignitePulse + warpPulse));
+
+        float beamFade = 1.0 - sstep(1.96, 2.28, t);
+        float3 beamRgb = (coreLine * 1.10 + headTip * 1.25) * float3(1.0, 0.99, 0.95)
+            + (haloLine + wideGlow) * float3(1.0, 0.85, 0.56);
+        frame += beamRgb * (beamIntensity * axialFalloff * beamFade);
+    }
+
+    // 4. 中心暖金奇点（0.72s 闭合浮现 -> 0.86s 点火爆亮 -> 稳态呼吸 -> 1.76s 冲屏二爆）
+    float emerge = sstep(0.70, 0.83, t) * 0.45;
+    float igniteBurst = sstep(0.84, 0.91, t) * 0.65 + exp(-safePow((t - 0.88) / 0.07, 2.0)) * 0.95;
+    float warpBurst = exp(-safePow((t - 1.78) / 0.085, 2.0)) * 1.15;
+    float sparkFade = 1.0 - sstep(1.86, 2.14, t);
+    float sparkEnergy = (emerge + igniteBurst + warpBurst) * sparkFade;
+
+    if (sparkEnergy > 0.002) {
+        float sRadScale = safePow(scale, 0.55) * (0.65 + 0.35 * sstep(0.70, 0.92, t));
+        float2 dScVec = (fragCoord - center) / pxScale;
+        float dSc = length(dScVec);
+
+        float core = exp(-safePow(dSc / max(4.0 * sRadScale, 0.5), 2.2));
+        float mid = exp(-safePow(dSc / max(13.5 * sRadScale, 1.0), 1.7)) * 0.72;
+        float halo = exp(-safePow(dSc / max(44.0 * sRadScale, 1.0), 1.4)) * 0.30;
+
+        float flashK = exp(-safePow((t - 0.88) / 0.07, 2.0)) + exp(-safePow((t - 1.78) / 0.08, 2.0));
+        float anamorphic = exp(-safePow(abs(dScVec.y) / (1.5 * sRadScale), 2.0))
+            * exp(-safePow(abs(dScVec.x) / (45.0 * (0.25 + flashK)), 2.0))
+            * (0.08 + 0.60 * flashK);
+
+        float3 sparkRgb = core * 1.25 * float3(1.0, 0.99, 0.94)
+            + mid * float3(1.0, 0.87, 0.58)
+            + halo * float3(0.96, 0.76, 0.42)
+            + anamorphic * float3(1.0, 0.92, 0.74);
+        frame += sparkRgb * sparkEnergy;
+    }
+
+    // 柔和电影色调映射（保住白金质感不死白），以预乘 Alpha 输出实现无缝穿屏溶解
+    frame = clamp(frame / (1.0 + 0.22 * frame), 0.0, 1.0);
+    return half4(half3(frame * overlayAlpha), half(overlayAlpha));
+}
+"""
+
+private fun splashSmoothstep(e0: Float, e1: Float, x: Float): Float {
+    val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+private fun splashEaseOutCubic(x: Float): Float {
+    val inv = 1f - x.coerceIn(0f, 1f)
+    return 1f - inv * inv * inv
+}
 
 /**
- * 冷启动电影级开屏（全程约 2.45 秒，严格对齐原图 app-icon.png 的错位双弧与左下→右上 `/` 光束几何）：
- * 1. 0.00s ~ 0.72s：极细双线白金矢量线稿沿左右大圆弧对称延伸描绘成型
- * 2. 0.56s ~ 1.24s：线稿丝滑镀出原图拉丝钛黑金属弧面，同时夹缝中央暖金奇点亮起
- * 3. 1.08s ~ 1.72s：底部从容浮现原版完整文案「K A I R O S / 恰逢其时的记忆 · 只需 3 个模型」
- * 4. 1.72s ~ 2.45s：白金细光束自左下向右上（/）高速贯穿中心奇点，穿过瞬间同步指数放大冲屏穿越
+ * 冷启动电影级开屏（全程 2.42 秒，单连续时间轴 + Android 13+ AGSL RuntimeShader 120Hz 原生渲染）：
+ * 1. 0.00s ~ 0.44s：18° 3D 侧倾视角下，纯粹镂空的高亮白金/冷银双轮廓矢量线稿对称勾勒成型
+ * 2. 0.36s ~ 0.82s：弧内 5 根根根分明的顺弧精工弦线双向交替织密闭合，闭合刹那中心暖金奇点浮现
+ * 3. 0.78s ~ 1.32s：左下→右上（/）锋利光束穿刺奇点瞬间点火，暖金光浪沿弧爆发把线稿锻造成 3D 拉丝钛黑金属并同步 3D 翻身展平
+ * 4. 1.04s ~ 2.42s：原版完整标语「K A I R O S / 恰逢其时的记忆 · 只需 3 个模型」收敛浮现，随后光束与奇点二爆引领镜头无缝冲穿中央狭缝落入聊天页
  */
 @Composable
 fun KairosSplashOverlay(
@@ -112,64 +424,55 @@ fun KairosSplashOverlay(
 ) {
     if (!visible) return
 
-    val lineProgress = remember { Animatable(0f) }
-    val lineAlpha = remember { Animatable(1f) }
-    val metalAlpha = remember { Animatable(0f) }
-    val sparkProgress = remember { Animatable(0f) }
-    val captionAlpha = remember { Animatable(0f) }
-    val captionOffsetY = remember { Animatable(12f) }
-    val beamProgress = remember { Animatable(0f) }
-    val zoomScale = remember { Animatable(1f) }
-    val overlayAlpha = remember { Animatable(1f) }
+    val context = LocalContext.current
+    val timeline = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {
-        // 节拍 1 (0.00s ~ 0.72s): 极细白金双线矢量线稿沿大圆弧延伸画出
-        launch {
-            lineProgress.animateTo(1f, tween(720, easing = FastOutSlowInEasing))
-        }
-
-        // 节拍 2 (0.56s ~ 1.24s): 原图拉丝金属双弧渐显“镀金” + 中心暖金奇点亮起
-        delay(560)
-        launch {
-            metalAlpha.animateTo(1f, tween(580, easing = FastOutSlowInEasing))
-        }
-        launch {
-            delay(140)
-            lineAlpha.animateTo(0f, tween(420, easing = FastOutSlowInEasing))
-        }
-        launch {
-            delay(140)
-            sparkProgress.animateTo(1f, tween(380, easing = FastOutSlowInEasing))
-        }
-
-        // 节拍 3 (1.08s ~ 1.72s): 原版完整字体从容浮现
-        delay(520)
-        launch {
-            launch { captionAlpha.animateTo(1f, tween(420, easing = FastOutSlowInEasing)) }
-            captionOffsetY.animateTo(0f, tween(420, easing = FastOutSlowInEasing))
-        }
-
-        // 节拍 4 (1.72s ~ 2.45s): 左下 → 右上 (/) 光束穿透中心，穿过瞬间同步指数放大冲屏穿越
-        delay(640)
-        launch {
-            beamProgress.animateTo(1f, tween(460, easing = CubicBezierEasing(0.25f, 0.08f, 0.25f, 1f)))
-        }
-        delay(160)
-        val warpEasing = CubicBezierEasing(0.62f, 0f, 0.94f, 1f)
-        launch { captionAlpha.animateTo(0f, tween(180, easing = FastOutSlowInEasing)) }
-        launch {
-            delay(280)
-            overlayAlpha.animateTo(0f, tween(280, easing = FastOutSlowInEasing))
-        }
-        zoomScale.animateTo(10f, tween(560, easing = warpEasing))
+        timeline.animateTo(
+            targetValue = KAIROS_SPLASH_DURATION_SEC,
+            animationSpec = tween(
+                durationMillis = (KAIROS_SPLASH_DURATION_SEC * 1000f).toInt(),
+                easing = LinearEasing,
+            ),
+        )
         onFinished()
     }
+
+    val tSec = timeline.value
+
+    // Android 13+ (API 33+) 原生 AGSL RuntimeShader，失败或旧版自动降级到 Canvas 兼容路径
+    val shaderBundle = remember(context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching {
+                val bmp = BitmapFactory.decodeResource(context.resources, R.drawable.kairos_splash_arcs)
+                    ?: return@runCatching null
+                val shader = RuntimeShader(KAIROS_SPLASH_AGSL).apply {
+                    setInputShader(
+                        "arcTex",
+                        BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP),
+                    )
+                    setFloatUniform("uTexSize", bmp.width.toFloat(), bmp.height.toFloat())
+                }
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.shader = shader
+                }
+                Triple(shader, paint, bmp)
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    // 底部完整文案动画参数（与预览 1:1 同步：1.04s ~ 1.44s 收敛浮现，1.72s ~ 1.92s 随冲屏淡散）
+    val capIn = splashSmoothstep(1.04f, 1.44f, tSec)
+    val capOut = 1f - splashSmoothstep(1.72f, 1.92f, tSec)
+    val captionAlpha = capIn * capOut
+    val captionOffsetDp = if (tSec < 1.50f) (1f - splashEaseOutCubic((tSec - 1.04f) / 0.42f)) * 12f else 0f
+    val captionTrackingExtra = if (tSec < 1.54f) (1f - splashEaseOutCubic((tSec - 1.04f) / 0.46f)) * 3.5f else 0f
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .graphicsLayer { alpha = overlayAlpha.value }
-            .background(PureObsidianBackdrop)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -177,169 +480,178 @@ fun KairosSplashOverlay(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        // 缩放舞台：与原图 ic_launcher_foreground.png 1:1 对齐的 340dp 方形基准框 + 全屏穿透光束层
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shaderBundle != null) {
+            val (runtimeShader, paint, _) = shaderBundle
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val curT = timeline.value
+                runtimeShader.setFloatUniform("uRes", size.width, size.height)
+                runtimeShader.setFloatUniform("uTime", curT)
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, paint)
+                }
+            }
+        } else {
+            KairosSplashLegacyFallback(tSec = tSec)
+        }
+
+        // 完整保留原版核心标语（一字不删）
+        if (captionAlpha > 0.002f) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 86.dp)
+                    .graphicsLayer {
+                        alpha = captionAlpha
+                        translationY = captionOffsetDp.dp.toPx()
+                    },
+            ) {
+                Text(
+                    text = "K A I R O S",
+                    color = Color(0xFFF6F1E6),
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.Light,
+                    letterSpacing = (6f + captionTrackingExtra).sp,
+                )
+                Text(
+                    text = "恰逢其时的记忆 · 只需 3 个模型",
+                    color = Color(0xFFCAD0DE),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Android 12 及以下（无 AGSL RuntimeShader）的连续时间轴降级兼容实现，同样遵循纯线稿 → 0.86s 点火 3D 翻身锻造 → 二爆穿屏。
+ */
+@Composable
+private fun KairosSplashLegacyFallback(tSec: Float) {
+    val overlayAlpha = 1f - splashSmoothstep(1.98f, 2.38f, tSec)
+    val tWarp = 1.76f
+    val scale = if (tSec <= tWarp) {
+        val p = tSec / tWarp
+        0.86f + 0.21f * (0.60f * p + 0.40f * p.pow(1.55f))
+    } else {
+        val dt = tSec - tWarp
+        val u = (dt / 0.62f).coerceAtMost(1f)
+        1.07f + 0.118f * dt + 14.5f * u.pow(3.35f)
+    }
+    val rotY = if (tSec < 0.86f) {
+        18f - 4f * (tSec / 0.86f)
+    } else {
+        val p = ((tSec - 0.86f) / 0.44f).coerceIn(0f, 1f)
+        14f * (1f - splashEaseOutCubic(p))
+    }
+    val wireP = splashEaseOutCubic(tSec / 0.44f)
+    val metalAlpha = splashSmoothstep(0.86f, 1.24f, tSec)
+    val wireAlpha = 1f - splashSmoothstep(0.90f, 1.26f, tSec)
+    val sparkEnergy = (
+        splashSmoothstep(0.70f, 0.83f, tSec) * 0.45f +
+            splashSmoothstep(0.84f, 0.91f, tSec) * 0.65f +
+            exp(-((tSec - 0.88f) / 0.07f).pow(2)).toFloat() * 0.85f +
+            exp(-((tSec - 1.78f) / 0.085f).pow(2)).toFloat() * 1.0f
+        ) * (1f - splashSmoothstep(1.86f, 2.14f, tSec))
+    val beamP = ((tSec - 0.78f) / 0.18f).coerceIn(0f, 1f).pow(0.72f)
+    val beamFade = 1f - splashSmoothstep(1.96f, 2.28f, tSec)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { alpha = overlayAlpha }
+            .background(PureObsidianBackdrop),
+        contentAlignment = Alignment.Center,
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = zoomScale.value
-                    scaleY = zoomScale.value
+                    scaleX = scale
+                    scaleY = scale
+                    rotationY = rotY
+                    cameraDistance = 14f * density
                 },
             contentAlignment = Alignment.Center,
         ) {
-            // 阶段 02 镀入的原图级拉丝钛黑双弧（纯净无缝纯黑底，与下方线稿 0px 误差重合）
             Image(
                 painter = painterResource(id = R.drawable.kairos_splash_arcs),
                 contentDescription = "Kairos",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    .size(340.dp)
-                    .graphicsLayer { alpha = metalAlpha.value },
+                    .size(360.dp)
+                    .graphicsLayer { alpha = metalAlpha },
             )
-
-            // 阶段 01 极细双线矢量线稿 + 阶段 02 中心暖金奇点 + 阶段 04 左下→右上 `/` 贯穿光束
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val stagePx = 340.dp.toPx().coerceAtMost(size.minDimension)
-                val ox = (size.width - stagePx) / 2f
-                val oy = (size.height - stagePx) / 2f
-
-                val pLine = lineProgress.value
-                val aLine = lineAlpha.value
-                if (pLine > 0.001f && aLine > 0.001f) {
-                    val outerStroke = Stroke(width = 1.15.dp.toPx(), cap = StrokeCap.Round)
-                    val innerStroke = Stroke(width = 0.85.dp.toPx(), cap = StrokeCap.Round)
-
-                    fun drawSymArc(
-                        cxNorm: Float,
-                        cyNorm: Float,
-                        rNorm: Float,
-                        midDeg: Float,
-                        fullSpanDeg: Float,
-                        color: Color,
-                        stroke: Stroke,
-                    ) {
-                        val r = rNorm * stagePx
-                        val cx = ox + cxNorm * stagePx
-                        val cy = oy + cyNorm * stagePx
-                        val sweep = fullSpanDeg * pLine
+                val stagePx = min(size.width, size.height) * 1.05f
+                val ox = size.width * 0.5f - 0.5000f * stagePx
+                val oy = size.height * 0.485f - 0.4954f * stagePx
+                if (wireAlpha > 0.005f) {
+                    val strokeIn = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                    val strokeOut = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
+                    fun arc(cxN: Float, cyN: Float, rN: Float, a0: Float, a1: Float, c: Color, s: Stroke) {
+                        val r = rN * stagePx
+                        val cx = ox + cxN * stagePx
+                        val cy = oy + cyN * stagePx
                         drawArc(
-                            color = color,
-                            startAngle = midDeg - sweep / 2f,
-                            sweepAngle = sweep,
+                            color = c,
+                            startAngle = a0,
+                            sweepAngle = (a1 - a0) * wireP,
                             useCenter = false,
                             topLeft = Offset(cx - r, cy - r),
                             size = Size(r * 2f, r * 2f),
-                            alpha = aLine,
-                            style = stroke,
+                            alpha = wireAlpha,
+                            style = s,
                         )
                     }
-
-                    // 严格对齐原图实测拟合圆弧（左上大弧 + 右下大弧，内外双细线稿同步对称延伸）
-                    val rimGold = Color(0xFFEADCC2)
-                    val innerPlatinum = Color(0x99C7CBD4)
-                    drawSymArc(0.1513f, 0.4163f, 0.3289f, midDeg = 14f, fullSpanDeg = 116f, color = rimGold, stroke = outerStroke)
-                    drawSymArc(0.0683f, 0.4034f, 0.3513f, midDeg = 14f, fullSpanDeg = 104f, color = innerPlatinum, stroke = innerStroke)
-                    drawSymArc(0.8311f, 0.5917f, 0.3169f, midDeg = 195f, fullSpanDeg = 122f, color = rimGold, stroke = outerStroke)
-                    drawSymArc(0.8997f, 0.6066f, 0.3267f, midDeg = 196f, fullSpanDeg = 112f, color = innerPlatinum, stroke = innerStroke)
-                }
-
-                // 奇点坐标（严格对应原图狭缝正中）
-                val sx = ox + 0.5000f * stagePx
-                val sy = oy + 0.4954f * stagePx
-
-                // 阶段 04：左下 → 右上 (/) 极细白金光束高速贯穿中心奇点
-                val pBeam = beamProgress.value
-                if (pBeam > 0.001f) {
-                    val slopeDxDy = -0.50858f
-                    val yStart = size.height + 40.dp.toPx()
-                    val yEnd = -40.dp.toPx()
-                    val xStart = sx + slopeDxDy * (yStart - sy)
-                    val xEnd = sx + slopeDxDy * (yEnd - sy)
-                    val startPt = Offset(xStart, yStart)
-                    val endPt = Offset(xEnd, yEnd)
-                    val curEnd = Offset(
-                        x = startPt.x + (endPt.x - startPt.x) * pBeam,
-                        y = startPt.y + (endPt.y - startPt.y) * pBeam,
-                    )
-                    val beamBrush = Brush.linearGradient(
-                        colors = listOf(
-                            Color(0x00F5DFAF),
-                            Color(0xCCF7E2B6),
-                            Color(0xFFFFFFFF),
-                            Color(0xCCF7E2B6),
-                            Color(0x00F5DFAF),
-                        ),
-                        start = startPt,
-                        end = endPt,
-                    )
-                    drawLine(
-                        brush = beamBrush,
-                        start = startPt,
-                        end = curEnd,
-                        strokeWidth = 3.2.dp.toPx(),
-                        cap = StrokeCap.Round,
-                        alpha = 0.32f,
-                    )
-                    drawLine(
-                        brush = beamBrush,
-                        start = startPt,
-                        end = curEnd,
-                        strokeWidth = 1.15.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
-                }
-
-                // 阶段 02：中心暖金白奇点亮光
-                val pSpark = sparkProgress.value
-                if (pSpark > 0.001f) {
-                    val haloR = 26.dp.toPx() * pSpark
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Color(0xE6FFF7E0),
-                                Color(0x55F3C978),
-                                Color.Transparent,
-                            ),
-                            center = Offset(sx, sy),
-                            radius = haloR.coerceAtLeast(1f),
-                        ),
-                        radius = haloR,
-                        center = Offset(sx, sy),
-                    )
-                    drawCircle(
-                        color = Color(0xFFFFFDF7),
-                        radius = 3.6.dp.toPx() * pSpark,
-                        center = Offset(sx, sy),
-                    )
+                    arc(0.1390f, 0.4120f, 0.3382f, -48f, 73f, Color(0xFFFFF2D1), strokeIn)
+                    arc(0.0707f, 0.3949f, 0.3473f, -40f, 67f, Color(0xFFDBE5FA), strokeOut)
+                    arc(0.8439f, 0.5951f, 0.3260f, 128f, 255f, Color(0xFFFFF2D1), strokeIn)
+                    arc(0.9010f, 0.6096f, 0.3240f, 137f, 256f, Color(0xFFDBE5FA), strokeOut)
                 }
             }
         }
-
-        // 阶段 03：完整保留原版核心标语（一字不改）
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 72.dp)
-                .graphicsLayer {
-                    alpha = captionAlpha.value
-                    translationY = captionOffsetY.value
-                },
-        ) {
-            Text(
-                text = "K A I R O S",
-                color = Color(0xFFF6F1E6),
-                fontSize = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 6.sp,
-            )
-            Text(
-                text = "恰逢其时的记忆 · 只需 3 个模型",
-                color = Color(0xFFA7ACB9),
-                style = MaterialTheme.typography.bodySmall,
-            )
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val sx = size.width * 0.5f
+            val sy = size.height * 0.485f
+            if (tSec >= 0.78f && beamFade > 0.005f) {
+                val yStart = size.height + 60.dp.toPx()
+                val yEnd = -60.dp.toPx()
+                val startPt = Offset(sx + -0.50858f * (yStart - sy), yStart)
+                val endPt = Offset(sx + -0.50858f * (yEnd - sy), yEnd)
+                val curEnd = Offset(
+                    startPt.x + (endPt.x - startPt.x) * beamP,
+                    startPt.y + (endPt.y - startPt.y) * beamP,
+                )
+                val brush = Brush.linearGradient(
+                    colors = listOf(Color(0x00F5DFAF), Color(0xFFF7E2B6), Color(0xFFFFFFFF), Color(0xFFF7E2B6), Color(0x00F5DFAF)),
+                    start = startPt,
+                    end = endPt,
+                )
+                drawLine(brush, startPt, curEnd, strokeWidth = 3.2.dp.toPx(), cap = StrokeCap.Round, alpha = 0.35f * beamFade)
+                drawLine(brush, startPt, curEnd, strokeWidth = 1.15.dp.toPx(), cap = StrokeCap.Round, alpha = beamFade)
+            }
+            if (sparkEnergy > 0.005f) {
+                val haloR = 32.dp.toPx() * sparkEnergy.coerceAtMost(1.5f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0xF0FFF8E4), Color(0x66F3C978), Color.Transparent),
+                        center = Offset(sx, sy),
+                        radius = haloR.coerceAtLeast(1f),
+                    ),
+                    radius = haloR,
+                    center = Offset(sx, sy),
+                    alpha = sparkEnergy.coerceIn(0f, 1f),
+                )
+                drawCircle(
+                    color = Color(0xFFFFFDF7),
+                    radius = 3.8.dp.toPx(),
+                    center = Offset(sx, sy),
+                    alpha = sparkEnergy.coerceIn(0f, 1f),
+                )
+            }
         }
     }
 }

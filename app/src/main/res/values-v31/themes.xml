@@ -2,7 +2,7 @@
 <resources>
   <style name="Theme.Rikkahub" parent="android:Theme.Material.Light.NoActionBar">
     <item name="android:windowBackground">#FFFEF7FF</item>
-    <item name="android:windowSplashScreenBackground">#FF0B0C12</item>
-    <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_kairos</item>
+    <item name="android:windowSplashScreenBackground">#FF000000</item>
+    <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_transparent_icon</item>
   </style>
 </resources>
