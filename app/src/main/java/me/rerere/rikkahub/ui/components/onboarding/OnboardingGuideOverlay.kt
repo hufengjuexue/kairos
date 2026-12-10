@@ -67,6 +67,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -276,13 +277,14 @@ half4 main(float2 fragCoord) {
     float extrudeSide = clamp(max(midSolid, backSolid) - frontSolid, 0.0, 1.0);
 
     // 层 1A：3D 背面立体骨架线稿（冷钢青银，与前表面亮白金构成一眼可见的 3D 纵深）
-    if (t < 1.36 && wireRemain > 0.001 && gB.uLen >= -0.02 && gB.uLen <= 1.02) {
+    float startGain = sstep(0.0, 0.06, t);
+    if (t > 0.005 && t < 1.36 && wireRemain > 0.001 && gB.uLen >= -0.02 && gB.uLen <= 1.02) {
         float wBack = lineUnit * 1.15;
         float backInLine = exp(-safePow(abs(gB.dIn) / wBack, 2.4));
         float backOutLine = exp(-safePow(abs(gB.dOut) / wBack, 2.4));
         float drawnB = sstep(wireP + 0.015, wireP - 0.015, gB.uLen);
         float endFadeB = clamp(gB.uLen / 0.09, 0.0, 1.0) * clamp((1.0 - gB.uLen) / 0.09, 0.0, 1.0);
-        float backWire = (backInLine * 0.65 + backOutLine * 0.55) * drawnB * endFadeB * wireRemain * (1.0 - frontSolid * 0.65);
+        float backWire = (backInLine * 0.65 + backOutLine * 0.55) * drawnB * endFadeB * wireRemain * startGain * (1.0 - frontSolid * 0.65);
         frame += (backWire * (1.0 + forgeWaveGlow * 1.5)) * float3(0.52, 0.58, 0.72);
     }
 
@@ -331,8 +333,8 @@ half4 main(float2 fragCoord) {
     }
 
     // 层 3：刀锋级前表面矢量线稿 + 5 根根根分明顺弧精工弦线
-    if (t < 1.36 && wireRemain > 0.001 && gF.uLen >= -0.02 && gF.uLen <= 1.02) {
-        float tipActive = 1.0 - sstep(0.38, 0.50, t);
+    if (t > 0.005 && t < 1.36 && wireRemain > 0.001 && gF.uLen >= -0.02 && gF.uLen <= 1.02) {
+        float tipActive = (1.0 - sstep(0.38, 0.50, t)) * startGain;
         float drawnF = sstep(wireP + 0.015, wireP - 0.015, gF.uLen);
         float endFadeF = clamp(gF.uLen / 0.09, 0.0, 1.0) * clamp((1.0 - gF.uLen) / 0.09, 0.0, 1.0);
         float forgeBoost = 1.0 + forgeWaveGlow * 1.55;
@@ -347,8 +349,8 @@ half4 main(float2 fragCoord) {
         float tipIn = exp(-safePow((gF.uLen - wireP) / 0.04, 2.0)) * exp(-safePow(abs(gF.dIn) / (wIn * 2.2), 2.0)) * tipActive;
         float tipOut = exp(-safePow((gF.uLen - wireP) / 0.04, 2.0)) * exp(-safePow(abs(gF.dOut) / (wOut * 2.2), 2.0)) * tipActive;
 
-        frame += ((inCore + inHalo) * drawnF * endFadeF * wireRemain * forgeBoost) * float3(1.0, 0.95, 0.82);
-        frame += ((outCore + outHalo) * drawnF * endFadeF * wireRemain * forgeBoost) * float3(0.88, 0.92, 1.00);
+        frame += ((inCore + inHalo) * drawnF * endFadeF * wireRemain * startGain * forgeBoost) * float3(1.0, 0.95, 0.82);
+        frame += ((outCore + outHalo) * drawnF * endFadeF * wireRemain * startGain * forgeBoost) * float3(0.88, 0.92, 1.00);
         frame += ((tipIn + tipOut) * endFadeF * 1.25) * float3(1.0, 0.99, 0.95);
 
         if (t > 0.34 && gF.sdf >= -aaStep * 0.5 && gF.endMask > 0.02) {
@@ -480,6 +482,11 @@ fun KairosSplashOverlay(
     val timeline = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {
+        // 先等首两帧落地并预热 GPU AGSL 管线，再留 120ms 越过 Android 系统冷启动窗口退场，
+        // 确保人眼看到纯黑屏后严格从 t = 0.000s 第 0 像素起笔画线稿，不被冷启动吞掉前 0.3s
+        withFrameNanos {}
+        withFrameNanos {}
+        delay(120)
         timeline.animateTo(
             targetValue = KAIROS_SPLASH_DURATION_SEC,
             animationSpec = tween(
