@@ -327,7 +327,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                         headlineContent = { Text(stringResource(R.string.setting_display_page_bracket_button_title)) },
                     )
                     if (displaySetting.enableBracketButton) {
-                        val bracketPresets = remember { listOf("（）", "()", "【】", "[]", "“”", "**", "「」") }
+                        val bracketPresets = listOf("（）", "()", "【】", "[]", "“”", "**", "「」")
                         formItem(
                             headlineContent = { Text(stringResource(R.string.setting_display_page_bracket_symbol_title)) },
                         ) {
