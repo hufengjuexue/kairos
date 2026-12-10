@@ -307,11 +307,6 @@ class RouteActivity : ComponentActivity() {
         var splashVisible by rememberSaveable { mutableStateOf(true) }
         val context = LocalContext.current
 
-        LaunchedEffect(Unit) {
-            delay(720)
-            splashVisible = false
-        }
-
         val startScreen = Screen.Chat(
             id = if (readBooleanPreference("create_new_conversation_on_start", true)) {
                 Uuid.random().toString()
@@ -679,6 +674,7 @@ class RouteActivity : ComponentActivity() {
                     }
                     KairosSplashOverlay(
                         visible = splashVisible,
+                        onFinished = { splashVisible = false },
                         modifier = Modifier.fillMaxSize(),
                     )
                     if (

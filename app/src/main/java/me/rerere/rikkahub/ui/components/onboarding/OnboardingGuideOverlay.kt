@@ -3,6 +3,8 @@ package me.rerere.rikkahub.ui.components.onboarding
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -66,6 +68,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
@@ -89,103 +95,269 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.ui.toast.ToastType
 
-private val ObsidianBackdrop = Color(0xFF0B0C12)
-private val SingularityGold = Color(0xFFF3CE84)
+private val PureObsidianBackdrop = Color(0xFF000000)
 
 /**
- * 冷启动高定矢量开屏过渡遮罩：与系统 SplashScreen 底色一致，
- * 用纯矢量光环 + 渐显字标平滑承接至主界面或新手引导。
+ * 冷启动电影级纯矢量开屏（总时长 ~1.05 秒，60/120fps 零锯齿）：
+ * 1. 双弧从左右对称延伸成型（0 ~ 360ms）
+ * 2. 中心奇点星芒点亮 + 一句极简标语浮现（300 ~ 560ms）
+ * 3. 斜向白金光束高速贯穿中心，穿过瞬间同步指数放大冲屏穿越（520 ~ 1050ms）
  */
 @Composable
 fun KairosSplashOverlay(
     visible: Boolean,
+    onFinished: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var revealed by remember { mutableStateOf(false) }
+    if (!visible) return
+
+    val arcProgress = remember { Animatable(0f) }
+    val sparkProgress = remember { Animatable(0f) }
+    val beamProgress = remember { Animatable(0f) }
+    val captionAlpha = remember { Animatable(0f) }
+    val captionOffsetY = remember { Animatable(10f) }
+    val zoomScale = remember { Animatable(1f) }
+    val overlayAlpha = remember { Animatable(1f) }
+
     LaunchedEffect(Unit) {
-        revealed = true
+        // 节拍 1 (0 ~ 360ms): 左右拉丝钛黑双弧对称延伸汇聚 + 底部标语轻浮
+        launch {
+            arcProgress.animateTo(1f, tween(360, easing = FastOutSlowInEasing))
+        }
+        launch {
+            delay(120)
+            launch { captionAlpha.animateTo(1f, tween(240, easing = FastOutSlowInEasing)) }
+            captionOffsetY.animateTo(0f, tween(240, easing = FastOutSlowInEasing))
+        }
+
+        // 节拍 2 (300 ~ 540ms): 双弧即将相吻，中心奇点星芒骤亮
+        delay(300)
+        launch {
+            sparkProgress.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+        }
+
+        // 节拍 3 (520 ~ 760ms): 斜向光线高速贯穿中心
+        delay(220)
+        launch {
+            beamProgress.animateTo(1f, tween(260, easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)))
+        }
+
+        // 节拍 4 (620 ~ 1050ms): 光线穿过中心的刹那同步触发 X 式爆裂放大穿越 + 幕布淡出
+        delay(100)
+        val warpEasing = CubicBezierEasing(0.62f, 0f, 0.94f, 1f)
+        launch { captionAlpha.animateTo(0f, tween(130, easing = FastOutSlowInEasing)) }
+        launch {
+            delay(170)
+            overlayAlpha.animateTo(0f, tween(240, easing = FastOutSlowInEasing))
+        }
+        zoomScale.animateTo(18f, tween(420, easing = warpEasing))
+        onFinished()
     }
 
-    val logoScale by animateFloatAsState(
-        targetValue = if (revealed) 1f else 0.88f,
-        animationSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
-        label = "splash_logo_scale",
-    )
-    val glowAlpha by animateFloatAsState(
-        targetValue = if (revealed) 1f else 0.25f,
-        animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing),
-        label = "splash_glow_alpha",
-    )
+    val leftArcFull = remember { Path() }
+    val rightArcFull = remember { Path() }
+    val leftArcPartial = remember { Path() }
+    val rightArcPartial = remember { Path() }
+    val pathMeasure = remember { PathMeasure() }
 
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(tween(120)),
-        exit = fadeOut(tween(360)) + scaleOut(targetScale = 1.03f, animationSpec = tween(360)),
-        modifier = modifier,
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer { alpha = overlayAlpha.value }
+            .background(PureObsidianBackdrop)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
+        Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ObsidianBackdrop),
-            contentAlignment = Alignment.Center,
+                .graphicsLayer {
+                    scaleX = zoomScale.value
+                    scaleY = zoomScale.value
+                },
         ) {
-            Canvas(
-                modifier = Modifier
-                    .size(280.dp)
-                    .graphicsLayer { alpha = glowAlpha }
-            ) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val u = (size.minDimension.coerceAtMost(360.dp.toPx())) / 240f
+            val pArc = arcProgress.value
+            val pSpark = sparkProgress.value
+            val pBeam = beamProgress.value
+
+            // 左右双弧几何路径：随进度从外侧微敛至中心对称就位，并沿弧线由中向外双向延伸
+            if (pArc > 0.001f) {
+                val converge = (1f - pArc) * 14f * u
+                val halfSpanY = 66f * u
+                val outerX = 62f * u
+                val innerX = 11f * u
+
+                leftArcFull.reset()
+                leftArcFull.moveTo(cx - outerX - converge, cy - halfSpanY)
+                leftArcFull.cubicTo(
+                    cx - innerX - converge, cy - halfSpanY * 0.62f,
+                    cx - innerX - converge, cy + halfSpanY * 0.62f,
+                    cx - outerX - converge, cy + halfSpanY,
+                )
+
+                rightArcFull.reset()
+                rightArcFull.moveTo(cx + outerX + converge, cy - halfSpanY)
+                rightArcFull.cubicTo(
+                    cx + innerX + converge, cy - halfSpanY * 0.62f,
+                    cx + innerX + converge, cy + halfSpanY * 0.62f,
+                    cx + outerX + converge, cy + halfSpanY,
+                )
+
+                val bodyBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0x002B2E36),
+                        Color(0xFF4A4D56),
+                        Color(0xFF8B8984),
+                        Color(0xFF4A4D56),
+                        Color(0x002B2E36),
+                    ),
+                    startY = cy - halfSpanY,
+                    endY = cy + halfSpanY,
+                )
+                val rimBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0x00F6EEDB),
+                        Color(0x99DED6C6),
+                        Color(0xFFF8F1E1),
+                        Color(0x99DED6C6),
+                        Color(0x00F6EEDB),
+                    ),
+                    startY = cy - halfSpanY,
+                    endY = cy + halfSpanY,
+                )
+
+                // 从中心向两端对称延伸描绘，两侧镜像完全同步
+                listOf(leftArcFull to leftArcPartial, rightArcFull to rightArcPartial).forEach { (full, partial) ->
+                    partial.reset()
+                    pathMeasure.setPath(full, false)
+                    val len = pathMeasure.length
+                    val startD = len * (0.5f - 0.5f * pArc)
+                    val stopD = len * (0.5f + 0.5f * pArc)
+                    pathMeasure.getSegment(startD, stopD, partial, true)
+
+                    // 1. 拉丝钛黑主体弧
+                    drawPath(
+                        path = partial,
+                        brush = bodyBrush,
+                        alpha = (pArc * 1.4f).coerceIn(0f, 1f),
+                        style = Stroke(width = 8.5f * u, cap = StrokeCap.Round),
+                    )
+                    // 2. 锐利铂金内缘高光
+                    drawPath(
+                        path = partial,
+                        brush = rimBrush,
+                        alpha = (pArc * 1.2f).coerceIn(0f, 1f),
+                        style = Stroke(width = 1.6f * u, cap = StrokeCap.Round),
+                    )
+                }
+            }
+
+            // 节拍 3: 斜向白金光束高速贯穿奇点中心
+            if (pBeam > 0.001f) {
+                val startPt = Offset(cx - 56f * u, cy - 138f * u)
+                val endPt = Offset(cx + 56f * u, cy + 138f * u)
+                val curEnd = Offset(
+                    x = startPt.x + (endPt.x - startPt.x) * pBeam,
+                    y = startPt.y + (endPt.y - startPt.y) * pBeam,
+                )
+                val beamBrush = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0x00F5E6C8),
+                        Color(0xCCF7E8C9),
+                        Color(0xFFFFFFFF),
+                        Color(0xCCF7E8C9),
+                        Color(0x00F5E6C8),
+                    ),
+                    start = startPt,
+                    end = endPt,
+                )
+                // 外层柔光
+                drawLine(
+                    brush = beamBrush,
+                    start = startPt,
+                    end = curEnd,
+                    strokeWidth = 3.2f * u,
+                    cap = StrokeCap.Round,
+                    alpha = 0.35f,
+                )
+                // 刀锋主光束
+                drawLine(
+                    brush = beamBrush,
+                    start = startPt,
+                    end = curEnd,
+                    strokeWidth = 1.15f * u,
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            // 节拍 2: 中心奇点星芒 + 水平电影级微光
+            if (pSpark > 0.001f) {
+                val haloRadius = 22f * u * pSpark
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            SingularityGold.copy(alpha = 0.20f),
-                            SingularityGold.copy(alpha = 0.05f),
+                            Color(0xCCFFF8E8),
+                            Color(0x40F5D89C),
                             Color.Transparent,
                         ),
-                        center = Offset(size.width / 2f, size.height / 2f),
-                        radius = size.minDimension * 0.5f,
-                    )
+                        center = Offset(cx, cy),
+                        radius = haloRadius.coerceAtLeast(1f),
+                    ),
+                    radius = haloRadius,
+                    center = Offset(cx, cy),
+                )
+                val glintHalf = 34f * u * pSpark
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(Color.Transparent, Color(0xCCFFF6E2), Color.Transparent),
+                        startX = cx - glintHalf,
+                        endX = cx + glintHalf,
+                    ),
+                    start = Offset(cx - glintHalf, cy),
+                    end = Offset(cx + glintHalf, cy),
+                    strokeWidth = 1.1f * u,
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = 2.8f * u * pSpark,
+                    center = Offset(cx, cy),
                 )
             }
+        }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_splash_kairos),
-                    contentDescription = "Kairos",
-                    modifier = Modifier
-                        .size(164.dp)
-                        .graphicsLayer {
-                            scaleX = logoScale
-                            scaleY = logoScale
-                        },
-                )
-
-                AnimatedVisibility(
-                    visible = revealed,
-                    enter = fadeIn(tween(420, delayMillis = 120)) +
-                        slideInVertically(tween(420, delayMillis = 120)) { it / 3 },
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = "K A I R O S",
-                            color = Color(0xFFF6F1E6),
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 6.sp,
-                        )
-                        Text(
-                            text = "恰逢其时的记忆 · 只需 3 个模型",
-                            color = Color(0xFFA7ACB9),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-            }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 72.dp)
+                .graphicsLayer {
+                    alpha = captionAlpha.value
+                    translationY = captionOffsetY.value
+                },
+        ) {
+            Text(
+                text = "K A I R O S",
+                color = Color(0xFFF4F1EA),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 7.sp,
+            )
+            Text(
+                text = "恰逢其时",
+                color = Color(0xFF8E8C88),
+                fontSize = 12.sp,
+                letterSpacing = 4.sp,
+            )
         }
     }
 }
@@ -199,40 +371,46 @@ private data class OnboardingSlide(
 
 private val OnboardingSlides = listOf(
     OnboardingSlide(
-        tag = "01 / 06 · 第一阶：零门槛先聊",
+        tag = "01 / 07 · 欢迎来到 Kairos",
+        title = "基于 RikkaHub 纯净原生\n备份双向兼容 · 随时自由迁移",
+        subtitle = "独立包名双开共存 · 零广告零锁死",
+        description = "Kairos 基于开源项目 RikkaHub 的原生 Compose 架构打造，专注现代沉浸式 AI 角色扮演与长线记忆体验，彻底剔除冗余推广中转。支持直接导入官方 RikkaHub 备份无痛迁移，也支持在「设置 → 备份与恢复」一键导出上游 RikkaHub 兼容备份，你的数据始终完全属于你。",
+    ),
+    OnboardingSlide(
+        tag = "02 / 07 · 第一阶：零门槛先聊",
         title = "第一阶：零门槛先聊\n1 把 Key 就能直接开演",
         subtitle = "不限平台 · 先把天聊起来",
         description = "刚装好 App 别被高阶参数吓到！先选任意一家你能拿到 Key 的平台（DeepSeek、硅基流动、OpenRouter、Google 等），在「设置 → 提供商」填入 1 把 LLM Key 保存，再去「模型设置 → 主对话模型」选好聊天模型，就能立刻开聊。",
     ),
     OnboardingSlide(
-        tag = "02 / 06 · 第二阶：核心模型 01",
+        tag = "03 / 07 · 第二阶：核心模型 01",
         title = "主对话模型 (Chat)\n撑起逻辑与文风上限",
         subtitle = "体验 = 逻辑底座 × 语言颗粒度",
         description = "会聊天之后，想让长线 RP 不失忆、不塞满万字死设定，需要配齐 3 个各司其职的模型。第 1 个是主对话模型：把最聪明的旗舰大脑完全留给正文演出、角色口吻与剧情张力，不被检索杂活分散算力。",
     ),
     OnboardingSlide(
-        tag = "03 / 06 · 第二阶：核心模型 02",
+        tag = "04 / 07 · 第二阶：核心模型 02",
         title = "向量嵌入模型 (Embedding)\n负责一阶段广域海选",
         subtitle = "长期设定档案 + 早期历史切片",
         description = "在云端把冷层设定（/topics 等）与溢出窗口的早年对话编码并持久化本地 VEC1 缓存。每一轮先毫秒级算出语义余弦相似度，捞出一阶段候选记忆池（未配时也自动降级词法召回）。",
     ),
     OnboardingSlide(
-        tag = "04 / 06 · 第二阶：核心模型 03",
+        tag = "05 / 07 · 第二阶：核心模型 03",
         title = "决策重排模型 (Decision)\n二阶段裁决 + 缓存护盾",
         subtitle = "推荐 gemini-decision-1 · 死保前缀缓存",
         description = "结合当前语境对一阶段候选池精准打分，滤除伪相关噪音后只将最切题的几段从尾部注入——头部 System Prompt 与 /core.md、/state.md 字节级不变，100% 死保云端 Prompt Caching 不被击穿。",
     ),
     OnboardingSlide(
-        tag = "05 / 06 · 第三阶：终极谷歌路线 A",
+        tag = "06 / 07 · 第三阶：终极谷歌路线 A",
         title = "AIS 自建多项目免费号池\n零成本满配三模型",
-        subtitle = "单 Key 自动吃强轮弱 · 前 2 把锁嵌入与决策",
-        description = "Google AI Studio 每个独立项目每天免费给 4 Hydrogen (20) + 3.8 Flash (20) + 3.6 Flash (20) 共 60 次主力对话，外加 Embedding 2 (1,000 次/日) 和 Decision 1 (10,000 次/日)！务必点「创建新项目」每项目拿 1 把 Key（同项目多建 Key 额度共享无效），批量粘贴进 Google 提供商即可：单 Key 内按 Hydrogen → 3.8 → 3.6 自动吃强轮弱（1 分钟全冷却回 #1/#2 的 3.5fl 兜底，前 3 个 RPD 日满立刻切下一把 Key 不等 500；3.5fl / Embedding / Decision 自动锁定前 2 把 Key）。",
+        subtitle = "全池跨 Key 逐次轮询 · 强模型优先",
+        description = "Google AI Studio 每个独立项目每天免费给 4 Hydrogen (20) + 3.8 Flash (20) + 3.6 Flash (20) 共 60 次主力对话，外加 Embedding 2 (1,000 次/日) 和 Decision 1 (10,000 次/日)！务必点「创建新项目」每项目拿 1 把 Key（同项目多建 Key 额度共享无效），批量粘贴进 Google 提供商即可：全池跨 Key 逐次轮询，优先跑完同档全部健康 Key（Hydrogen → 3.8 → 3.6），10 秒首包超时秒切，全池冷却再降级前 2 把 Key 的 3.5fl 兜底（Embedding / Decision 同样锁定前 2 把 Key）。",
     ),
     OnboardingSlide(
-        tag = "06 / 06 · 第三阶：终极谷歌路线 B",
-        title = "官方 Gemini App + NotebookLM\n零折腾原生绿色 RP",
+        tag = "07 / 07 · 第三阶：终极谷歌路线 B",
+        title = "官方 Gemini App + Gemini Notebook\n零折腾原生绿色 RP",
         subtitle = "Source 知识库静态解耦 · 1~2 句定调即开演",
-        description = "连 API 号池都懒得配？直接用纯谷歌官方免费全家桶：把原作小说、人物设定集与世界观丢进 Google NotebookLM 提炼角色关系网、场景锚点与大纲；再在官方 Gemini App（gemini.google.com 或客户端 / Gem）里直接挂载该 NotebookLM 笔记本作为 Source，开聊仅需 1~2 句定调，0 反代、100% 原生绿色畅玩。",
+        description = "连 API 号池都懒得配？直接用纯谷歌官方免费全家桶：把原作小说、人物设定集与世界观丢进 Gemini Notebook（原 NotebookLM）提炼角色关系网、场景锚点与大纲；再在官方 Gemini App（gemini.google.com 或客户端 / Gem）里直接挂载该笔记本作为 Source，开聊仅需 1~2 句定调，0 反代、100% 原生绿色畅玩。",
     ),
 )
 
@@ -544,6 +722,33 @@ private fun PptDiagramStage(
             0 -> {
                 PptRoleRow(
                     index = "01",
+                    icon = HugeIcons.Sparkles,
+                    title = "原生 RikkaHub 基因 · 独立双开",
+                    detail = "完整保留纯净 Compose 手感，独立包名可与原版共存",
+                    highlighted = beat >= 1,
+                    accent = MaterialTheme.colorScheme.primary,
+                )
+                PptRoleRow(
+                    index = "02",
+                    icon = HugeIcons.Database02,
+                    title = "官方备份直接导入 · 无痛迁移",
+                    detail = "原版 RikkaHub 备份可在「备份与恢复」直接还原",
+                    highlighted = beat >= 2,
+                    accent = MaterialTheme.colorScheme.secondary,
+                )
+                PptRoleRow(
+                    index = "03",
+                    icon = HugeIcons.Idea01,
+                    title = "支持导出上游兼容备份 · 绝不锁死",
+                    detail = "随时一键导出官方 RikkaHub 可直接导入的兼容档案",
+                    highlighted = beat >= 3,
+                    accent = MaterialTheme.colorScheme.tertiary,
+                )
+            }
+
+            1 -> {
+                PptRoleRow(
+                    index = "01",
                     icon = HugeIcons.Idea01,
                     title = "第一阶 · 1 把 Key 零门槛先聊",
                     detail = "任意平台填入 LLM Key 并选主对话模型即可开聊",
@@ -562,13 +767,13 @@ private fun PptDiagramStage(
                     index = "03",
                     icon = HugeIcons.Sparkles,
                     title = "第三阶 · 全谷歌免费终极双路线",
-                    detail = "AIS 多项目免费号池 / Gemini App + NotebookLM",
+                    detail = "AIS 多项目免费号池 / Gemini App + Gemini Notebook",
                     highlighted = beat >= 3,
                     accent = MaterialTheme.colorScheme.tertiary,
                 )
             }
 
-            1 -> {
+            2 -> {
                 PptRoleRow(
                     index = "01",
                     icon = HugeIcons.BubbleChat,
@@ -613,7 +818,7 @@ private fun PptDiagramStage(
                 }
             }
 
-            2 -> {
+            3 -> {
                 PptRoleRow(
                     index = "02",
                     icon = HugeIcons.Database02,
@@ -642,7 +847,7 @@ private fun PptDiagramStage(
                 )
             }
 
-            3 -> {
+            4 -> {
                 PptRoleRow(
                     index = "03",
                     icon = HugeIcons.Sparkles,
@@ -684,7 +889,7 @@ private fun PptDiagramStage(
                 }
             }
 
-            4 -> {
+            5 -> {
                 PptRoleRow(
                     index = "A",
                     icon = HugeIcons.Sparkles,
@@ -717,7 +922,7 @@ private fun PptDiagramStage(
                                 active = beat >= 2,
                             )
                             PptMiniPill(
-                                text = "自动调度：Hydrogen→3.8→3.6 吃强轮弱 · 3.5fl/Emb/Dec 锁前 2 把",
+                                text = "自动调度：跨 Key 轮询强模型优先（Hydrogen→3.8→3.6）· 3.5fl/Emb/Dec 锁前 2 把",
                                 modifier = Modifier.fillMaxWidth(),
                                 active = beat >= 3,
                             )
@@ -753,8 +958,8 @@ private fun PptDiagramStage(
                             )
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        PptCheckStep(number = "1", text = "NotebookLM 导入小说/世界观 → 提炼关系网、锚点与大纲", visible = beat >= 1)
-                        PptCheckStep(number = "2", text = "Gemini App / Gem 直接挂载 NotebookLM 作为 Source", visible = beat >= 2)
+                        PptCheckStep(number = "1", text = "Gemini Notebook 导入小说/世界观 → 提炼关系网、锚点与大纲", visible = beat >= 1)
+                        PptCheckStep(number = "2", text = "Gemini App / Gem 直接挂载 Gemini Notebook 作为 Source", visible = beat >= 2)
                         PptCheckStep(number = "✓", text = "开聊仅需 1~2 句定调：0 反代、零维护、原生满血体验", visible = beat >= 3)
                     }
                 }
@@ -765,7 +970,7 @@ private fun PptDiagramStage(
                     val links = listOf(
                         "AI Studio" to "https://aistudio.google.com/apikey",
                         "Gemini App" to "https://gemini.google.com/",
-                        "NotebookLM" to "https://notebooklm.google.com/",
+                        "Gemini Notebook" to "https://notebooklm.google.com/",
                     )
                     links.forEach { (label, url) ->
                         OutlinedButton(

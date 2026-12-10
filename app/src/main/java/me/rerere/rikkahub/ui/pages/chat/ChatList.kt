@@ -492,6 +492,8 @@ private fun ChatListNormal(
                     !selectionState.selecting &&
                     !captureProgress,
                 onLeft = settings.displaySetting.messageJumperOnLeft,
+                hazeState = hazeState,
+                displaySetting = settings.displaySetting,
                 scope = scope,
                 state = state,
                 conversation = conversation,

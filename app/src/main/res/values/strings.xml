@@ -178,6 +178,8 @@
   <string name="backup_page_importing">Importing...</string>
   <string name="backup_page_loading_failed">Failed to load backup files: %s</string>
   <string name="backup_page_local_backup_export">Export to File</string>
+  <string name="backup_page_export_upstream">Export Upstream-Compatible Backup</string>
+  <string name="backup_page_export_upstream_desc">Export a backup that official RikkaHub can import directly; Kairos-only data (such as the temporal relation graph) will be omitted</string>
   <string name="backup_page_local_backup_import">Import from File</string>
   <string name="backup_page_password">Password</string>
   <string name="backup_page_path">Path</string>
@@ -1840,8 +1842,8 @@
   <string name="setting_display_page_rp_colors_desc">Optional hex color (e.g. #E18A24) for quoted dialogue; leave blank for theme default</string>
   <string name="setting_display_page_quote_color">Dialogue Quote Color</string>
   <string name="setting_display_page_bracket_button_title">Quick Bracket Button</string>
-  <string name="setting_display_page_bracket_button_desc">Show a shortcut button next to the composer to insert or wrap selected text in action brackets</string>
-  <string name="setting_display_page_bracket_symbol_title">Bracket Pair</string>
+  <string name="setting_display_page_bracket_button_desc">Show a quick symbol button in the composer; tap to insert or wrap, long-press for more presets</string>
+  <string name="setting_display_page_bracket_symbol_title">Default Insert Symbol</string>
   <string name="setting_page_roleplay">Roleplay &amp; Immersion</string>
   <string name="setting_page_persona">User Personas</string>
   <string name="setting_page_persona_desc">Manage player identities, titles, and per-character bindings</string>

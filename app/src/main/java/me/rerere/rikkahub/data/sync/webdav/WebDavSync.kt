@@ -102,9 +102,13 @@ class WebDavSync(
         restoreFromBackupFile(file, config)
     }
 
-    suspend fun prepareBackupFile(config: WebDavConfig): File = backupManager.createBackup(
+    suspend fun prepareBackupFile(
+        config: WebDavConfig,
+        upstreamCompatible: Boolean = false,
+    ): File = backupManager.createBackup(
         includeDatabase = WebDavConfig.BackupItem.DATABASE in config.items,
         includeFiles = WebDavConfig.BackupItem.FILES in config.items,
+        upstreamCompatible = upstreamCompatible,
     )
 
     private suspend fun restoreFromBackupFile(backupFile: File, config: WebDavConfig) = backupManager.stageRestore(

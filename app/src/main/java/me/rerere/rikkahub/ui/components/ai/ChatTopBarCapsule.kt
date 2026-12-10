@@ -48,7 +48,12 @@ fun ChatTopBarCapsule(
                         shape = CircleShape,
                     ),
                 shape = CircleShape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(
+                        alpha = if (displaySetting.enableBlurEffect) 0.22f else 0.5f,
+                    ),
+                ),
                 color = if (displaySetting.enableBlurEffect) Color.Transparent else containerColor,
                 content = {},
             )

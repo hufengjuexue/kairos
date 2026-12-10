@@ -97,9 +97,10 @@ class BackupVM(
         webDavSync.deleteBackupFile(settings.value.webDavConfig, item)
     }
 
-    suspend fun exportToFile(): File {
+    suspend fun exportToFile(upstreamCompatible: Boolean = false): File {
         val file = webDavSync.prepareBackupFile(
-            settings.value.webDavConfig.copy(items = localBackupItems.value)
+            config = settings.value.webDavConfig.copy(items = localBackupItems.value),
+            upstreamCompatible = upstreamCompatible,
         )
         recordBackupTime()
         return file

@@ -178,6 +178,8 @@
   <string name="backup_page_importing">正在恢复...</string>
   <string name="backup_page_loading_failed">加载备份文件失败: %s</string>
   <string name="backup_page_local_backup_export">导出为文件</string>
+  <string name="backup_page_export_upstream">导出上游兼容备份</string>
+  <string name="backup_page_export_upstream_desc">导出官方 RikkaHub 可直接导入的备份；Kairos 独有数据（如时序关系图谱）会被舍弃</string>
   <string name="backup_page_local_backup_import">备份文件导入</string>
   <string name="backup_page_password">密码</string>
   <string name="backup_page_path">路径</string>
@@ -1839,8 +1841,8 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_display_page_rp_colors_desc">为对话引号文本设置十六进制颜色（如 #E18A24），留空使用主题默认配色</string>
   <string name="setting_display_page_quote_color">对话引号颜色</string>
   <string name="setting_display_page_bracket_button_title">快捷括号按钮</string>
-  <string name="setting_display_page_bracket_button_desc">在输入框工具栏显示快捷括号按钮，一键插入或包裹选中文本</string>
-  <string name="setting_display_page_bracket_symbol_title">括号符号样式</string>
+  <string name="setting_display_page_bracket_button_desc">在输入栏显示快捷符号按钮；短按插入/包裹默认符号，长按可选常用括号</string>
+  <string name="setting_display_page_bracket_symbol_title">默认插入符号</string>
   <string name="setting_page_roleplay">角色扮演与沉浸</string>
   <string name="setting_page_persona">玩家人设 (Persona)</string>
   <string name="setting_page_persona_desc">管理你的扮演身份、称呼以及绑定角色，自动替换 {{user}} 占位符</string>
