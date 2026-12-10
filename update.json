@@ -1,17 +1,17 @@
 {
-  "version": "1.5.0",
-  "versionCode": 210,
-  "publishedAt": "2026-12-10T06:00:00Z",
-  "changelog": "Kairos v1.5.0（视觉交互全面打磨与上游备份互通）：\n\n1. 【纯矢量电影级开屏动画】重制冷启动开屏：纯黑 OLED 幕布下双弧对称延伸成型 → 中心奇点星芒点亮 → 白金斜向光束贯穿中心并同步指数放大冲屏穿越（全程约 1.05 秒，纯矢量零锯齿）\n2. 【液态玻璃分层视觉降噪】针对 Haze 2.2 精细区分顶栏与底栏材质：顶栏胶囊压暗边缘高光更克制耐看；底部高频输入框去除双重细亮描边、适度增厚散射沉底，把视觉焦点还给正文与角色\n3. 【贴边玻璃半胶囊与双向原点对话地图】右侧快速跳转升级为 10×44dp 贴边液态玻璃半胶囊（兼容全面屏手势不走滑动），点按弹性鼓出显眼展开态与顶/底快捷标，再点按以侧边为原点双向展开/收拢对话地图\n4. 【输入栏快捷括号升级】改为与工具栏一致的透明底样式，短按插入/包裹默认符号，长按弹出常用符号快捷栏（（）/()/【】/[]/“”/**）；设置页同步改名为「默认插入符号」并提供常用预设一键点选与自定义\n5. 【支持导出上游 RikkaHub 兼容备份】「备份与恢复」新增一键导出官方 RikkaHub 可直接导入的兼容备份（自动降级至 Room v34 并过滤 Kairos 独有枚举）；开局新手指引扩充为 7 页，首屏明示 RikkaHub 基因与双向备份互通，同步跨 Key 轮询机制与 Gemini Notebook 名称",
+  "version": "1.5.1",
+  "versionCode": 211,
+  "publishedAt": "2026-12-10T06:47:00Z",
+  "changelog": "Kairos v1.5.1（开屏动画精修与右侧一体式胶囊）：\n\n1. 【严格对齐原图几何的 4 拍电影级开屏】全程约 2.45 秒：极细双线白金矢量线稿沿左上/右下大圆弧对称延伸画出 → 0 误差镀入原图拉丝钛黑金属质感并点亮狭缝中央暖金奇点 → 恢复原版「K A I R O S / 恰逢其时的记忆 · 只需 3 个模型」字标浮现 → 白金光束严格自左下向右上（/）高速贯穿中心并同步加速放大冲屏穿越\n2. 【右侧快速跳转侧边栏一体式精修】彻底移除窄条上易产生折射黑斑与右缘切边的双圆圈样式，重构为收起态 8×42dp 贴边清爽半胶囊 + 展开态 34dp 修长一体式柔和磨砂胶囊（上半对话地图进度轨 + 下半跳顶/跳底箭头），保留双向侧边原点对话地图动画",
   "downloads": [
     {
-      "name": "kairos-1.5.0-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.0/kairos-1.5.0-arm64-v8a.apk",
+      "name": "kairos-1.5.1-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.1/kairos-1.5.1-arm64-v8a.apk",
       "size": "约 16.8 MB"
     },
     {
-      "name": "kairos-1.5.0-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.0/kairos-1.5.0-universal.apk",
+      "name": "kairos-1.5.1-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.1/kairos-1.5.1-universal.apk",
       "size": "约 19.5 MB"
     }
   ]
