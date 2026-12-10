@@ -1,17 +1,17 @@
 {
-  "version": "1.5.2",
-  "versionCode": 212,
-  "publishedAt": "2026-12-10T08:05:00Z",
-  "changelog": "Kairos v1.5.2（120Hz AGSL 熔铸开屏与全套液态玻璃侧栏）：\n\n1. 【AGSL 电影级连贯开屏 · 纯线稿织密 + 点火锻造 3D 金属】重构为单连续时间轴（2.42s，Android 13+ GPU 原生 AGSL RuntimeShader 渲染）：18° 3D 侧倾视角下勾勒纯净镂空双轮廓白金线稿 → 弧内 5 根根根分明的顺弧精工弦线双向交替织密闭合 → 闭合刹那中心奇点浮现 → 左下到右上（/）光束穿刺点火，暖金光浪顺弧爆发将线稿当场锻造为原图拉丝钛黑金属并同步 3D 翻身展平 → 完整文案收敛浮现 → 二爆引领镜头无缝冲穿狭缝落入聊天页\n2. 【消除冷启动第一帧旧图标闪烁】Android 12+ 系统启动屏主题底色统一纯黑 #000000 并切换透明空图标，彻底告别旧版粗糙矢量图闪现与底色色差\n3. 【右侧快速跳转全套液态玻璃质感 + 箭头独立分离】收起态 14×48dp 悬空液态玻璃小胶囊、展开态上下彻底分离的两颗独立液态玻璃胶囊（上方 36×60dp 对话地图进度轨 + 8dp 间距 + 下方 36×36dp 独立跳顶/跳底圆钮）、以及页内液态玻璃对话地图浮层，三层交互与顶栏胶囊 100% 统一玻璃光学材质",
+  "version": "1.5.3",
+  "versionCode": 213,
+  "publishedAt": "2026-12-10T08:32:00Z",
+  "changelog": "Kairos v1.5.3（贴边玻璃侧栏与毛玻璃对话地图精修）：\n\n1. 【收起态侧栏 0dp 紧贴屏幕边缘】重构为 9×44dp 低反光液态玻璃半胶囊贴边条，完整落入消息气泡外侧 16dp 留白缝隙中，不压正文、不抢视野焦点；展开态同步收紧边距更紧凑\n2. 【消除对话地图弹窗外层横切黑幕框并提升可读性】移除页内浮层的矩形暗幕黑框，同时将「跳转到消息」大阅读面板升级为 28dp 强毛玻璃 + 柔和半透玻璃底 + 顶栏同款 1dp 玻璃亮边，彻底隔绝底层聊天文字重影打架并留足列表底部呼吸边距",
   "downloads": [
     {
-      "name": "kairos-1.5.2-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.2/kairos-1.5.2-arm64-v8a.apk",
+      "name": "kairos-1.5.3-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.3/kairos-1.5.3-arm64-v8a.apk",
       "size": "约 16.8 MB"
     },
     {
-      "name": "kairos-1.5.2-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.2/kairos-1.5.2-universal.apk",
+      "name": "kairos-1.5.3-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.3/kairos-1.5.3-universal.apk",
       "size": "约 19.5 MB"
     }
   ]
