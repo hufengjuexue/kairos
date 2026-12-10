@@ -28,10 +28,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -519,6 +517,8 @@ private fun ChatMessageMapDialog(
         blurRadius(28.dp)
     }
 
+    // 外层 ChatList.kt:447 已经对父 Box 应用了 .padding(innerPadding)（精准位于顶栏正下沿到底部输入框正上沿），
+    // 此处严禁再叠加 statusBarsPadding / navigationBarsPadding / 顶底大边距，仅留 10dp 呼吸边距即可对标 Operit 约 68~70% 屏高
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -526,9 +526,7 @@ private fun ChatMessageMapDialog(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
             ) { dismissWithAnimation(onDismiss) }
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(top = 52.dp, bottom = 100.dp),
+            .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         AnimatedVisibility(
@@ -790,7 +788,7 @@ private fun MessageMapCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {

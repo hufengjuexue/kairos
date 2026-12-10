@@ -1,17 +1,17 @@
 {
-  "version": "1.5.5",
-  "versionCode": 215,
-  "publishedAt": "2026-12-10T09:22:00Z",
-  "changelog": "Kairos v1.5.5（开屏零吞帧起笔与满高对话地图终结修复）：\n\n1. 【修复冷启动开屏前 0.3s 被吞帧问题】在 AGSL 动画起跑前先经两帧 GPU 管线预热并留出 120ms 越过系统冷启动退场窗口，同时将 t=0 起点严格归零纯黑，确保肉眼看到的双弧刀锋线稿 100% 从第 0 像素完整起笔画出\n2. 【彻底修复「跳转到消息」弹窗被压扁问题】移除导致窗口随剩余条数萎缩的 wrapContent + weight(fill=false) 陷阱：消息数 ≥ 4 时强制撑满顶栏下沿到底部输入框上沿的全部安全可视区，初始定位改为 targetPos - 5，一屏舒展完整呈现 5~6 条消息",
+  "version": "1.5.6",
+  "versionCode": 216,
+  "publishedAt": "2026-12-10T10:43:00Z",
+  "changelog": "Kairos v1.5.6（对话地图满高视野彻底修复）：\n\n1. 【根治对话地图弹窗被双重 padding 压扁问题】移除因父容器已应用 innerPadding 而重复叠加的 statusBarsPadding / navigationBarsPadding 与顶底大边距，仅留 10dp 呼吸边距并微收单条卡片垂直内边距至 8dp，使「跳转到消息」毛玻璃弹窗真正舒展撑满顶栏下沿到底部输入框上沿（约 68% 屏高），一屏舒适呈现 5~6 条消息",
   "downloads": [
     {
-      "name": "kairos-1.5.5-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.5/kairos-1.5.5-arm64-v8a.apk",
+      "name": "kairos-1.5.6-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.6/kairos-1.5.6-arm64-v8a.apk",
       "size": "约 16.8 MB"
     },
     {
-      "name": "kairos-1.5.5-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.5/kairos-1.5.5-universal.apk",
+      "name": "kairos-1.5.6-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.6/kairos-1.5.6-universal.apk",
       "size": "约 19.5 MB"
     }
   ]
