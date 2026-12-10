@@ -487,7 +487,7 @@ private fun ChatMessageMapDialog(
     LaunchedEffect(Unit) {
         val targetPos = filteredEntries.indexOfFirst { it.index == activeMessageIndex }
         if (targetPos >= 0) {
-            listState.scrollToItem((targetPos - 2).coerceAtLeast(0))
+            listState.scrollToItem((targetPos - 5).coerceAtLeast(0))
         }
     }
 
@@ -528,7 +528,7 @@ private fun ChatMessageMapDialog(
             ) { dismissWithAnimation(onDismiss) }
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(top = 56.dp, bottom = 112.dp),
+            .padding(top = 52.dp, bottom = 100.dp),
         contentAlignment = Alignment.Center,
     ) {
         AnimatedVisibility(
@@ -554,11 +554,18 @@ private fun ChatMessageMapDialog(
                     animationSpec = tween(190),
                 ),
         ) {
+            val useFullHeight = nodes.size >= 4
             Surface(
                 modifier = Modifier
                     .fillMaxWidth(0.92f)
                     .widthIn(max = 480.dp)
-                    .heightIn(min = 280.dp)
+                    .then(
+                        if (useFullHeight) {
+                            Modifier.fillMaxHeight()
+                        } else {
+                            Modifier.heightIn(min = 280.dp)
+                        }
+                    )
                     .clip(panelShape)
                     .then(
                         if (displaySetting.enableBlurEffect) {
@@ -589,7 +596,7 @@ private fun ChatMessageMapDialog(
             ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .then(if (useFullHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -712,7 +719,7 @@ private fun ChatMessageMapDialog(
                         state = listState,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false),
+                            .weight(1f, fill = useFullHeight),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(bottom = 12.dp),
                     ) {

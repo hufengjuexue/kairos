@@ -1,17 +1,17 @@
 {
-  "version": "1.5.4",
-  "versionCode": 214,
-  "publishedAt": "2026-12-10T09:02:00Z",
-  "changelog": "Kairos v1.5.4（超清 3D 厚壁刀锋开屏与舒适大视野对话地图）：\n\n1. 【超清无限分辨率 3D 厚壁刀锋开屏】彻底消除 432px 底图在 1.5K 高分屏拉伸发糊与 2D 纸片感：AGSL GPU 着色器新增屏幕物理像素级 1px 抗锯齿边界裁剪、无限分辨率顺弧拉丝微纹、瑞士腕表级暖金/冷银双倒角亮棱，并将 3D 侧倾强化至 30° 叠加真实双平面 3D 金属厚度侧壁与双层 CAD 骨架线稿，冲屏放大 15 倍依旧刀锋般清晰\n2. 【对话地图「跳转到消息」舒适大视野布局】取消原先 560dp 矮上限，改为按系统状态栏、顶栏与底部输入框安全区自动舒展撑满黄金可视区，宽度放宽至 92%，一屏轻松预览 5~6 条消息",
+  "version": "1.5.5",
+  "versionCode": 215,
+  "publishedAt": "2026-12-10T09:22:00Z",
+  "changelog": "Kairos v1.5.5（开屏零吞帧起笔与满高对话地图终结修复）：\n\n1. 【修复冷启动开屏前 0.3s 被吞帧问题】在 AGSL 动画起跑前先经两帧 GPU 管线预热并留出 120ms 越过系统冷启动退场窗口，同时将 t=0 起点严格归零纯黑，确保肉眼看到的双弧刀锋线稿 100% 从第 0 像素完整起笔画出\n2. 【彻底修复「跳转到消息」弹窗被压扁问题】移除导致窗口随剩余条数萎缩的 wrapContent + weight(fill=false) 陷阱：消息数 ≥ 4 时强制撑满顶栏下沿到底部输入框上沿的全部安全可视区，初始定位改为 targetPos - 5，一屏舒展完整呈现 5~6 条消息",
   "downloads": [
     {
-      "name": "kairos-1.5.4-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.4/kairos-1.5.4-arm64-v8a.apk",
+      "name": "kairos-1.5.5-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.5/kairos-1.5.5-arm64-v8a.apk",
       "size": "约 16.8 MB"
     },
     {
-      "name": "kairos-1.5.4-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.4/kairos-1.5.4-universal.apk",
+      "name": "kairos-1.5.5-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.5/kairos-1.5.5-universal.apk",
       "size": "约 19.5 MB"
     }
   ]
