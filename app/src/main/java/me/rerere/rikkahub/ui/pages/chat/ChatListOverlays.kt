@@ -223,14 +223,15 @@ internal fun BoxScope.MessageJumper(
             },
             label = "MessageJumperExpandState",
         ) { isExpanded ->
-            val glassContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
-            val glassEnabled = displaySetting.enableBlurEffect
+            val capsuleFill = MaterialTheme.colorScheme.surfaceContainerHigh
+            val capsuleBorder = MaterialTheme.colorScheme.outlineVariant
             if (!isExpanded) {
-                // 收起态：紧贴屏幕边缘的液态玻璃半胶囊（10×44dp，外层 28×56dp 舒适触控热区，兼容全面屏手势不走滑动）
+                // 收起态：紧贴屏幕边缘的精致细巧半胶囊（8×42dp，外层 28×56dp 舒适触控热区，兼容全面屏手势不走滑动）
+                // 不在极窄贴边条上套 hazeGlass，避免窄宽度下折射错位和边缘发黑毛刺
                 val handleShape = if (onLeft) {
-                    RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp)
+                    RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)
                 } else {
-                    RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp)
+                    RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)
                 }
                 Box(
                     modifier = Modifier
@@ -245,27 +246,14 @@ internal fun BoxScope.MessageJumper(
                 ) {
                     Surface(
                         modifier = Modifier
-                            .width(10.dp)
-                            .height(44.dp)
-                            .clip(handleShape)
-                            .chatInputHaze(
-                                hazeState = hazeState,
-                                displaySetting = displaySetting,
-                                containerColor = glassContainerColor,
-                                shape = handleShape,
-                            ),
+                            .width(8.dp)
+                            .height(42.dp),
                         shape = handleShape,
                         border = BorderStroke(
-                            width = 0.75.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(
-                                alpha = if (glassEnabled) 0.24f else 0.38f,
-                            ),
+                            width = 0.5.dp,
+                            color = capsuleBorder.copy(alpha = 0.32f),
                         ),
-                        color = if (glassEnabled) {
-                            Color.Transparent
-                        } else {
-                            MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.62f)
-                        },
+                        color = capsuleFill.copy(alpha = 0.56f),
                     ) {
                         Box(
                             modifier = Modifier
@@ -278,16 +266,16 @@ internal fun BoxScope.MessageJumper(
                                     .width(1.5.dp)
                                     .fillMaxHeight()
                                     .background(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.22f),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.24f),
                                         shape = CircleShape,
                                     )
                             )
                             Box(
                                 modifier = Modifier
                                     .align(BiasAlignment(0f, dotBias))
-                                    .size(4.5.dp)
+                                    .size(4.dp)
                                     .background(
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
                                         shape = CircleShape,
                                     )
                             )
@@ -295,47 +283,36 @@ internal fun BoxScope.MessageJumper(
                     }
                 }
             } else {
-                // 展开态：点一下贴边半胶囊后鼓出的显眼液态玻璃操作胶囊（对话地图 + 顶/底快捷标）
-                Column(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                // 展开态：单一修长平滑的一体式胶囊（上半对话地图进度轨 + 下半跳顶/跳底箭头），
+                // 留足侧边安全边距，彻底消除双圆圈割裂与边缘裁切毛刺
+                val canJump = state.canScrollForward || state.canScrollBackward
+                val jumpToBottom = state.canScrollForward
+                Surface(
+                    modifier = Modifier
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .width(34.dp),
+                    shape = RoundedCornerShape(17.dp),
+                    tonalElevation = 2.dp,
+                    shadowElevation = 4.dp,
+                    border = BorderStroke(
+                        width = 0.75.dp,
+                        color = capsuleBorder.copy(alpha = 0.30f),
+                    ),
+                    color = capsuleFill.copy(alpha = 0.88f),
                 ) {
-                    Surface(
-                        onClick = {
-                            expanded = false
-                            showMapDialog = true
-                        },
-                        shape = CircleShape,
-                        tonalElevation = if (glassEnabled) 0.dp else 4.dp,
-                        shadowElevation = if (glassEnabled) 0.dp else 2.dp,
-                        border = BorderStroke(
-                            width = 0.75.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(
-                                alpha = if (glassEnabled) 0.36f else 0.55f,
-                            ),
-                        ),
-                        color = if (glassEnabled) {
-                            Color.Transparent
-                        } else {
-                            MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.88f)
-                        },
-                        modifier = Modifier
-                            .width(26.dp)
-                            .height(58.dp)
-                            .clip(CircleShape)
-                            .chatInputHaze(
-                                hazeState = hazeState,
-                                displaySetting = displaySetting,
-                                containerColor = glassContainerColor,
-                                shape = CircleShape,
-                            )
-                            .semantics { contentDescription = mapDescription }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(vertical = 8.dp),
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .semantics { contentDescription = mapDescription }
+                                .clickable {
+                                    expanded = false
+                                    showMapDialog = true
+                                }
+                                .padding(vertical = 9.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
@@ -343,61 +320,45 @@ internal fun BoxScope.MessageJumper(
                                     .width(1.5.dp)
                                     .fillMaxHeight()
                                     .background(
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.26f),
                                         shape = CircleShape,
                                     )
                             )
                             Box(
                                 modifier = Modifier
                                     .align(BiasAlignment(0f, dotBias))
-                                    .size(7.dp)
+                                    .size(6.5.dp)
                                     .background(
                                         color = MaterialTheme.colorScheme.primary,
                                         shape = CircleShape,
                                     )
                             )
                         }
-                    }
 
-                    if (state.canScrollForward || state.canScrollBackward) {
-                        val jumpToBottom = state.canScrollForward
-                        Surface(
-                            onClick = {
-                                expanded = false
-                                scope.launch {
-                                    if (jumpToBottom) {
-                                        val target = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                        state.scrollToItem(target)
-                                    } else {
-                                        state.scrollToItem(0)
-                                    }
-                                }
-                            },
-                            shape = CircleShape,
-                            tonalElevation = if (glassEnabled) 0.dp else 4.dp,
-                            shadowElevation = if (glassEnabled) 0.dp else 2.dp,
-                            border = BorderStroke(
-                                width = 0.75.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(
-                                    alpha = if (glassEnabled) 0.24f else 0.55f,
-                                ),
-                            ),
-                            color = if (glassEnabled) {
-                                Color.Transparent
-                            } else {
-                                MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.88f)
-                            },
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .chatInputHaze(
-                                    hazeState = hazeState,
-                                    displaySetting = displaySetting,
-                                    containerColor = glassContainerColor,
-                                    shape = CircleShape,
-                                ),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
+                        if (canJump) {
+                            Box(
+                                modifier = Modifier
+                                    .width(16.dp)
+                                    .height(0.75.dp)
+                                    .background(capsuleBorder.copy(alpha = 0.30f))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(34.dp)
+                                    .clickable {
+                                        expanded = false
+                                        scope.launch {
+                                            if (jumpToBottom) {
+                                                val target = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                                                state.scrollToItem(target)
+                                            } else {
+                                                state.scrollToItem(0)
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Icon(
                                     imageVector = if (jumpToBottom) HugeIcons.ArrowDown01 else HugeIcons.ArrowUp01,
                                     contentDescription = stringResource(

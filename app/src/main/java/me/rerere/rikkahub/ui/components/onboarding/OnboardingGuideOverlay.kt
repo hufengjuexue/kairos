@@ -66,13 +66,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
@@ -98,10 +98,11 @@ import me.rerere.ui.toast.ToastType
 private val PureObsidianBackdrop = Color(0xFF000000)
 
 /**
- * 冷启动电影级纯矢量开屏（总时长 ~1.05 秒，60/120fps 零锯齿）：
- * 1. 双弧从左右对称延伸成型（0 ~ 360ms）
- * 2. 中心奇点星芒点亮 + 一句极简标语浮现（300 ~ 560ms）
- * 3. 斜向白金光束高速贯穿中心，穿过瞬间同步指数放大冲屏穿越（520 ~ 1050ms）
+ * 冷启动电影级开屏（全程约 2.45 秒，严格对齐原图 app-icon.png 的错位双弧与左下→右上 `/` 光束几何）：
+ * 1. 0.00s ~ 0.72s：极细双线白金矢量线稿沿左右大圆弧对称延伸描绘成型
+ * 2. 0.56s ~ 1.24s：线稿丝滑镀出原图拉丝钛黑金属弧面，同时夹缝中央暖金奇点亮起
+ * 3. 1.08s ~ 1.72s：底部从容浮现原版完整文案「K A I R O S / 恰逢其时的记忆 · 只需 3 个模型」
+ * 4. 1.72s ~ 2.45s：白金细光束自左下向右上（/）高速贯穿中心奇点，穿过瞬间同步指数放大冲屏穿越
  */
 @Composable
 fun KairosSplashOverlay(
@@ -111,54 +112,58 @@ fun KairosSplashOverlay(
 ) {
     if (!visible) return
 
-    val arcProgress = remember { Animatable(0f) }
+    val lineProgress = remember { Animatable(0f) }
+    val lineAlpha = remember { Animatable(1f) }
+    val metalAlpha = remember { Animatable(0f) }
     val sparkProgress = remember { Animatable(0f) }
-    val beamProgress = remember { Animatable(0f) }
     val captionAlpha = remember { Animatable(0f) }
-    val captionOffsetY = remember { Animatable(10f) }
+    val captionOffsetY = remember { Animatable(12f) }
+    val beamProgress = remember { Animatable(0f) }
     val zoomScale = remember { Animatable(1f) }
     val overlayAlpha = remember { Animatable(1f) }
 
     LaunchedEffect(Unit) {
-        // 节拍 1 (0 ~ 360ms): 左右拉丝钛黑双弧对称延伸汇聚 + 底部标语轻浮
+        // 节拍 1 (0.00s ~ 0.72s): 极细白金双线矢量线稿沿大圆弧延伸画出
         launch {
-            arcProgress.animateTo(1f, tween(360, easing = FastOutSlowInEasing))
-        }
-        launch {
-            delay(120)
-            launch { captionAlpha.animateTo(1f, tween(240, easing = FastOutSlowInEasing)) }
-            captionOffsetY.animateTo(0f, tween(240, easing = FastOutSlowInEasing))
+            lineProgress.animateTo(1f, tween(720, easing = FastOutSlowInEasing))
         }
 
-        // 节拍 2 (300 ~ 540ms): 双弧即将相吻，中心奇点星芒骤亮
-        delay(300)
+        // 节拍 2 (0.56s ~ 1.24s): 原图拉丝金属双弧渐显“镀金” + 中心暖金奇点亮起
+        delay(560)
         launch {
-            sparkProgress.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+            metalAlpha.animateTo(1f, tween(580, easing = FastOutSlowInEasing))
+        }
+        launch {
+            delay(140)
+            lineAlpha.animateTo(0f, tween(420, easing = FastOutSlowInEasing))
+        }
+        launch {
+            delay(140)
+            sparkProgress.animateTo(1f, tween(380, easing = FastOutSlowInEasing))
         }
 
-        // 节拍 3 (520 ~ 760ms): 斜向光线高速贯穿中心
-        delay(220)
+        // 节拍 3 (1.08s ~ 1.72s): 原版完整字体从容浮现
+        delay(520)
         launch {
-            beamProgress.animateTo(1f, tween(260, easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)))
+            launch { captionAlpha.animateTo(1f, tween(420, easing = FastOutSlowInEasing)) }
+            captionOffsetY.animateTo(0f, tween(420, easing = FastOutSlowInEasing))
         }
 
-        // 节拍 4 (620 ~ 1050ms): 光线穿过中心的刹那同步触发 X 式爆裂放大穿越 + 幕布淡出
-        delay(100)
+        // 节拍 4 (1.72s ~ 2.45s): 左下 → 右上 (/) 光束穿透中心，穿过瞬间同步指数放大冲屏穿越
+        delay(640)
+        launch {
+            beamProgress.animateTo(1f, tween(460, easing = CubicBezierEasing(0.25f, 0.08f, 0.25f, 1f)))
+        }
+        delay(160)
         val warpEasing = CubicBezierEasing(0.62f, 0f, 0.94f, 1f)
-        launch { captionAlpha.animateTo(0f, tween(130, easing = FastOutSlowInEasing)) }
+        launch { captionAlpha.animateTo(0f, tween(180, easing = FastOutSlowInEasing)) }
         launch {
-            delay(170)
-            overlayAlpha.animateTo(0f, tween(240, easing = FastOutSlowInEasing))
+            delay(280)
+            overlayAlpha.animateTo(0f, tween(280, easing = FastOutSlowInEasing))
         }
-        zoomScale.animateTo(18f, tween(420, easing = warpEasing))
+        zoomScale.animateTo(10f, tween(560, easing = warpEasing))
         onFinished()
     }
-
-    val leftArcFull = remember { Path() }
-    val rightArcFull = remember { Path() }
-    val leftArcPartial = remember { Path() }
-    val rightArcPartial = remember { Path() }
-    val pathMeasure = remember { PathMeasure() }
 
     Box(
         modifier = modifier
@@ -172,167 +177,145 @@ fun KairosSplashOverlay(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(
+        // 缩放舞台：与原图 ic_launcher_foreground.png 1:1 对齐的 340dp 方形基准框 + 全屏穿透光束层
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
                     scaleX = zoomScale.value
                     scaleY = zoomScale.value
                 },
+            contentAlignment = Alignment.Center,
         ) {
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val u = (size.minDimension.coerceAtMost(360.dp.toPx())) / 240f
-            val pArc = arcProgress.value
-            val pSpark = sparkProgress.value
-            val pBeam = beamProgress.value
+            // 阶段 02 镀入的原图级拉丝钛黑双弧（纯净无缝纯黑底，与下方线稿 0px 误差重合）
+            Image(
+                painter = painterResource(id = R.drawable.kairos_splash_arcs),
+                contentDescription = "Kairos",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(340.dp)
+                    .graphicsLayer { alpha = metalAlpha.value },
+            )
 
-            // 左右双弧几何路径：随进度从外侧微敛至中心对称就位，并沿弧线由中向外双向延伸
-            if (pArc > 0.001f) {
-                val converge = (1f - pArc) * 14f * u
-                val halfSpanY = 66f * u
-                val outerX = 62f * u
-                val innerX = 11f * u
+            // 阶段 01 极细双线矢量线稿 + 阶段 02 中心暖金奇点 + 阶段 04 左下→右上 `/` 贯穿光束
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val stagePx = 340.dp.toPx().coerceAtMost(size.minDimension)
+                val ox = (size.width - stagePx) / 2f
+                val oy = (size.height - stagePx) / 2f
 
-                leftArcFull.reset()
-                leftArcFull.moveTo(cx - outerX - converge, cy - halfSpanY)
-                leftArcFull.cubicTo(
-                    cx - innerX - converge, cy - halfSpanY * 0.62f,
-                    cx - innerX - converge, cy + halfSpanY * 0.62f,
-                    cx - outerX - converge, cy + halfSpanY,
-                )
+                val pLine = lineProgress.value
+                val aLine = lineAlpha.value
+                if (pLine > 0.001f && aLine > 0.001f) {
+                    val outerStroke = Stroke(width = 1.15.dp.toPx(), cap = StrokeCap.Round)
+                    val innerStroke = Stroke(width = 0.85.dp.toPx(), cap = StrokeCap.Round)
 
-                rightArcFull.reset()
-                rightArcFull.moveTo(cx + outerX + converge, cy - halfSpanY)
-                rightArcFull.cubicTo(
-                    cx + innerX + converge, cy - halfSpanY * 0.62f,
-                    cx + innerX + converge, cy + halfSpanY * 0.62f,
-                    cx + outerX + converge, cy + halfSpanY,
-                )
+                    fun drawSymArc(
+                        cxNorm: Float,
+                        cyNorm: Float,
+                        rNorm: Float,
+                        midDeg: Float,
+                        fullSpanDeg: Float,
+                        color: Color,
+                        stroke: Stroke,
+                    ) {
+                        val r = rNorm * stagePx
+                        val cx = ox + cxNorm * stagePx
+                        val cy = oy + cyNorm * stagePx
+                        val sweep = fullSpanDeg * pLine
+                        drawArc(
+                            color = color,
+                            startAngle = midDeg - sweep / 2f,
+                            sweepAngle = sweep,
+                            useCenter = false,
+                            topLeft = Offset(cx - r, cy - r),
+                            size = Size(r * 2f, r * 2f),
+                            alpha = aLine,
+                            style = stroke,
+                        )
+                    }
 
-                val bodyBrush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0x002B2E36),
-                        Color(0xFF4A4D56),
-                        Color(0xFF8B8984),
-                        Color(0xFF4A4D56),
-                        Color(0x002B2E36),
-                    ),
-                    startY = cy - halfSpanY,
-                    endY = cy + halfSpanY,
-                )
-                val rimBrush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0x00F6EEDB),
-                        Color(0x99DED6C6),
-                        Color(0xFFF8F1E1),
-                        Color(0x99DED6C6),
-                        Color(0x00F6EEDB),
-                    ),
-                    startY = cy - halfSpanY,
-                    endY = cy + halfSpanY,
-                )
+                    // 严格对齐原图实测拟合圆弧（左上大弧 + 右下大弧，内外双细线稿同步对称延伸）
+                    val rimGold = Color(0xFFEADCC2)
+                    val innerPlatinum = Color(0x99C7CBD4)
+                    drawSymArc(0.1513f, 0.4163f, 0.3289f, midDeg = 14f, fullSpanDeg = 116f, color = rimGold, stroke = outerStroke)
+                    drawSymArc(0.0683f, 0.4034f, 0.3513f, midDeg = 14f, fullSpanDeg = 104f, color = innerPlatinum, stroke = innerStroke)
+                    drawSymArc(0.8311f, 0.5917f, 0.3169f, midDeg = 195f, fullSpanDeg = 122f, color = rimGold, stroke = outerStroke)
+                    drawSymArc(0.8997f, 0.6066f, 0.3267f, midDeg = 196f, fullSpanDeg = 112f, color = innerPlatinum, stroke = innerStroke)
+                }
 
-                // 从中心向两端对称延伸描绘，两侧镜像完全同步
-                listOf(leftArcFull to leftArcPartial, rightArcFull to rightArcPartial).forEach { (full, partial) ->
-                    partial.reset()
-                    pathMeasure.setPath(full, false)
-                    val len = pathMeasure.length
-                    val startD = len * (0.5f - 0.5f * pArc)
-                    val stopD = len * (0.5f + 0.5f * pArc)
-                    pathMeasure.getSegment(startD, stopD, partial, true)
+                // 奇点坐标（严格对应原图狭缝正中）
+                val sx = ox + 0.5000f * stagePx
+                val sy = oy + 0.4954f * stagePx
 
-                    // 1. 拉丝钛黑主体弧
-                    drawPath(
-                        path = partial,
-                        brush = bodyBrush,
-                        alpha = (pArc * 1.4f).coerceIn(0f, 1f),
-                        style = Stroke(width = 8.5f * u, cap = StrokeCap.Round),
+                // 阶段 04：左下 → 右上 (/) 极细白金光束高速贯穿中心奇点
+                val pBeam = beamProgress.value
+                if (pBeam > 0.001f) {
+                    val slopeDxDy = -0.50858f
+                    val yStart = size.height + 40.dp.toPx()
+                    val yEnd = -40.dp.toPx()
+                    val xStart = sx + slopeDxDy * (yStart - sy)
+                    val xEnd = sx + slopeDxDy * (yEnd - sy)
+                    val startPt = Offset(xStart, yStart)
+                    val endPt = Offset(xEnd, yEnd)
+                    val curEnd = Offset(
+                        x = startPt.x + (endPt.x - startPt.x) * pBeam,
+                        y = startPt.y + (endPt.y - startPt.y) * pBeam,
                     )
-                    // 2. 锐利铂金内缘高光
-                    drawPath(
-                        path = partial,
-                        brush = rimBrush,
-                        alpha = (pArc * 1.2f).coerceIn(0f, 1f),
-                        style = Stroke(width = 1.6f * u, cap = StrokeCap.Round),
+                    val beamBrush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0x00F5DFAF),
+                            Color(0xCCF7E2B6),
+                            Color(0xFFFFFFFF),
+                            Color(0xCCF7E2B6),
+                            Color(0x00F5DFAF),
+                        ),
+                        start = startPt,
+                        end = endPt,
+                    )
+                    drawLine(
+                        brush = beamBrush,
+                        start = startPt,
+                        end = curEnd,
+                        strokeWidth = 3.2.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        alpha = 0.32f,
+                    )
+                    drawLine(
+                        brush = beamBrush,
+                        start = startPt,
+                        end = curEnd,
+                        strokeWidth = 1.15.dp.toPx(),
+                        cap = StrokeCap.Round,
+                    )
+                }
+
+                // 阶段 02：中心暖金白奇点亮光
+                val pSpark = sparkProgress.value
+                if (pSpark > 0.001f) {
+                    val haloR = 26.dp.toPx() * pSpark
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xE6FFF7E0),
+                                Color(0x55F3C978),
+                                Color.Transparent,
+                            ),
+                            center = Offset(sx, sy),
+                            radius = haloR.coerceAtLeast(1f),
+                        ),
+                        radius = haloR,
+                        center = Offset(sx, sy),
+                    )
+                    drawCircle(
+                        color = Color(0xFFFFFDF7),
+                        radius = 3.6.dp.toPx() * pSpark,
+                        center = Offset(sx, sy),
                     )
                 }
             }
-
-            // 节拍 3: 斜向白金光束高速贯穿奇点中心
-            if (pBeam > 0.001f) {
-                val startPt = Offset(cx - 56f * u, cy - 138f * u)
-                val endPt = Offset(cx + 56f * u, cy + 138f * u)
-                val curEnd = Offset(
-                    x = startPt.x + (endPt.x - startPt.x) * pBeam,
-                    y = startPt.y + (endPt.y - startPt.y) * pBeam,
-                )
-                val beamBrush = Brush.linearGradient(
-                    colors = listOf(
-                        Color(0x00F5E6C8),
-                        Color(0xCCF7E8C9),
-                        Color(0xFFFFFFFF),
-                        Color(0xCCF7E8C9),
-                        Color(0x00F5E6C8),
-                    ),
-                    start = startPt,
-                    end = endPt,
-                )
-                // 外层柔光
-                drawLine(
-                    brush = beamBrush,
-                    start = startPt,
-                    end = curEnd,
-                    strokeWidth = 3.2f * u,
-                    cap = StrokeCap.Round,
-                    alpha = 0.35f,
-                )
-                // 刀锋主光束
-                drawLine(
-                    brush = beamBrush,
-                    start = startPt,
-                    end = curEnd,
-                    strokeWidth = 1.15f * u,
-                    cap = StrokeCap.Round,
-                )
-            }
-
-            // 节拍 2: 中心奇点星芒 + 水平电影级微光
-            if (pSpark > 0.001f) {
-                val haloRadius = 22f * u * pSpark
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xCCFFF8E8),
-                            Color(0x40F5D89C),
-                            Color.Transparent,
-                        ),
-                        center = Offset(cx, cy),
-                        radius = haloRadius.coerceAtLeast(1f),
-                    ),
-                    radius = haloRadius,
-                    center = Offset(cx, cy),
-                )
-                val glintHalf = 34f * u * pSpark
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(Color.Transparent, Color(0xCCFFF6E2), Color.Transparent),
-                        startX = cx - glintHalf,
-                        endX = cx + glintHalf,
-                    ),
-                    start = Offset(cx - glintHalf, cy),
-                    end = Offset(cx + glintHalf, cy),
-                    strokeWidth = 1.1f * u,
-                    cap = StrokeCap.Round,
-                )
-                drawCircle(
-                    color = Color.White,
-                    radius = 2.8f * u * pSpark,
-                    center = Offset(cx, cy),
-                )
-            }
         }
 
+        // 阶段 03：完整保留原版核心标语（一字不改）
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -347,16 +330,15 @@ fun KairosSplashOverlay(
         ) {
             Text(
                 text = "K A I R O S",
-                color = Color(0xFFF4F1EA),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 7.sp,
+                color = Color(0xFFF6F1E6),
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 6.sp,
             )
             Text(
-                text = "恰逢其时",
-                color = Color(0xFF8E8C88),
-                fontSize = 12.sp,
-                letterSpacing = 4.sp,
+                text = "恰逢其时的记忆 · 只需 3 个模型",
+                color = Color(0xFFA7ACB9),
+                style = MaterialTheme.typography.bodySmall,
             )
         }
     }
