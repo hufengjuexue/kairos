@@ -689,6 +689,46 @@ class ChatService(
         }
     }
 
+    /** 原地无缝续写末尾助手消息（不产生额外用户气泡，支持截断救场与编辑删尾后重续） */
+    fun continueMessage(conversationId: Uuid, messageId: Uuid) {
+        val session = sessionManager.getOrCreate(conversationId)
+        synchronized(session) {
+            val previousJob = session.getJob()
+            val job = launchGenerationJob(conversationId = conversationId) {
+                try {
+                    previousJob?.join()
+                    session.replyMessageId.value = null
+                    ensureInitialized(session)
+                    val conversation = session.state.value
+                    val lastNode = conversation.messageNodes.lastOrNull() ?: return@launchGenerationJob
+                    if (lastNode.role != MessageRole.ASSISTANT) return@launchGenerationJob
+                    val msgIndex = lastNode.messages.indexOfFirst { it.id == messageId }
+                    if (msgIndex == -1) return@launchGenerationJob
+
+                    session.update { latest ->
+                        val tail = latest.messageNodes.lastOrNull() ?: return@update latest
+                        if (tail.id != lastNode.id) return@update latest
+                        val updatedMessages = tail.messages.mapIndexed { idx, msg ->
+                            if (idx == msgIndex) msg.copy(finishReason = null) else msg
+                        }
+                        val updatedTail = tail.copy(messages = updatedMessages, selectIndex = msgIndex)
+                        latest.copy(
+                            messageNodes = latest.messageNodes.dropLast(1) + updatedTail,
+                            chatSuggestions = emptyList(),
+                        )
+                    }
+                    session.flush()
+                    runTurn(session)
+                    _generationDoneFlow.emit(conversationId)
+                } catch (e: Exception) {
+                    reportFailure(session, e, R.string.error_title_generation)
+                }
+            }
+
+            session.setJob(job)
+        }
+    }
+
     // ---- 处理工具调用审批 ----
 
     fun handleToolApproval(
@@ -842,6 +882,18 @@ class ChatService(
                                 is AgentEvent.Retrying -> {
                                     logRetry(event.attempt)
                                     session.processingStatus.value = retryStatus(event.attempt)
+                                }
+
+                                is AgentEvent.Continuing -> {
+                                    Log.i(
+                                        TAG,
+                                        "runTurn: auto-continuing (${event.attempt}/${event.maxAttempts}, reason=${event.reason})"
+                                    )
+                                    session.processingStatus.value = context.getString(
+                                        R.string.chat_generation_auto_continuing,
+                                        event.attempt,
+                                        event.maxAttempts,
+                                    )
                                 }
 
                                 is AgentEvent.Finished -> {

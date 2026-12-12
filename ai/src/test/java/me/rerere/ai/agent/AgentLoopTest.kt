@@ -608,6 +608,74 @@ class AgentLoopTest {
         assertEquals(0, noticeHooks.calls)
         assertTrue(message.parts.none { it is UIMessagePart.Notice })
     }
+
+    @Test
+    fun `auto-continue merges MAX_TOKENS truncation with overlap deduplication`() = runTest {
+        val part1 = "深夜的雨敲打着玻璃窗，她轻轻推开了那扇尘封已久的木门，走进了"
+        provider.stream {
+            text(part1)
+            emit(StreamChunk.Finish(finishReason = "MAX_TOKENS"))
+        }
+        provider.stream {
+            text("走进了漆黑而寂静的走廊。")
+            finish()
+        }
+
+        val events = runToEnd(
+            request().copy(autoContinueOnTruncation = true, maxAutoContinuations = 2),
+        )
+
+        val continuing = events.filterIsInstance<AgentEvent.Continuing>().single()
+        assertEquals(1, continuing.attempt)
+        assertEquals("MAX_TOKENS", continuing.reason)
+        val finished = events.finished()
+        assertEquals(AgentFinishReason.Completed, finished.reason)
+        assertEquals(listOf("深夜的雨敲打着玻璃窗，她轻轻推开了那扇尘封已久的木门，走进了漆黑而寂静的走廊。"), finished.message.texts())
+        assertEquals("stop", finished.message.finishReason)
+        assertEquals(2, provider.requests.size)
+        assertEquals(listOf(false, true), hooks.continuations)
+    }
+
+    @Test
+    fun `mid-stream IOException after checkpoint preserves text and auto-continues`() = runTest {
+        val checkpointText = "这是已经顺利输出并且超过四十个字符的一段精彩剧情正文，不应该因为中途网络抖动被清空重来，她走进了"
+        provider.stream {
+            text(checkpointText)
+            throw IOException("socket reset mid-stream")
+        }
+        provider.stream {
+            text("她走进了雨幕之中。")
+            finish()
+        }
+
+        val events = runToEnd(
+            request(retry = RetryPolicy.NETWORK).copy(autoContinueOnTruncation = true, maxAutoContinuations = 2),
+        )
+
+        val finished = events.finished()
+        assertEquals(
+            listOf("这是已经顺利输出并且超过四十个字符的一段精彩剧情正文，不应该因为中途网络抖动被清空重来，她走进了雨幕之中。"),
+            finished.message.texts(),
+        )
+        assertEquals(2, provider.requests.size)
+        assertEquals(1, events.filterIsInstance<AgentEvent.Continuing>().size)
+    }
+
+    @Test
+    fun `safety truncation does not auto-continue and preserves finishReason`() = runTest {
+        provider.stream {
+            text("这是一段被安全策略中途打断的回复，不应该被自动循环重试消耗配额，必须停下等待用户决定。")
+            emit(StreamChunk.Finish(finishReason = "SAFETY"))
+        }
+
+        val events = runToEnd(
+            request().copy(autoContinueOnTruncation = true, maxAutoContinuations = 2),
+        )
+
+        assertTrue(events.filterIsInstance<AgentEvent.Continuing>().isEmpty())
+        assertEquals("SAFETY", events.finished().message.finishReason)
+        assertEquals(1, provider.requests.size)
+    }
 }
 
 /** 按调用顺序依次返回预设的响应，并记录每次请求 */
@@ -651,10 +719,16 @@ private class FakeProvider : Provider<ProviderSetting> {
 private class RecordingHooks(private val model: Model) : AgentHooks {
     val prepared = mutableListOf<List<UIMessage>>()
     val newPartsFrom = mutableListOf<Int>()
+    val continuations = mutableListOf<Boolean>()
 
     override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
         prepared += messages
         return StepRequest(messages, TextGenerationParams(model = model))
+    }
+
+    override suspend fun prepareStep(messages: List<UIMessage>, isContinuation: Boolean): StepRequest {
+        continuations += isContinuation
+        return prepareStep(messages)
     }
 
     override suspend fun finishStep(message: UIMessage, newPartsFrom: Int): UIMessage {

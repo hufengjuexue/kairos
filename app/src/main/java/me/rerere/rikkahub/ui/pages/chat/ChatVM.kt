@@ -407,6 +407,11 @@ class ChatVM(
         chatService.regenerateAtMessage(_conversationId, message.id)
     }
 
+    fun continueMessage(message: UIMessage) {
+        analytics.logEvent("ai_continue_message", null)
+        chatService.continueMessage(_conversationId, message.id)
+    }
+
     fun handleToolApproval(
         toolCallId: String,
         approved: Boolean,

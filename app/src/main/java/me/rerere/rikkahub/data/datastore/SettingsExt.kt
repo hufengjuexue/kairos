@@ -67,6 +67,14 @@ fun Settings.getSelectedTTSProvider(): TTSProviderSetting? {
     } ?: ttsProviders.firstOrNull()
 }
 
+/** 解析助手绑定的专属 TTS 提供商，未绑定或已被删除时回退到全局默认 TTS。 */
+fun Settings.getTTSProviderForAssistant(assistant: Assistant?): TTSProviderSetting? {
+    val bound = assistant?.ttsProviderId?.let { id ->
+        ttsProviders.find { it.id == id }
+    }
+    return bound ?: getSelectedTTSProvider()
+}
+
 /** 当前选中的 ASR 提供商，未选择或选中的 ID 已不存在时回退到第一个。 */
 fun Settings.getSelectedASRProvider(): ASRProviderSetting? {
     return selectedASRProviderId?.let { id ->

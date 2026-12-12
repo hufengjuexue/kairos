@@ -48,6 +48,7 @@ import me.rerere.hugeicons.stroke.Edit01
 import me.rerere.hugeicons.stroke.FavouriteCircle
 import me.rerere.hugeicons.stroke.GitFork
 import me.rerere.hugeicons.stroke.MoreVertical
+import me.rerere.hugeicons.stroke.Play
 import me.rerere.hugeicons.stroke.Refresh03
 import me.rerere.hugeicons.stroke.Share04
 import me.rerere.hugeicons.stroke.StopCircle
@@ -73,6 +74,7 @@ fun ColumnScope.ChatMessageActionButtons(
     node: MessageNode,
     onUpdate: (MessageNode) -> Unit,
     onRegenerate: () -> Unit,
+    onContinue: (() -> Unit)? = null,
     onOpenActionSheet: () -> Unit,
     onTranslate: ((UIMessage, Locale) -> Unit)? = null,
     onClearTranslation: (UIMessage) -> Unit = {},
@@ -111,6 +113,14 @@ fun ColumnScope.ChatMessageActionButtons(
                 }
             },
         )
+
+        if (message.role == MessageRole.ASSISTANT && onContinue != null) {
+            ChatMessageActionButton(
+                icon = HugeIcons.Play,
+                contentDescription = stringResource(R.string.chat_message_continue),
+                onClick = onContinue,
+            )
+        }
 
         if (message.role == MessageRole.ASSISTANT) {
             val tts = LocalTTSState.current
@@ -258,6 +268,7 @@ private class MessageSheetAction(
 fun ChatMessageActionsSheet(
     message: UIMessage,
     model: Model?,
+    onContinue: (() -> Unit)? = null,
     onDelete: () -> Unit,
     onEdit: () -> Unit,
     onShare: () -> Unit,
@@ -276,6 +287,9 @@ fun ChatMessageActionsSheet(
         val hasTextContent = message.parts.filterIsInstance<UIMessagePart.Text>()
             .any { it.text.isNotBlank() }
         val actions = buildList {
+            if (message.role == MessageRole.ASSISTANT && onContinue != null) {
+                add(MessageSheetAction(HugeIcons.Play, stringResource(R.string.chat_message_continue), onClick = onContinue))
+            }
             add(MessageSheetAction(HugeIcons.TextSelection, stringResource(R.string.select_and_copy), onClick = onSelectAndCopy))
             if (hasTextContent) {
                 add(MessageSheetAction(HugeIcons.WebDesign01, stringResource(R.string.render_with_webview), onClick = onWebViewPreview))

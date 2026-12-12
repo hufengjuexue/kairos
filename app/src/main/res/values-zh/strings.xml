@@ -2058,4 +2058,13 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="media_creation_page_add_reference_image">添加参考图片</string>
   <string name="setting_provider_page_remove_provider_override">移除提供商重写</string>
   <string name="error_card_copy_message">复制错误消息</string>
+  <string name="chat_message_continue">续写</string>
+  <string name="chat_message_tap_to_continue">点击续写</string>
+  <string name="chat_message_truncated_length">输出已达长度上限</string>
+  <string name="chat_message_truncated_interrupted">连接意外中断</string>
+  <string name="chat_message_truncated_safety">输出被内容策略中断</string>
+  <string name="chat_generation_auto_continuing">检测到截断，正在自动接力续写 (%1$d/%2$d)…</string>
+  <string name="assistant_page_tts_voice">专属语音 (TTS)</string>
+  <string name="assistant_page_tts_voice_desc">为当前角色绑定独立音色，留空则沿用全局默认语音</string>
+  <string name="assistant_page_tts_voice_global">跟随全局默认</string>
 </resources>

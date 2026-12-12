@@ -2056,4 +2056,13 @@
   <string name="media_creation_page_add_reference_image">Add reference image</string>
   <string name="setting_provider_page_remove_provider_override">Remove provider override</string>
   <string name="error_card_copy_message">Copy error message</string>
+  <string name="chat_message_continue">Continue</string>
+  <string name="chat_message_tap_to_continue">Tap to continue</string>
+  <string name="chat_message_truncated_length">Output reached length limit</string>
+  <string name="chat_message_truncated_interrupted">Response interrupted mid-stream</string>
+  <string name="chat_message_truncated_safety">Response stopped by content policy</string>
+  <string name="chat_generation_auto_continuing">Auto-continuing truncated reply (%1$d/%2$d)…</string>
+  <string name="assistant_page_tts_voice">Voice (TTS)</string>
+  <string name="assistant_page_tts_voice_desc">Bind a dedicated TTS voice for this character; defaults to global TTS</string>
+  <string name="assistant_page_tts_voice_global">Follow global default</string>
 </resources>
