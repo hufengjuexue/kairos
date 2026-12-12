@@ -1,18 +1,18 @@
 {
-  "version": "1.5.6",
-  "versionCode": 216,
-  "publishedAt": "2026-12-10T10:43:00Z",
-  "changelog": "Kairos v1.5.6（对话地图满高视野彻底修复）：\n\n1. 【根治对话地图弹窗被双重 padding 压扁问题】移除因父容器已应用 innerPadding 而重复叠加的 statusBarsPadding / navigationBarsPadding 与顶底大边距，仅留 10dp 呼吸边距并微收单条卡片垂直内边距至 8dp，使「跳转到消息」毛玻璃弹窗真正舒展撑满顶栏下沿到底部输入框上沿（约 68% 屏高），一屏舒适呈现 5~6 条消息",
+  "version": "1.6.0",
+  "versionCode": 220,
+  "publishedAt": "2026-12-12T13:12:00Z",
+  "changelog": "Kairos v1.6.0（RikkaHub 3.4.0 无广告同步 · 全链路抗截断 · 图谱 2-hop 召回与可控整理技能 · 角色专属音色）：\n\n1. 【全链路抗截断引擎】透传底层 finishReason 并在截断/断流/策略拦截消息底部展示状态胶囊；支持最后一条助手消息一键原地「续写（▶）」及编辑删尾后重续（不产生多余用户气泡、100% 保护前缀缓存）；内置后缀-前缀重叠去重拼接；撞 MAX_TOKENS 或中途断流（已输出 ≥40 字）自动保底检查点并无感接力续写，Google 流式通道新增 30 秒流中防卡死看门狗。\n2. 【时序关系图谱盘活 + 显式整理技能解绑】关系图谱接入尾部自动召回与 Decision 精排，支持实体/别名匹配、2-hop 活跃关联脉络、未解约定（VOW）优先排序以及「现行生效 / 历史已撤销」强隔离防精分；新增可自由开关且默认开启的内置技能 `current-conversation-memory`（同步维护冷热 Markdown 与图谱演变），并将新角色后台自动做梦默认关闭。\n3. 【角色专属 TTS 音色与朗读净化】助手详情页支持独立绑定专属 TTS 音色（留空跟随全局），切角色自动切声线；朗读自动剥离残留星号/波浪线/分割线。\n4. 【同步上游 RikkaHub 3.4.0（纯净去广告）】合入 IM 模式首页开关（并补齐 IM 模式下「查看提示词」与「玩家人设」入口）、用量详情底部 Sheet、Custom JS 大文本防卡死、TalkBack 中文无障碍修复；彻底剔除上游商业推广提供商；Room 数据库平滑升级至 v36 并对齐 RikkaHub 3.4.0（v35）双向备份兼容。",
   "downloads": [
     {
-      "name": "kairos-1.5.6-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.6/kairos-1.5.6-arm64-v8a.apk",
-      "size": "约 16.8 MB"
+      "name": "kairos-1.6.0-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.6.0/kairos-1.6.0-arm64-v8a.apk",
+      "size": "约 16.9 MB"
     },
     {
-      "name": "kairos-1.5.6-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.5.6/kairos-1.5.6-universal.apk",
-      "size": "约 19.5 MB"
+      "name": "kairos-1.6.0-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.6.0/kairos-1.6.0-universal.apk",
+      "size": "约 19.6 MB"
     }
   ]
 }
