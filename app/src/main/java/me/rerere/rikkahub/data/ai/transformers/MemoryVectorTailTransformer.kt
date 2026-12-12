@@ -22,7 +22,10 @@ import me.rerere.rikkahub.data.ai.UsageTag
 import me.rerere.rikkahub.data.ai.VectorStoreCache
 import me.rerere.rikkahub.data.ai.resolveDecisionModel
 import me.rerere.rikkahub.data.ai.resolveEmbeddingModel
+import me.rerere.rikkahub.data.model.GraphNodeType
 import me.rerere.rikkahub.data.model.MemoryFile
+import me.rerere.rikkahub.data.model.MemoryGraphSnapshot
+import me.rerere.rikkahub.data.repository.MemoryGraphRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import org.koin.core.component.KoinComponent
@@ -44,6 +47,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
 
     private val providerManager: ProviderManager by inject()
     private val memoryRepository: MemoryRepository by inject()
+    private val memoryGraphRepository: MemoryGraphRepository by inject()
     private val usageRecorder: UsageRecorder by inject()
 
     internal data class RecallChunk(
@@ -69,6 +73,8 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
     private const val DECISION_FAILURE_TTL_MS = 60_000L
     private const val MAX_RECALLED_CHUNKS = 6
     private const val MAX_LEXICAL_CHUNKS = 4
+    private const val MAX_GRAPH_CHUNKS = 4
+    private const val MAX_FALLBACK_GRAPH_CHUNKS = 2
     private const val MAX_DECISION_CANDIDATES = 24
     private const val MAX_LEXICAL_CANDIDATES = 8
     private const val COARSE_EMBED_FLOOR = 0.12f
@@ -110,16 +116,27 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
             emptyList()
         }
 
+        val graphSnapshot = if (ctx.assistant.enableMemory) {
+            withContext(Dispatchers.IO) {
+                runCatching { memoryGraphRepository.getSnapshot(ctx.assistant.memoryId) }.getOrNull()
+            } ?: MemoryGraphSnapshot()
+        } else {
+            MemoryGraphSnapshot()
+        }
+
         val overflowMessages = ctx.overflowMessages
-        if (candidateFiles.isEmpty() && overflowMessages.isEmpty()) return messages
+        if (candidateFiles.isEmpty() && overflowMessages.isEmpty() && graphSnapshot.nodes.isEmpty()) return messages
 
         val turnKey = "${ctx.assistant.id}:${ctx.conversationId ?: "no-conversation"}"
         val lastUserMsgId = messages.lastOrNull { it.role == MessageRole.USER && !it.isSynthetic }?.id?.toString()
         val memoryHash = candidateFiles.fold(1) { acc, f -> 31 * acc + f.version.hashCode() }
+        val graphHash = graphSnapshot.nodes.size * 31 +
+            graphSnapshot.edges.size * 17 +
+            (graphSnapshot.edges.maxOfOrNull { it.updatedAt } ?: graphSnapshot.nodes.maxOfOrNull { it.updatedAt } ?: 0L).hashCode()
         val overflowHash = overflowMessages.size * 31 + (overflowMessages.lastOrNull()?.id?.hashCode() ?: 0)
         val configHash = (ctx.settings.vectorStorageModelId?.hashCode() ?: 0) * 31 +
             (ctx.settings.vectorDecisionModelId?.hashCode() ?: 0)
-        val stateHash = (memoryHash * 31 + overflowHash) * 31 + configHash
+        val stateHash = ((memoryHash * 31 + graphHash) * 31 + overflowHash) * 31 + configHash
 
         val recalledPrompt = if (lastUserMsgId != null) {
             val frozen = frozenTurnRecall[turnKey]?.takeIf {
@@ -133,6 +150,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                     ctx = ctx,
                     messages = messages,
                     files = candidateFiles,
+                    graphSnapshot = graphSnapshot,
                     overflowMessages = overflowMessages,
                 )
                 if (frozenTurnRecall.size >= MAX_FROZEN_TURNS) frozenTurnRecall.clear()
@@ -145,6 +163,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 ctx = ctx,
                 messages = messages,
                 files = candidateFiles,
+                graphSnapshot = graphSnapshot,
                 overflowMessages = overflowMessages,
             )
         }
@@ -167,16 +186,11 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         ctx: TransformerContext,
         messages: List<UIMessage>,
         files: List<MemoryFile>,
+        graphSnapshot: MemoryGraphSnapshot,
         overflowMessages: List<UIMessage>,
     ): String = withContext(Dispatchers.IO) {
         runCatching {
             val settings = ctx.settings
-            val chunks = buildList {
-                addAll(chunkMemoryFiles(files))
-                addAll(chunkOverflowDialogue(overflowMessages, ctx.assistant.name.ifBlank { "角色" }))
-            }
-            if (chunks.isEmpty()) return@runCatching ""
-
             val recentMessages = messages
                 .filter { it.role != MessageRole.SYSTEM && !it.isSynthetic }
                 .takeLast(settings.vectorStorageScanDepth.coerceAtLeast(1))
@@ -185,11 +199,18 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 .trim()
             if (query.isBlank()) return@runCatching ""
 
+            val chunks = buildList {
+                addAll(chunkMemoryFiles(files))
+                addAll(chunkOverflowDialogue(overflowMessages, ctx.assistant.name.ifBlank { "角色" }))
+            }
+            val graphChunks = chunkMatchedGraph(graphSnapshot, query)
+            if (chunks.isEmpty() && graphChunks.isEmpty()) return@runCatching ""
+
             val decisionModel = settings.resolveDecisionModel()
                 ?.takeIf { System.currentTimeMillis() >= decisionFailureUntil }
             val embeddingModel = settings.resolveEmbeddingModel()
 
-            val scoredEmbed = if (embeddingModel != null && System.currentTimeMillis() >= embedFailureUntil) {
+            val scoredEmbed = if (chunks.isNotEmpty() && embeddingModel != null && System.currentTimeMillis() >= embedFailureUntil) {
                 scoreByEmbedding(
                     context = context,
                     providerSetting = embeddingModel.first,
@@ -201,18 +222,21 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 null
             }
 
-            val fallbackHits = if (scoredEmbed != null) {
+            val baseFallbackHits = if (scoredEmbed != null) {
                 scoredEmbed
                     .asSequence()
                     .filter { it.second >= settings.vectorStorageThreshold }
                     .sortedByDescending { it.second }
                     .take(MAX_RECALLED_CHUNKS)
                     .map { it.first }
-                    .sortedWith(compareBy({ it.path }, { it.order }))
                     .toList()
             } else {
                 recallByLexical(query, chunks)
             }
+            val fallbackHits = (graphChunks.take(MAX_FALLBACK_GRAPH_CHUNKS) + baseFallbackHits)
+                .distinctBy { "${it.namespace}\n${it.path}\n${it.order}" }
+                .take(MAX_RECALLED_CHUNKS)
+                .sortedWith(compareBy({ it.path }, { it.order }))
 
             val hits = if (decisionModel != null) {
                 val coarsePool = buildCoarseCandidatePool(
@@ -220,6 +244,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                     chunks = chunks,
                     scoredEmbed = scoredEmbed,
                     threshold = settings.vectorStorageThreshold,
+                    priorityChunks = graphChunks,
                 )
                 if (coarsePool.isEmpty()) {
                     emptyList()
@@ -314,11 +339,118 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         }
     }
 
+    internal fun chunkMatchedGraph(
+        snapshot: MemoryGraphSnapshot,
+        query: String,
+    ): List<RecallChunk> {
+        if (snapshot.nodes.isEmpty()) return emptyList()
+        val normalizedQuery = MemoryGraphSnapshot.normalizeGraphName(query)
+        if (normalizedQuery.length < 2) return emptyList()
+
+        data class ScoredNode(
+            val node: me.rerere.rikkahub.data.model.MemoryGraphNode,
+            val matchScore: Int,
+            val hasActiveVow: Boolean,
+            val edgeCount: Int,
+        )
+
+        val nodeMap = snapshot.nodeMap
+        val matched = snapshot.nodes.mapNotNull { node ->
+            val keys = buildList {
+                if (node.nameNormalized.length >= 2) add(node.nameNormalized)
+                node.aliases.forEach { alias ->
+                    val norm = MemoryGraphSnapshot.normalizeGraphName(alias)
+                    if (norm.length >= 2) add(norm)
+                }
+            }
+            val bestLen = keys
+                .filter { normalizedQuery.contains(it) }
+                .maxOfOrNull { it.length }
+                ?: return@mapNotNull null
+            val edges = snapshot.edgesOf(node.id, includeHistorical = true)
+            if (edges.isEmpty() && node.summary.isBlank()) return@mapNotNull null
+            val hasActiveVow = node.type == GraphNodeType.VOW || edges.any { edge ->
+                edge.isCurrent && (
+                    nodeMap[edge.fromId]?.type == GraphNodeType.VOW ||
+                        nodeMap[edge.toId]?.type == GraphNodeType.VOW
+                    )
+            }
+            ScoredNode(node = node, matchScore = bestLen, hasActiveVow = hasActiveVow, edgeCount = edges.size)
+        }.sortedWith(
+            compareByDescending<ScoredNode> { it.hasActiveVow }
+                .thenByDescending { it.matchScore }
+                .thenByDescending { it.edgeCount }
+                .thenByDescending { it.node.updatedAt }
+        ).take(MAX_GRAPH_CHUNKS)
+
+        if (matched.isEmpty()) return emptyList()
+
+        return matched.mapIndexedNotNull { idx, (node, _, _, _) ->
+            val allEdges = snapshot.edgesOf(node.id, includeHistorical = true)
+            val currentEdges = allEdges
+                .filter { it.isCurrent }
+                .sortedByDescending { it.updatedAt }
+                .take(6)
+            val historicalEdges = allEdges
+                .filter { !it.isCurrent }
+                .sortedByDescending { it.validTo ?: it.updatedAt }
+                .take(3)
+            // 2-hop 间接活跃脉络：补足纯文本向量检索搜不到的跨实体因果链
+            val twoHopPaths = snapshot.findNetworkPaths(
+                anchorIds = setOf(node.id),
+                maxDepth = 2,
+                limit = 8,
+            ).filter { it.size == 2 }.take(3)
+
+            val text = buildString {
+                if (node.summary.isNotBlank()) {
+                    appendLine("概述：${node.summary.trim()}")
+                }
+                if (node.aliases.isNotEmpty()) {
+                    appendLine("别名：${node.aliases.joinToString(" / ")}")
+                }
+                currentEdges.forEach { edge ->
+                    val fromName = nodeMap[edge.fromId]?.name ?: edge.fromId
+                    val toName = nodeMap[edge.toId]?.name ?: edge.toId
+                    val detail = edge.excerpt.trim().takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty()
+                    appendLine("[现行生效] $fromName —${edge.relation}→ $toName$detail")
+                }
+                twoHopPaths.forEach { path ->
+                    val chain = path.joinToString(" ； ") { edge ->
+                        val fromName = nodeMap[edge.fromId]?.name ?: edge.fromId
+                        val toName = nodeMap[edge.toId]?.name ?: edge.toId
+                        "$fromName —${edge.relation}→ $toName"
+                    }
+                    appendLine("[关联脉络] $chain")
+                }
+                historicalEdges.forEach { edge ->
+                    val fromName = nodeMap[edge.fromId]?.name ?: edge.fromId
+                    val toName = nodeMap[edge.toId]?.name ?: edge.toId
+                    val detail = edge.excerpt.trim().takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty()
+                    appendLine("[历史已变更/已撤销，非现状] $fromName —${edge.relation}→ $toName$detail")
+                }
+            }.trim()
+
+            if (text.isBlank()) {
+                null
+            } else {
+                RecallChunk(
+                    namespace = "graph",
+                    path = "/graph/${node.name}",
+                    title = "关系图谱·${node.name}",
+                    order = idx,
+                    text = text,
+                )
+            }
+        }
+    }
+
     internal fun buildCoarseCandidatePool(
         query: String,
         chunks: List<RecallChunk>,
         scoredEmbed: List<Pair<RecallChunk, Float>>?,
         threshold: Float,
+        priorityChunks: List<RecallChunk> = emptyList(),
     ): List<RecallChunk> {
         val embedFloor = minOf(threshold, COARSE_EMBED_FLOOR)
         val embedTop = scoredEmbed.orEmpty()
@@ -339,6 +471,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 val key = "${chunk.namespace}\n${chunk.path}\n${chunk.order}"
                 if (seen.add(key)) add(chunk)
             }
+            priorityChunks.forEach(::addUnique)
             embedTop.forEach(::addUnique)
             lexicalTop.forEach(::addUnique)
         }

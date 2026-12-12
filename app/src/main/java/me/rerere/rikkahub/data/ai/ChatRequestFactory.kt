@@ -155,11 +155,17 @@ class ChatRequestFactory(
             tools = turn.tools,
             stream = turn.assistant.streamOutput,
             retry = turn.settings.retryPolicy(),
+            autoContinueOnTruncation = true,
         )
         val hooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
                 Log.i(TAG, "prepareStep: ${turn.model.id}")
                 return buildStep(turn, messages, processingStatus, emergencyLimit)
+            }
+
+            override suspend fun prepareStep(messages: List<UIMessage>, isContinuation: Boolean): StepRequest {
+                Log.i(TAG, "prepareStep: ${turn.model.id} (continuation=$isContinuation)")
+                return buildStep(turn, messages, processingStatus, emergencyLimit, isContinuation)
             }
 
             override suspend fun previewStep(message: UIMessage, newPartsFrom: Int) =
@@ -237,6 +243,7 @@ class ChatRequestFactory(
         messages: List<UIMessage>,
         processingStatus: MutableStateFlow<String?> = MutableStateFlow(null),
         emergencyLimit: Int? = null,
+        isContinuation: Boolean = false,
     ): StepRequest {
         val assistant = turn.assistant
         val effectiveLimit = listOfNotNull(
@@ -289,10 +296,16 @@ class ChatRequestFactory(
             conversationId = turn.conversationId,
             overflowMessages = overflowMessages,
         ).expandNotices()
-        val requestMessages = if (assistant.enableTransientPrune) {
+        val baseRequestMessages = if (assistant.enableTransientPrune) {
             transformedMessages.pruneOldTransientContent(keepUserTurns = 2)
         } else {
             transformedMessages
+        }
+        val requestMessages = if (isContinuation && baseRequestMessages.lastOrNull()?.role == MessageRole.ASSISTANT) {
+            val tailAnchor = baseRequestMessages.last().toText().trimEnd().takeLast(160)
+            baseRequestMessages + UIMessage.user(buildSeamlessContinuationPrompt(tailAnchor)).copy(isSynthetic = true)
+        } else {
+            baseRequestMessages
         }
         PromptDebugCache.store(turn.conversationId, requestMessages)
         val params = TextGenerationParams(
@@ -324,6 +337,19 @@ private const val CONTINUATION_HINT =
     "The conversation history before this point was replaced by the summary above. " +
         "If a task was in progress, continue it from where it left off: do not reply to the summary itself, " +
         "and do not ask the user to repeat anything."
+
+internal fun buildSeamlessContinuationPrompt(tailAnchor: String): String = buildString {
+    append("[System: Seamless Continuation] Your previous assistant message stopped before finishing. ")
+    if (tailAnchor.isNotBlank()) {
+        append("It ended right after:\n\"\"\"\n")
+        append(tailAnchor)
+        append("\n\"\"\"\n")
+    }
+    append(
+        "Continue directly from the exact next word or punctuation mark in the same tone and perspective. " +
+            "Do NOT repeat any already-written text, do NOT summarize, and do NOT acknowledge this instruction."
+    )
+}
 
 /**
  * 检查点后面不是用户消息时（一轮中途压缩，后面直接是助手的回复或什么都没有），告诉模型接着干活，

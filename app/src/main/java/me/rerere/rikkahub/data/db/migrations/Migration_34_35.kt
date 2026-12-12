@@ -17,27 +17,31 @@ val Migration_34_35 = object : Migration(34, 35) {
         DatabaseMigrationTracker.onMigrationStart(34, 35)
         db.beginTransaction()
         try {
-            val hasStorageMounts = db.query("PRAGMA table_info(`workspaces`)").use { cursor ->
-                val nameIndex = cursor.getColumnIndex("name")
-                var found = false
-                while (cursor.moveToNext()) {
-                    if (nameIndex >= 0 && cursor.getString(nameIndex) == "storage_mounts") {
-                        found = true
-                        break
-                    }
-                }
-                found
-            }
-            if (!hasStorageMounts) {
-                db.execSQL(
-                    "ALTER TABLE `workspaces` ADD COLUMN `storage_mounts` TEXT NOT NULL DEFAULT '[]'"
-                )
-            }
+            ensureWorkspacesStorageMounts(db)
             db.setTransactionSuccessful()
             Log.i(TAG, "migrate: migrate from 34 to 35 success")
         } finally {
             db.endTransaction()
             DatabaseMigrationTracker.onMigrationEnd()
         }
+    }
+}
+
+internal fun hasTableColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean =
+    db.query("PRAGMA table_info(`$table`)").use { cursor ->
+        val nameIndex = cursor.getColumnIndex("name")
+        while (cursor.moveToNext()) {
+            if (nameIndex >= 0 && cursor.getString(nameIndex) == column) {
+                return@use true
+            }
+        }
+        false
+    }
+
+internal fun ensureWorkspacesStorageMounts(db: SupportSQLiteDatabase) {
+    if (!hasTableColumn(db, "workspaces", "storage_mounts")) {
+        db.execSQL(
+            "ALTER TABLE `workspaces` ADD COLUMN `storage_mounts` TEXT NOT NULL DEFAULT '[]'"
+        )
     }
 }

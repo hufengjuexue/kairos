@@ -76,7 +76,6 @@ import me.rerere.hugeicons.stroke.TransactionHistory
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
-import me.rerere.rikkahub.data.ai.PromptDebugCache
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
@@ -99,7 +98,6 @@ import me.rerere.rikkahub.ui.modifier.onClick
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.toDp
 import me.rerere.ui.components.Tooltip
-import me.rerere.ui.webview.WebViewContentCache
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
@@ -197,7 +195,8 @@ fun ChatDrawerContent(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (updateChecksEnabled && !BuildConfig.IS_PLAY_STORE) {
-                UpdateCard(vm)
+                val updateState by vm.updateState.collectAsStateWithLifecycle()
+                UpdateCard(updateState)
             }
 
             BackupReminderCard(
@@ -248,7 +247,7 @@ fun ChatDrawerContent(
 
                         Icon(
                             imageVector = HugeIcons.PencilEdit01,
-                            contentDescription = "Edit",
+                            contentDescription = stringResource(R.string.edit),
                             modifier = Modifier
                                 .onClick {
                                     nicknameEditState.open(settings.displaySetting.userNickname)
@@ -422,7 +421,7 @@ fun ChatDrawerContent(
                 Box {
                     DrawerAction(
                         icon = {
-                            Icon(HugeIcons.Sparkles, "Menu")
+                            Icon(HugeIcons.Sparkles, null)
                         },
                         label = {
                             Text(stringResource(R.string.menu))
@@ -440,16 +439,7 @@ fun ChatDrawerContent(
                             leadingIcon = { Icon(HugeIcons.Code, null) },
                             onClick = {
                                 showMenuPopup = false
-                                val html = PromptDebugCache.get(current.id)
-                                if (html == null) {
-                                    toaster.show(
-                                        context.getString(R.string.chat_page_menu_view_prompt_empty),
-                                        type = ToastType.Info,
-                                    )
-                                } else {
-                                    val contentId = WebViewContentCache.store(context.cacheDir, html)
-                                    navController.navigate(Screen.WebView(contentId = contentId))
-                                }
+                                openPromptDebugWebView(context, navController, toaster, current.id)
                             }
                         )
                     }

@@ -54,6 +54,7 @@ import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
 import me.rerere.rikkahub.data.ai.transformers.PlaceholderTransformer
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
@@ -320,8 +321,12 @@ class ChatService(
     fun isConversationPersisted(conversationId: Uuid): Boolean =
         sessionManager.snapshot().firstOrNull { it.id == conversationId }?.existsInDatabase ?: true
 
-    suspend fun initializeConversation(conversationId: Uuid) {
-        withLoadedSession(conversationId) { session ->
+    /**
+     * 加载会话并把当前助手切成会话所属的助手。
+     * 会话还不存在时用 [assistantId] 新建（为空则用当前助手）：显式传入，避免其他会话初始化时并发改了当前助手。
+     */
+    suspend fun initializeConversation(conversationId: Uuid, assistantId: Uuid? = null) {
+        withLoadedSession(conversationId, newConversationAssistantId = assistantId) { session ->
             settingsStore.selectAssistant(session.state.value.assistantId)
         }
     }
@@ -337,22 +342,23 @@ class ChatService(
     private suspend fun <T> withLoadedSession(
         conversationId: Uuid,
         createIfMissing: Boolean = true,
+        newConversationAssistantId: Uuid? = null,
         block: suspend (ConversationSession) -> T,
     ): T = sessionManager.withSession(conversationId) { session ->
         session.initialize(
             load = { loadConversation(conversationId) },
             create = {
                 if (!createIfMissing) throw NotFoundException("Conversation not found")
-                newConversation(conversationId)
+                newConversation(conversationId, newConversationAssistantId)
             },
         )
         block(session)
     }
 
-    // 新建对话, 并添加预设消息与备选开场白（同步替换 {{user}}/{{char}} 等安全宏，多开场白直接挂载为首条消息分支）
-    private suspend fun newConversation(conversationId: Uuid): Conversation {
+    // 新建对话, 并添加预设消息与备选开场白（[assistantId] 为空或助手已被删除时用当前助手；同步替换 {{user}}/{{char}} 等安全宏）
+    private suspend fun newConversation(conversationId: Uuid, assistantId: Uuid? = null): Conversation {
         val settings = settingsStore.awaitLoaded()
-        val assistant = settings.getCurrentAssistant()
+        val assistant = assistantId?.let { settings.getAssistantById(it) } ?: settings.getCurrentAssistant()
         fun renderGreeting(text: String) = PlaceholderTransformer.substituteGreetingMacros(
             text = text,
             settings = settings,
@@ -683,6 +689,46 @@ class ChatService(
         }
     }
 
+    /** 原地无缝续写末尾助手消息（不产生额外用户气泡，支持截断救场与编辑删尾后重续） */
+    fun continueMessage(conversationId: Uuid, messageId: Uuid) {
+        val session = sessionManager.getOrCreate(conversationId)
+        synchronized(session) {
+            val previousJob = session.getJob()
+            val job = launchGenerationJob(conversationId = conversationId) {
+                try {
+                    previousJob?.join()
+                    session.replyMessageId.value = null
+                    ensureInitialized(session)
+                    val conversation = session.state.value
+                    val lastNode = conversation.messageNodes.lastOrNull() ?: return@launchGenerationJob
+                    if (lastNode.role != MessageRole.ASSISTANT) return@launchGenerationJob
+                    val msgIndex = lastNode.messages.indexOfFirst { it.id == messageId }
+                    if (msgIndex == -1) return@launchGenerationJob
+
+                    session.update { latest ->
+                        val tail = latest.messageNodes.lastOrNull() ?: return@update latest
+                        if (tail.id != lastNode.id) return@update latest
+                        val updatedMessages = tail.messages.mapIndexed { idx, msg ->
+                            if (idx == msgIndex) msg.copy(finishReason = null) else msg
+                        }
+                        val updatedTail = tail.copy(messages = updatedMessages, selectIndex = msgIndex)
+                        latest.copy(
+                            messageNodes = latest.messageNodes.dropLast(1) + updatedTail,
+                            chatSuggestions = emptyList(),
+                        )
+                    }
+                    session.flush()
+                    runTurn(session)
+                    _generationDoneFlow.emit(conversationId)
+                } catch (e: Exception) {
+                    reportFailure(session, e, R.string.error_title_generation)
+                }
+            }
+
+            session.setJob(job)
+        }
+    }
+
     // ---- 处理工具调用审批 ----
 
     fun handleToolApproval(
@@ -836,6 +882,18 @@ class ChatService(
                                 is AgentEvent.Retrying -> {
                                     logRetry(event.attempt)
                                     session.processingStatus.value = retryStatus(event.attempt)
+                                }
+
+                                is AgentEvent.Continuing -> {
+                                    Log.i(
+                                        TAG,
+                                        "runTurn: auto-continuing (${event.attempt}/${event.maxAttempts}, reason=${event.reason})"
+                                    )
+                                    session.processingStatus.value = context.getString(
+                                        R.string.chat_generation_auto_continuing,
+                                        event.attempt,
+                                        event.maxAttempts,
+                                    )
                                 }
 
                                 is AgentEvent.Finished -> {

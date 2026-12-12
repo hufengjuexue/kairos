@@ -9,12 +9,19 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.sum
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.FINISH_REASON_INTERRUPTED
+import me.rerere.ai.ui.FINISH_REASON_SILENT_EOF
+import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
+import me.rerere.ai.ui.isAutoContinuableTruncation
+import me.rerere.ai.ui.looksTruncatedMidSentence
+import me.rerere.ai.ui.mergeContinuation
 import me.rerere.ai.util.json
+import java.io.IOException
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.TimeMark
@@ -22,6 +29,9 @@ import kotlin.time.TimeSource
 
 // 输出为空的工具会被当成没执行过，之后每一步都会再执行一次，所以换成占位文本
 private const val EMPTY_TOOL_OUTPUT = "(no output)"
+
+// 流中断前至少吐出这么多有效字符才启用“保底续写”，避免只吐了几个字就强行续写
+private const val MIN_CHECKPOINT_TEXT_CHARS = 40
 
 private class StreamChunkHandlingException(override val cause: Throwable) : RuntimeException(cause)
 
@@ -48,21 +58,45 @@ internal class AgentLoop(
 
     suspend fun run() {
         var steps = 0
+        var autoContinuations = 0
+        var lastStepPrevTextLen = 0
         while (true) {
             val current = message
             var toolsExecuted = false
+            var isContinuation = false
             if (current != null && current.getTools().any { !it.isExecuted }) {
                 val pending = requestApprovals(current)
                 if (pending.isNotEmpty()) return finish(AgentFinishReason.AwaitingApproval(pending))
                 executeTools()
                 toolsExecuted = true
             } else if (current != null && steps > 0) {
-                return finish(AgentFinishReason.Completed)
+                val currentTextLen = current.toText().length
+                val canAutoContinue = request.autoContinueOnTruncation &&
+                    autoContinuations < request.maxAutoContinuations &&
+                    currentTextLen > lastStepPrevTextLen &&
+                    isAutoContinuableTruncation(current.finishReason)
+                if (canAutoContinue) {
+                    autoContinuations++
+                    isContinuation = true
+                    events.emit(
+                        AgentEvent.Continuing(
+                            attempt = autoContinuations,
+                            maxAttempts = request.maxAutoContinuations,
+                            reason = current.finishReason,
+                        )
+                    )
+                } else {
+                    return finish(AgentFinishReason.Completed)
+                }
+            } else if (current != null && steps == 0) {
+                // 手动续写末尾已有的助手正文回复（非工具恢复、非检查点通知恢复）
+                isContinuation = !current.parts.lastOrNull().isModelsTurn() && current.toText().isNotBlank()
             }
             if (steps == request.maxSteps) return finish(AgentFinishReason.StepLimitReached)
             // 只在刚执行完工具时问：接着一条已经执行完的消息继续时不问，否则暂停之后再运行又会立刻暂停
             if (toolsExecuted && hooks.shouldPause(checkNotNull(message))) return finish(AgentFinishReason.Paused)
-            generateStep()
+            lastStepPrevTextLen = message?.toText()?.length ?: 0
+            generateStep(isContinuation = isContinuation)
             steps++
         }
     }
@@ -85,10 +119,15 @@ internal class AgentLoop(
         return updated.getTools().filter { it.isPending }.mapTo(LinkedHashSet()) { it.toolCallId }
     }
 
-    private suspend fun generateStep() {
-        appendPendingParts()
+    private suspend fun generateStep(isContinuation: Boolean) {
+        if (!isContinuation) {
+            appendPendingParts()
+        }
         val current = message
-        val step = hooks.prepareStep(if (current == null) history else history + current)
+        val step = hooks.prepareStep(
+            messages = if (current == null) history else history + current,
+            isContinuation = isContinuation,
+        )
         val params = step.params.copy(tools = request.tools)
         // 只带着追加内容创建的消息还没有模型 id
         val base = current?.let { it.copy(modelId = it.modelId ?: params.model.id) } ?: UIMessage(
@@ -96,12 +135,23 @@ internal class AgentLoop(
             parts = emptyList(),
             modelId = params.model.id,
         )
-        val generated = if (request.stream) {
-            stream(step.messages, params, base)
+        if (isContinuation) {
+            val (delta, elapsed) = if (request.stream) {
+                streamContinuation(step.messages, params, base)
+            } else {
+                generateContinuation(step.messages, params, base)
+            }
+            val finishedDelta = hooks.finishStep(delta, newPartsFrom = 0)
+            val merged = mergeStepContinuation(base, finishedDelta, elapsed)
+            update(merged.copy(finishedAt = now()))
         } else {
-            generate(step.messages, params, base)
+            val generated = if (request.stream) {
+                stream(step.messages, params, base)
+            } else {
+                generate(step.messages, params, base)
+            }
+            update(hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(finishedAt = now()))
         }
-        update(hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(finishedAt = now()))
     }
 
     // 续写普通回复时最后一个 part 不是执行完的工具或通知，这时追加会把续写变成新的一轮
@@ -121,7 +171,8 @@ internal class AgentLoop(
     ): UIMessage {
         // 多轮工具调用共用同一条助手消息，消息上已有的 usage 和耗时来自之前的步骤。
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
-        val stepStart = base.copy(usage = null, generationTimeMs = null)
+        val stepStart = base.copy(usage = null, generationTimeMs = null, finishReason = null)
+        val baseTextLen = stepStart.toText().length
         return try {
             withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
                 // 每次重试都从本步开始时的消息重新合并，不会把重试的响应接在已经展示的半截回复后面；
@@ -129,23 +180,120 @@ internal class AgentLoop(
                 val handler = StreamChunkHandler(params.model)
                 var attempt = stepStart
                 var firstChunk: TimeMark? = null
-                request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
-                    try {
-                        val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
-                        attempt = handler.handle(listOf(attempt), chunk).single()
-                        preview(attempt.withStepStats(base, mark.elapsedNow()), newPartsFrom = base.parts.size)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        // 合并失败或下游处理失败都不是网络故障，不能重放模型请求
-                        throw StreamChunkHandlingException(e)
+                var sawFinishChunk = false
+                try {
+                    request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
+                        try {
+                            val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
+                            if (chunk is StreamChunk.Finish) sawFinishChunk = true
+                            attempt = handler.handle(listOf(attempt), chunk).single()
+                            preview(attempt.withStepStats(base, mark.elapsedNow()), newPartsFrom = base.parts.size)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            // 合并失败或下游处理失败都不是网络故障，不能重放模型请求
+                            throw StreamChunkHandlingException(e)
+                        }
                     }
+                } catch (e: IOException) {
+                    // 若开启抗截断且本次流已吐出足够有效正文，保留检查点转入自动续写，不再清空重写
+                    val emittedChars = attempt.toText().length - baseTextLen
+                    if (request.autoContinueOnTruncation && emittedChars >= MIN_CHECKPOINT_TEXT_CHARS) {
+                        return@withRetry attempt.copy(finishReason = FINISH_REASON_INTERRUPTED)
+                            .finishReasoning()
+                            .withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
+                    }
+                    throw e
                 }
-                attempt.withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
+                val finalAttempt = maybeMarkSilentEof(
+                    attempt = attempt,
+                    emittedChars = attempt.toText().length - baseTextLen,
+                    sawFinishChunk = sawFinishChunk,
+                )
+                finalAttempt.withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
             }
         } catch (e: StreamChunkHandlingException) {
             throw e.cause
         }
+    }
+
+    private suspend fun streamContinuation(
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        base: UIMessage,
+    ): Pair<UIMessage, Duration> {
+        val deltaStart = UIMessage(
+            id = base.id,
+            role = MessageRole.ASSISTANT,
+            parts = emptyList(),
+            modelId = params.model.id,
+        )
+        return try {
+            withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
+                val handler = StreamChunkHandler(params.model)
+                var delta = deltaStart
+                var firstChunk: TimeMark? = null
+                var sawFinishChunk = false
+                try {
+                    request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
+                        try {
+                            val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
+                            if (chunk is StreamChunk.Finish) sawFinishChunk = true
+                            delta = handler.handle(listOf(delta), chunk).single()
+                            val previewedDelta = hooks.previewStep(delta, newPartsFrom = 0)
+                            val merged = mergeStepContinuation(base, previewedDelta, mark.elapsedNow())
+                            events.emit(AgentEvent.MessageUpdated(merged))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            throw StreamChunkHandlingException(e)
+                        }
+                    }
+                } catch (e: IOException) {
+                    val emittedChars = delta.toText().length
+                    if (request.autoContinueOnTruncation && emittedChars >= MIN_CHECKPOINT_TEXT_CHARS) {
+                        val elapsed = firstChunk?.elapsedNow() ?: Duration.ZERO
+                        return@withRetry delta.copy(finishReason = FINISH_REASON_INTERRUPTED).finishReasoning() to elapsed
+                    }
+                    throw e
+                }
+                val finalDelta = maybeMarkSilentEof(
+                    attempt = delta,
+                    emittedChars = delta.toText().length,
+                    sawFinishChunk = sawFinishChunk,
+                )
+                finalDelta to (firstChunk?.elapsedNow() ?: Duration.ZERO)
+            }
+        } catch (e: StreamChunkHandlingException) {
+            throw e.cause
+        }
+    }
+
+    private fun maybeMarkSilentEof(
+        attempt: UIMessage,
+        emittedChars: Int,
+        sawFinishChunk: Boolean,
+    ): UIMessage {
+        if (!request.autoContinueOnTruncation) return attempt
+        if (attempt.getTools().isNotEmpty()) return attempt
+        if (emittedChars < MIN_CHECKPOINT_TEXT_CHARS) return attempt
+        if (!sawFinishChunk) {
+            return attempt.copy(finishReason = FINISH_REASON_SILENT_EOF).finishReasoning()
+        }
+        if (attempt.finishReason == null && looksTruncatedMidSentence(attempt.toText())) {
+            return attempt.copy(finishReason = FINISH_REASON_SILENT_EOF).finishReasoning()
+        }
+        return attempt
+    }
+
+    private fun mergeStepContinuation(base: UIMessage, delta: UIMessage, stepTime: Duration): UIMessage {
+        val merged = base.mergeContinuation(delta.copy(usage = null, lastUsage = null))
+        return merged.copy(
+            usage = base.usage.sum(delta.usage),
+            lastUsage = delta.usage ?: base.lastUsage,
+            generationTimeMs = (base.generationTimeMs ?: 0L) + stepTime.inWholeMilliseconds,
+            stepCount = (base.stepCount ?: 0) + 1,
+        )
     }
 
     private suspend fun generate(
@@ -167,9 +315,35 @@ internal class AgentLoop(
             annotations = result.message.annotations.ifEmpty { base.annotations },
             modelId = params.model.id,
             usage = result.usage,
+            finishReason = result.finishReason,
         ).finishReasoning().withStepStats(base, requestTime)
         preview(generated, newPartsFrom = base.parts.size)
         return generated
+    }
+
+    private suspend fun generateContinuation(
+        messages: List<UIMessage>,
+        params: TextGenerationParams,
+        base: UIMessage,
+    ): Pair<UIMessage, Duration> {
+        var requestMark = TimeSource.Monotonic.markNow()
+        val result = withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
+            requestMark = TimeSource.Monotonic.markNow()
+            request.provider.generateText(request.providerSetting, messages, params)
+        }
+        val requestTime = requestMark.elapsedNow()
+        val delta = UIMessage(
+            id = base.id,
+            role = MessageRole.ASSISTANT,
+            parts = result.message.parts,
+            annotations = result.message.annotations,
+            modelId = params.model.id,
+            usage = result.usage,
+            finishReason = result.finishReason,
+        ).finishReasoning()
+        val previewed = hooks.previewStep(delta, newPartsFrom = 0)
+        events.emit(AgentEvent.MessageUpdated(mergeStepContinuation(base, previewed, requestTime)))
+        return delta to requestTime
     }
 
     // 按调用顺序逐个执行，每执行完一个就更新一次，中途取消时已经执行的结果不会丢

@@ -16,15 +16,17 @@ import me.rerere.rikkahub.data.db.SQLiteConfiguration
 import java.io.File
 
 /**
- * 导出给官方上游 RikkaHub（3.3.4+ / Room v34）直接导入的兼容备份：
- * - 数据库降级至 v34，移除 Kairos 独有的时序记忆图谱表并写入上游 identityHash
+ * 导出给官方上游 RikkaHub（3.4.0+ / Room v35）直接导入的兼容备份：
+ * - 数据库降级至 v35，移除 Kairos 独有的时序记忆图谱表并写入上游 identityHash
  * - settings.json 过滤上游不存在的 ModelType.DECISION 模型条目，避免反序列化枚举报错
  */
 internal object UpstreamCompat {
-    private const val UPSTREAM_DATABASE_VERSION = 34
-    private const val UPSTREAM_IDENTITY_HASH = "4c94f9b43fb6614c97afcc5e53648650"
+    private const val UPSTREAM_DATABASE_VERSION = 35
+    private const val UPSTREAM_IDENTITY_HASH = "37b2c7f9be2f1c2ee4bb9841212d328e"
 
     private val KAIROS_ONLY_TABLES = listOf(
+        "memory_graph_edge",
+        "memory_graph_node",
         "memory_graph_edges",
         "memory_graph_nodes",
     )

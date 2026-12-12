@@ -1,4 +1,4 @@
-# Kairos 工程交接文档（v1.5.6 · `E:\kairos`）
+# Kairos 工程交接文档（v1.6.0 · `E:\kairos`）
 
 写给接下来接手的开发者与 AI Agent。看这份即可掌握当前仓库形态、双轨分支纪律与核心架构，无需翻查早年“华灯 / 终极 RP”过渡记录。
 
@@ -10,7 +10,7 @@
 - **GitHub 仓库**：`hufengjuexue/kairos`（`myfork` 指向该仓库；`upstream` 指向原版 `RikkaHub`）
 - **本地工作目录**：`E:\kairos`
 - **Android 包名**：`me.kairos.app`（与原版 RikkaHub 彻底隔离共存，使用独立自适应 Lain 图标）
-- **当前版本**：`v1.5.6`（`versionCode = 216`，紧接 `v1.5.5` / `215`；`update.json` 与 `UpdateChecker.kt` 均已对齐 `hufengjuexue/kairos`，`build.yml` 自动将 `update.json` 更新日志写入 GitHub Release 描述，支持导出官方 RikkaHub 3.3.4 / Room v34 兼容备份）
+- **当前版本**：`v1.6.0`（`versionCode = 220`，紧接 `v1.5.6` / `216`；`update.json` 与 `UpdateChecker.kt` 均已对齐 `hufengjuexue/kairos`，`build.yml` 自动将 `update.json` 更新日志写入 GitHub Release 描述，Room 数据库已升至 v36，支持导出官方 RikkaHub 3.4.0 / Room v35 兼容备份）
 - **编译与测试环境**：Windows 宿主机与 WSL2 无本地 JDK / Android SDK，统一由 `.github/workflows/build.yml` 在 GitHub Actions（Java 21 + `setup-android-native`）执行 **全模块 JVM 单元测试 + `assembleGithubRelease`** 并自动发布 GitHub Release（`arm64-v8a` / `universal` APK）。
 
 ---
@@ -41,10 +41,14 @@
    - **压缩前打捞与新手指引**：`extractBeforeCompression` 全量打捞待压缩轮次（`maxTurns = Int.MAX_VALUE`、`ASSISTANT_MESSAGE_LENGTH = 8000`）；`OnboardingGuideOverlay`（6 页 PPT 引导）已收口完整三阶 RP 教程并挂载至设置主页顶栏。
    - **故障无感降级**：Embedding 或 Decision 接口异常均带 60 秒冷却窗口（TTL），自动回退一阶段 / 词法兜底，绝不阻塞主对话。
 
-2. **时序记忆关系图谱（Room v33 → v34）**
-   - **实体与迁移**：`MemoryGraphEntity.kt`、`Migration_33_34.kt`、`MemoryGraphRepository.kt`，使用 `valid_from` / `valid_to` / `is_current` 记录实体关系演变，旧关系转入历史时间线而不覆盖丢失。
-   - **AI 工具与压缩前打捞**：`MemoryGraphTools.kt`（`recall_relations` / `graph_upsert_relations`）接入对话与后台做梦整理（`MemoryConsolidator`）；`ChatService.kt` 在生成压缩检查点摘要前先调用 `extractBeforeCompression(...)` 抢救待折叠轮次。
+2. **时序记忆关系图谱（Room v33 → v34 → v36）与可控整理技能**
+   - **实体与迁移**：`MemoryGraphEntity.kt`、`Migration_33_34.kt`、`Migration_34_35.kt`、`Migration_35_36.kt`、`MemoryGraphRepository.kt`，使用 `valid_from` / `valid_to` / `is_current` 记录实体关系演变，旧关系转入历史时间线而不覆盖丢失。
+   - **2-hop 尾注召回与显式 Skill 解绑**：`MemoryVectorTailTransformer` 自动按实体/别名命中图谱节点、拉出 2-hop 活跃关联链并优先保活 `VOW` 约定，输出严格区分 `[现行生效]` 与 `[历史已变更/已撤销]`；内置默认开启且可自由开关的 `current-conversation-memory` 技能同步维护冷热 Markdown 与 `graph_upsert_relations`，新助手 `autoConsolidateMemory` 默认关闭。
    - **可视化与联动**：助手详情记忆页新增「关系图谱」Tab（`MemoryGraphTab.kt`，Canvas 交互拓扑 + 筛选 + 当前/历史时间线与手工增改）；聊天消息中的图谱工具调用胶囊可直达对应助手图谱。
+
+3. **全链路抗截断引擎与角色专属 TTS**
+   - **抗截断闭环**：`UIMessage.finishReason` 透传截断原因；`Truncation.kt` 提供后缀-前缀防重字拼接与 `mergeContinuation`；`AgentLoop` 支持流中断 ≥40 字检查点保底与撞上限/静默断流自动无感接力（最多 2 次）；`GoogleProvider` 新增 30s 流中停滞看门狗；支持一键原地「续写」及编辑删尾重续。
+   - **角色专属音色**：`Assistant.ttsProviderId` 支持按角色独立绑定 TTS 音色（留空跟随全局默认），`MarkdownUtils.stripMarkdown` 同步剥离残留强调符号与分割线。
 
 3. **Provider 兼容性与 RP 体验护栏**
    - **首轮 Assistant 先手兼容**：`ChatCompletionsAPI` 自动为无前置 user 的首条 Assistant 消息补轻量合成 user 占位。

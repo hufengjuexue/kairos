@@ -14,6 +14,7 @@ import java.io.FileNotFoundException
  * 注意：aapt 默认会忽略以 `.` 开头的文件和以 `_` 开头的目录，不要用这类名称。
  */
 internal object BuiltinSkills {
+    const val DEFAULT_MEMORY_SKILL_NAME = "current-conversation-memory"
     private const val ASSETS_ROOT = "builtin_skills"
     private const val VERSION_FILE = ".version"
 

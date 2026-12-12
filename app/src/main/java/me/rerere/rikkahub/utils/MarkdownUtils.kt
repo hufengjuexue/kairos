@@ -14,6 +14,9 @@ import me.rerere.bettertext.markdown.parseMarkdown
  */
 fun String.stripMarkdown(): String {
     return buildString { appendBlocks(parseMarkdown(this@stripMarkdown).blocks) }
+        // 清理未闭合或残留的 RP 强调符号与分割线（避免 TTS 读出星号/波浪线）
+        .replace(Regex("(?m)^\\s*[-*_]{3,}\\s*$"), "")
+        .replace(Regex("\\*{1,3}|~~"), "")
         // 去掉代码等内容后会留下空行和连续空格
         .replace(Regex("[ \t]*\n\\s*"), "\n")
         .replace(Regex("[ \t]{2,}"), " ")

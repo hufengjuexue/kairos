@@ -54,6 +54,7 @@ import me.rerere.rikkahub.ui.components.ui.switchItem
 import me.rerere.rikkahub.ui.hooks.heroAnimation
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.toFixed
+import me.rerere.tts.provider.TTSProviderSetting
 import me.rerere.ui.components.Select
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
@@ -112,6 +113,7 @@ internal fun AssistantBasicContent(
     onUpdate: (Assistant) -> Unit,
     vm: AssistantDetailVM
 ) {
+    val settings by vm.settings.collectAsStateWithLifecycle()
     val modelListState = rememberModelListState(
         modelId = assistant.chatModelId,
         providers = providers,
@@ -226,6 +228,32 @@ internal fun AssistantBasicContent(
                 ModelField(
                     model = modelListState.currentModel,
                     onClick = { modelListState.open() },
+                )
+            }
+            formItem(
+                headlineContent = { Text(stringResource(R.string.assistant_page_tts_voice)) },
+                supportingContent = { Text(stringResource(R.string.assistant_page_tts_voice_desc)) },
+            ) {
+                val selectedTts = assistant.ttsProviderId?.let { id ->
+                    settings.ttsProviders.find { it.id == id }
+                }
+                val globalLabel = stringResource(R.string.assistant_page_tts_voice_global)
+                val systemTtsLabel = stringResource(R.string.setting_tts_page_provider_system)
+                val unnamedLabel = stringResource(R.string.quick_start_page_unnamed)
+                Select(
+                    options = listOf<TTSProviderSetting?>(null) + settings.ttsProviders,
+                    selectedOption = selectedTts,
+                    onOptionSelected = { ttsProvider ->
+                        onUpdate(assistant.copy(ttsProviderId = ttsProvider?.id))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    optionToString = { ttsProvider ->
+                        when (ttsProvider) {
+                            null -> globalLabel
+                            is TTSProviderSetting.SystemTTS -> systemTtsLabel
+                            else -> ttsProvider.name.ifBlank { unnamedLabel }
+                        }
+                    },
                 )
             }
             item(

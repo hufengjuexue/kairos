@@ -23,6 +23,8 @@ data class UIMessage(
     val createdAt: LocalDateTime = Clock.System.now()
         .toLocalDateTime(TimeZone.currentSystemDefault()),
     val finishedAt: LocalDateTime? = null,
+    // 模型返回或流中断记录的结束原因（如 stop / MAX_TOKENS / interrupted / SAFETY），null 表示正常或旧消息
+    val finishReason: String? = null,
     val modelId: Uuid? = null,
     // 模型名称的快照：modelId 指向的模型被删除后，靠它继续显示这条消息由谁生成
     val modelSnapshot: ModelSnapshot? = null,

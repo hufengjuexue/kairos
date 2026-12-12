@@ -6,7 +6,11 @@ import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.rikkahub.data.ai.resolveDecisionModel
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.model.GraphNodeType
 import me.rerere.rikkahub.data.model.MemoryFile
+import me.rerere.rikkahub.data.model.MemoryGraphEdge
+import me.rerere.rikkahub.data.model.MemoryGraphNode
+import me.rerere.rikkahub.data.model.MemoryGraphSnapshot
 import me.rerere.ai.ui.UIMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -169,5 +173,84 @@ class MemoryVectorTailTransformerTest {
         val longChunks = chunks.filter { it.text.contains("第 ") }
         assertTrue(longChunks.size >= 2)
         assertTrue(longChunks.all { it.text.startsWith("## 长期脉络\n") })
+    }
+
+    @Test
+    fun `chunkMatchedGraph recalls entity current relations, 2-hop paths and historical transitions by name or alias`() {
+        val snapshot = MemoryGraphSnapshot(
+            nodes = listOf(
+                MemoryGraphNode(
+                    id = "n1",
+                    assistantId = "a1",
+                    type = GraphNodeType.CHARACTER,
+                    name = "岩仓玲音",
+                    nameNormalized = MemoryGraphSnapshot.normalizeGraphName("岩仓玲音"),
+                    aliases = listOf("Lain"),
+                    summary = "连接现实与连线的少女",
+                    updatedAt = 200L,
+                ),
+                MemoryGraphNode(
+                    id = "n2",
+                    assistantId = "a1",
+                    type = GraphNodeType.CHARACTER,
+                    name = "爱丽丝",
+                    nameNormalized = MemoryGraphSnapshot.normalizeGraphName("爱丽丝"),
+                    updatedAt = 150L,
+                ),
+                MemoryGraphNode(
+                    id = "n3",
+                    assistantId = "a1",
+                    type = GraphNodeType.VOW,
+                    name = "不被遗忘的约定",
+                    nameNormalized = MemoryGraphSnapshot.normalizeGraphName("不被遗忘的约定"),
+                    updatedAt = 180L,
+                ),
+            ),
+            edges = listOf(
+                MemoryGraphEdge(
+                    id = "e1",
+                    assistantId = "a1",
+                    fromId = "n1",
+                    toId = "n2",
+                    relation = "挚友",
+                    excerpt = "无论记忆是否重置都不会忘记对方",
+                    isCurrent = true,
+                    updatedAt = 200L,
+                ),
+                MemoryGraphEdge(
+                    id = "e2",
+                    assistantId = "a1",
+                    fromId = "n1",
+                    toId = "n2",
+                    relation = "同班同学",
+                    excerpt = "最初只是普通同学",
+                    isCurrent = false,
+                    validTo = 100L,
+                    updatedAt = 100L,
+                ),
+                MemoryGraphEdge(
+                    id = "e3",
+                    assistantId = "a1",
+                    fromId = "n2",
+                    toId = "n3",
+                    relation = "守护",
+                    isCurrent = true,
+                    updatedAt = 180L,
+                ),
+            ),
+        )
+
+        val chunks = MemoryVectorTailTransformer.chunkMatchedGraph(
+            snapshot = snapshot,
+            query = "刚才提到 Lain 的时候，她突然安静了下来。",
+        )
+
+        assertEquals(1, chunks.size)
+        val chunk = chunks.single()
+        assertEquals("graph", chunk.namespace)
+        assertEquals("/graph/岩仓玲音", chunk.path)
+        assertTrue(chunk.text.contains("[现行生效] 岩仓玲音 —挚友→ 爱丽丝"))
+        assertTrue(chunk.text.contains("[关联脉络] 岩仓玲音 —挚友→ 爱丽丝 ； 爱丽丝 —守护→ 不被遗忘的约定"))
+        assertTrue(chunk.text.contains("[历史已变更/已撤销，非现状] 岩仓玲音 —同班同学→ 爱丽丝"))
     }
 }

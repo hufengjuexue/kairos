@@ -24,6 +24,10 @@ data class AgentRequest(
     /** 最多请求模型的次数 */
     val maxSteps: Int = 256,
     val retry: RetryPolicy = RetryPolicy.NONE,
+    /** 遭遇长度截断或中途断流时自动无感接力续写 */
+    val autoContinueOnTruncation: Boolean = false,
+    /** 单轮最多自动接力续写次数（防止模型复读死循环） */
+    val maxAutoContinuations: Int = 2,
 )
 
 /** 调用方在循环各个节点上的介入点 */
@@ -35,6 +39,12 @@ interface AgentHooks {
      * 返回的 [StepRequest.params] 里的 tools 会被换成 [AgentRequest.tools]，声明给模型的工具和能执行的工具始终是同一份。
      */
     suspend fun prepareStep(messages: List<UIMessage>): StepRequest
+
+    /**
+     * 带续写标记的准备步骤；[isContinuation] 为 true 表示当前正在无缝接力续写末尾助手消息。
+     */
+    suspend fun prepareStep(messages: List<UIMessage>, isContinuation: Boolean): StepRequest =
+        prepareStep(messages)
 
     /**
      * 生成过程中每次发出更新之前调用，返回值只用于这一次 [AgentEvent.MessageUpdated]，不会写回循环内部。
@@ -76,6 +86,9 @@ sealed interface AgentEvent {
 
     /** 请求失败，即将重试；之后再收到 [MessageUpdated] 说明重试的请求已经返回内容 */
     data class Retrying(val attempt: RetryAttempt) : AgentEvent
+
+    /** 检测到截断或中途断流，正在保留已有正文并自动接力续写 */
+    data class Continuing(val attempt: Int, val maxAttempts: Int, val reason: String?) : AgentEvent
 
     /** 运行结束，总是最后一个事件；出错时直接抛出异常，不会发出这个事件 */
     data class Finished(val message: UIMessage, val reason: AgentFinishReason) : AgentEvent

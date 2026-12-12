@@ -67,13 +67,17 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
+import me.rerere.ai.ui.MessageTruncationKind
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyUIMessage
+import me.rerere.ai.ui.truncationKind
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.AlertCircle
 import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.MusicNote03
+import me.rerere.hugeicons.stroke.Play
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
@@ -114,6 +118,7 @@ fun ChatMessage(
     lastMessage: Boolean = false,
     onFork: () -> Unit,
     onRegenerate: () -> Unit,
+    onContinue: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
@@ -209,6 +214,14 @@ fun ChatMessage(
             }
         }
 
+        val truncationKind = if (!loading) message.truncationKind() else MessageTruncationKind.NONE
+        if (truncationKind != MessageTruncationKind.NONE) {
+            MessageTruncationBanner(
+                kind = truncationKind,
+                onContinue = onContinue,
+            )
+        }
+
         val showActions = if (lastMessage) {
             !loading
         } else {
@@ -229,6 +242,7 @@ fun ChatMessage(
                 ChatMessageActionButtons(
                     message = message,
                     onRegenerate = onRegenerate,
+                    onContinue = onContinue,
                     node = node,
                     onUpdate = onUpdate,
                     onOpenActionSheet = {
@@ -253,6 +267,7 @@ fun ChatMessage(
     if (showActionsSheet) {
         ChatMessageActionsSheet(
             message = message,
+            onContinue = onContinue,
             onEdit = onEdit,
             onDelete = onDelete,
             onShare = onShare,
@@ -296,6 +311,57 @@ fun ChatMessage(
 
 // 思考链折叠时默认保留的尾部步骤数
 private const val COLLAPSED_VISIBLE_STEPS = 2
+
+@Composable
+private fun MessageTruncationBanner(
+    kind: MessageTruncationKind,
+    onContinue: (() -> Unit)?,
+) {
+    val messageRes = when (kind) {
+        MessageTruncationKind.LENGTH -> R.string.chat_message_truncated_length
+        MessageTruncationKind.INTERRUPTED -> R.string.chat_message_truncated_interrupted
+        MessageTruncationKind.SAFETY -> R.string.chat_message_truncated_safety
+        MessageTruncationKind.NONE -> return
+    }
+    val containerColor = when (kind) {
+        MessageTruncationKind.SAFETY -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+        else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f)
+    }
+    val contentColor = when (kind) {
+        MessageTruncationKind.SAFETY -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = Modifier
+            .padding(top = 2.dp, bottom = 2.dp)
+            .let { base ->
+                if (onContinue != null) base.clip(RoundedCornerShape(12.dp)).clickable(onClick = onContinue) else base
+            },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = if (onContinue != null) HugeIcons.Play else HugeIcons.AlertCircle,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = if (onContinue != null) {
+                    "${stringResource(messageRes)} · ${stringResource(R.string.chat_message_tap_to_continue)}"
+                } else {
+                    stringResource(messageRes)
+                },
+                style = MaterialTheme.typography.labelSmall,
+            )
+        }
+    }
+}
 
 @OptIn(FlowPreview::class)
 @Composable

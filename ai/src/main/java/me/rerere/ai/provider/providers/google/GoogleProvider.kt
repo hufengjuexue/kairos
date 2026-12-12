@@ -106,11 +106,13 @@ import kotlin.uuid.Uuid
 
 private const val TAG = "GoogleProvider"
 internal const val DEFAULT_GOOGLE_FIRST_EVENT_TIMEOUT_MS = 10_000L
+internal const val DEFAULT_GOOGLE_MID_STREAM_STALL_TIMEOUT_MS = 30_000L
 
 class GoogleProvider(
     private val client: OkHttpClient,
     context: Context? = null,
     private val firstEventTimeoutMs: Long = DEFAULT_GOOGLE_FIRST_EVENT_TIMEOUT_MS,
+    private val midStreamStallTimeoutMs: Long = DEFAULT_GOOGLE_MID_STREAM_STALL_TIMEOUT_MS,
 ) : Provider<ProviderSetting.Google> {
     private val keyRoulette = if (context != null) KeyRoulette.lru(context) else KeyRoulette.default()
     private val serviceAccountTokenProvider by lazy {
@@ -513,9 +515,35 @@ class GoogleProvider(
                 val successReported = AtomicBoolean(false)
                 val attemptEventSource = AtomicReference<EventSource?>(null)
                 val attemptWatchdog = AtomicReference<Job?>(null)
+                val attemptStallWatchdog = AtomicReference<Job?>(null)
 
                 fun cancelAttemptWatchdog() {
                     attemptWatchdog.getAndSet(null)?.cancel()
+                    attemptStallWatchdog.getAndSet(null)?.cancel()
+                }
+
+                fun resetMidStreamStallWatchdog() {
+                    if (midStreamStallTimeoutMs <= 0L) return
+                    val stallJob = scope.launch {
+                        delay(midStreamStallTimeoutMs)
+                        if (listenerSuperseded.compareAndSet(false, true)) {
+                            signed.usedKey?.takeIf { it.isNotBlank() }?.let { key ->
+                                keyRoulette.reportGoogleError(
+                                    key = key,
+                                    statusCode = 504,
+                                    responseBody = "Mid-stream stall timeout after ${midStreamStallTimeoutMs}ms",
+                                    modelId = effectiveModel,
+                                )
+                            }
+                            Log.w(
+                                TAG,
+                                "Stream key/model ($effectiveModel) stalled mid-response >${midStreamStallTimeoutMs}ms, aborting for checkpoint continuation"
+                            )
+                            attemptEventSource.get()?.cancel()
+                            close(IOException("Stream stalled mid-response after ${midStreamStallTimeoutMs}ms"))
+                        }
+                    }
+                    attemptStallWatchdog.getAndSet(stallJob)?.cancel()
                 }
 
                 val listener = object : EventSourceListener() {
@@ -526,7 +554,7 @@ class GoogleProvider(
                         data: String
                     ) {
                         if (listenerSuperseded.get()) return
-                        cancelAttemptWatchdog()
+                        attemptWatchdog.getAndSet(null)?.cancel()
                         hasEmittedEvent.set(true)
                         if (successReported.compareAndSet(false, true)) {
                             signed.usedKey?.takeIf { it.isNotBlank() }?.let {
@@ -538,8 +566,14 @@ class GoogleProvider(
                         try {
                             val result = decoder.accept(SseEvent(id = id, event = type, data = data))
                             sendChunks(result.chunks)
-                            if (result.completed) close()
+                            if (result.completed) {
+                                cancelAttemptWatchdog()
+                                close()
+                            } else {
+                                resetMidStreamStallWatchdog()
+                            }
                         } catch (e: Throwable) {
+                            cancelAttemptWatchdog()
                             Log.e(TAG, "Failed to parse stream event: $data", e)
                             close(e)
                         }

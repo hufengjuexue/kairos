@@ -12,6 +12,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import me.rerere.tts.model.PlaybackState
@@ -25,6 +26,7 @@ import me.rerere.tts.controller.TtsController
 import org.koin.compose.koinInject
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import kotlin.uuid.Uuid
 
 private const val TAG = "TTS"
 
@@ -45,14 +47,19 @@ fun rememberCustomTtsState(): CustomTtsState {
             settingsStore = settingsStore
         )
     }
+    val assistantOverrideId by ttsState.assistantOverrideId.collectAsStateWithLifecycle()
 
-    // Update the provider when settings change
+    // Update the provider when settings or active assistant override change
     DisposableEffect(
+        assistantOverrideId,
         settings.selectedTTSProviderId,
         settings.ttsProviders,
         settings.defaultTTSPlaybackSpeed,
     ) {
-        ttsState.updateProvider(settings.getSelectedTTSProvider(), settings.ttsProviders)
+        val activeProvider = assistantOverrideId?.let { id ->
+            settings.ttsProviders.find { it.id == id }
+        } ?: settings.getSelectedTTSProvider()
+        ttsState.updateProvider(activeProvider, settings.ttsProviders)
         ttsState.setSpeed(settings.defaultTTSPlaybackSpeed)
         onDispose { }
     }
@@ -113,6 +120,9 @@ interface CustomTtsState {
     /** Set playback [speed]. */
     fun setSpeed(speed: Float)
 
+    /** Bind or clear the active assistant's dedicated TTS provider override. */
+    fun setAssistantOverride(providerId: Uuid?)
+
     /** Cleanup resources. */
     fun cleanup()
 }
@@ -127,6 +137,7 @@ private class CustomTtsStateImpl(
 
     private val ttsManager by inject<TTSManager>()
     private val controller by lazy { me.rerere.tts.controller.TtsController(context, ttsManager) }
+    val assistantOverrideId = MutableStateFlow<Uuid?>(null)
 
     private val scope = CoroutineScope(Dispatchers.Main)
     private var currentJob: Job? = null
@@ -137,6 +148,10 @@ private class CustomTtsStateImpl(
     override val currentChunk: StateFlow<Int> get() = controller.currentChunk
     override val totalChunks: StateFlow<Int> get() = controller.totalChunks
     override val playbackState: StateFlow<PlaybackState> get() = controller.playbackState
+
+    override fun setAssistantOverride(providerId: Uuid?) {
+        assistantOverrideId.value = providerId
+    }
 
     fun updateProvider(
         provider: TTSProviderSetting?,

@@ -94,13 +94,14 @@ private val MEMORY_SYSTEM_RULES = """
 
     ## When to write
 
-    - By default, do not write during the conversation. A background process (and pre-compression archive) organizes memory and relation graph updates automatically.
-    - Exception: when the user explicitly asks you to remember / save / update / forget something, do it with the tools in this turn (and update graph_upsert_relations if a key relationship or possession state explicitly shifted).
-      - Before modifying an existing file, call memory_read and pass the returned version as if_version.
+    - By default, do not write silently during normal narrative turns unless explicitly asked.
+    - When the user asks to summarize, organize, remember, save, update, or forget memory from the conversation:
+      - If the `current-conversation-memory` skill is available via `use_skill`, load and follow it to perform structured Markdown memory updates and `graph_upsert_relations` updates cleanly in one pass.
+      - Otherwise, update the appropriate memory files directly (calling `memory_read` first and passing `if_version`) and update `graph_upsert_relations` whenever a key relationship, vow/boundary, item custody, or location state shifted or was revoked (using `supersede_edge_ids` / `replace_relation_types` to move old states to history).
       - Use memory_str_replace or memory_append for small changes; create a file with memory_write and if_version="new".
       - "Forget" means deleting the whole line (pass an empty new_str), not rewriting it as "used to like X". Also delete other lines that were derived from the deleted fact.
       - Use memory_delete only when the user asks to forget an entire topic. If the scope is unclear, ask first.
-    - Do not announce "saved" after writing (the interface shows it). If a write fails, or the user asks, say so honestly.
+    - Do not announce "saved" unsolicited during normal turns (the interface shows tool calls); when running an explicit memory summary/organization request, briefly report what was saved, updated, or skipped. If a write fails, or the user asks, say so honestly.
     - Never store real-world ID or passport numbers, bank card or account numbers, or passwords. Decline in one sentence if asked, e.g. "I can't put a card number into memory."
 
     The format rules for writing are in <memory_format> below (shared with the background process).
