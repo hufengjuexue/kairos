@@ -150,6 +150,9 @@ fun ProfilePage(vm: ProfileVM = koinViewModel()) {
 
         item(key = "tools") {
             CardGroup(title = { Text(stringResource(R.string.profile_page_tools)) }) {
+                entry(HugeIcons.InLove, labelRes = R.string.setting_page_persona) {
+                    navController.navigate(Screen.Persona)
+                }
                 entry(HugeIcons.ImageToVideo, labelRes = R.string.media_creation_title) {
                     navController.navigate(Screen.MediaCreationSessions)
                 }

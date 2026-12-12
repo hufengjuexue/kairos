@@ -76,7 +76,6 @@ import me.rerere.hugeicons.stroke.TransactionHistory
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
-import me.rerere.rikkahub.data.ai.PromptDebugCache
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.model.Assistant
@@ -99,7 +98,6 @@ import me.rerere.rikkahub.ui.modifier.onClick
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.toDp
 import me.rerere.ui.components.Tooltip
-import me.rerere.ui.webview.WebViewContentCache
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
@@ -441,16 +439,7 @@ fun ChatDrawerContent(
                             leadingIcon = { Icon(HugeIcons.Code, null) },
                             onClick = {
                                 showMenuPopup = false
-                                val html = PromptDebugCache.get(current.id)
-                                if (html == null) {
-                                    toaster.show(
-                                        context.getString(R.string.chat_page_menu_view_prompt_empty),
-                                        type = ToastType.Info,
-                                    )
-                                } else {
-                                    val contentId = WebViewContentCache.store(context.cacheDir, html)
-                                    navController.navigate(Screen.WebView(contentId = contentId))
-                                }
+                                openPromptDebugWebView(context, navController, toaster, current.id)
                             }
                         )
                     }

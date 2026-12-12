@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import android.content.Context
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -63,6 +64,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.ui.toast.ToastType
+import me.rerere.ui.toast.ToasterState
+import me.rerere.ui.webview.WebViewContentCache
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -73,6 +76,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowLeft01
+import me.rerere.hugeicons.stroke.Code
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
@@ -80,6 +84,8 @@ import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.Share04
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.ai.PromptDebugCache
 import me.rerere.rikkahub.data.datastore.ChatScrollMode
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -310,6 +316,8 @@ private fun ChatPageContent(
     onClearAllErrors: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val navController = LocalNavController.current
     val toaster = LocalToaster.current
     val workspaceRepository: WorkspaceRepository = koinInject()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -681,6 +689,8 @@ private fun TopBar(
     onUpdateTitle: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val navController = LocalNavController.current
     val toaster = LocalToaster.current
     val titleState = useEditState<String> {
         onUpdateTitle(it)
@@ -768,6 +778,9 @@ private fun TopBar(
                 ChatPageMenu(
                     enabled = conversation.messageNodes.isNotEmpty(),
                     onShowOverview = onShowOverview,
+                    onViewPrompt = {
+                        openPromptDebugWebView(context, navController, toaster, conversation.id)
+                    },
                     onExport = onExport,
                     onDelete = onDelete,
                 )
@@ -812,11 +825,30 @@ private fun TopBar(
     }
 }
 
+internal fun openPromptDebugWebView(
+    context: Context,
+    navController: Navigator,
+    toaster: ToasterState,
+    conversationId: Uuid,
+) {
+    val html = PromptDebugCache.get(conversationId)
+    if (html == null) {
+        toaster.show(
+            context.getString(R.string.chat_page_menu_view_prompt_empty),
+            type = ToastType.Info,
+        )
+    } else {
+        val contentId = WebViewContentCache.store(context.cacheDir, html)
+        navController.navigate(Screen.WebView(contentId = contentId))
+    }
+}
+
 // 顶栏右侧的会话菜单；空对话没有内容可概览、导出或删除，菜单项全部置灰
 @Composable
 private fun ChatPageMenu(
     enabled: Boolean,
     onShowOverview: () -> Unit,
+    onViewPrompt: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -862,14 +894,21 @@ private fun ChatPageMenu(
                     text = stringResource(R.string.chat_page_conversation_map),
                     icon = HugeIcons.LeftToRightListBullet,
                     index = 0,
-                    count = 2,
+                    count = 3,
                     onClick = onShowOverview,
+                )
+                MenuItem(
+                    text = stringResource(R.string.chat_page_menu_view_prompt),
+                    icon = HugeIcons.Code,
+                    index = 1,
+                    count = 3,
+                    onClick = onViewPrompt,
                 )
                 MenuItem(
                     text = stringResource(R.string.export_title),
                     icon = HugeIcons.Share04,
-                    index = 1,
-                    count = 2,
+                    index = 2,
+                    count = 3,
                     onClick = onExport,
                 )
             }
