@@ -24,6 +24,14 @@ interface MemoryConsolidationDAO {
     )
     suspend fun getUpdatedConversationIds(assistantIds: List<String>, since: Long, limit: Int): List<String>
 
+    /** 助手最近更新过的对话（不限时间窗、不依赖 Markdown 整理游标），供独立关系图谱同步使用 */
+    @Query(
+        "SELECT c.id FROM conversationentity AS c " +
+            "WHERE c.assistant_id IN (:assistantIds) " +
+            "ORDER BY c.update_at DESC LIMIT :limit"
+    )
+    suspend fun getRecentConversationIds(assistantIds: List<String>, limit: Int): List<String>
+
     /** [assistantIds] 里有哪些助手存在上次整理之后又有更新的对话 */
     @Query(
         "SELECT DISTINCT c.assistant_id FROM conversationentity AS c " +

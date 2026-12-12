@@ -15,12 +15,15 @@ import me.rerere.ai.agent.StepRequest
 import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.ui.UIMessage
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.data.ai.prompts.MemoryConsolidationConversation
+import me.rerere.rikkahub.data.ai.prompts.buildGraphOnlySyncInput
+import me.rerere.rikkahub.data.ai.prompts.buildGraphOnlySyncPrompt
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryConsolidationInput
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryConsolidationPrompt
 import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
@@ -39,6 +42,7 @@ import me.rerere.rikkahub.data.db.entity.MemoryConsolidationEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MemoryFile
+import me.rerere.rikkahub.data.model.MemoryGraphSnapshot
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryGraphRepository
@@ -54,6 +58,7 @@ private const val MAX_CONVERSATIONS_PER_RUN = 8
 // 找待整理的对话时最多读这么多个候选：每个都要把消息读出来，刚开启记忆时候选可能有几百个
 private const val MAX_SCANNED_CONVERSATIONS = 50
 private const val MAX_TURNS_PER_CONVERSATION = 12
+private const val MAX_GRAPH_SYNC_TURNS_PER_CONVERSATION = 20
 private const val MAX_TRANSCRIPT_LENGTH = 120_000
 private const val RECENT_CONTEXT_MESSAGES = 6
 private const val RECENT_CONTEXT_MESSAGE_LENGTH = 1500
@@ -148,6 +153,143 @@ class MemoryConsolidator(
             Logging.log(TAG, "consolidate $memoryId: $e")
             throw e
         }
+    }
+
+    override suspend fun syncGraph(memoryId: String): GraphSyncRun = withContext(Dispatchers.IO) {
+        try {
+            syncGraphOnly(memoryId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logging.log(TAG, "syncGraph $memoryId: $e")
+            throw e
+        }
+    }
+
+    override suspend fun restoreGraphSnapshot(
+        memoryId: String,
+        snapshot: MemoryGraphSnapshot,
+    ) = withContext(Dispatchers.IO) {
+        memoryGraphRepository.restoreSnapshot(memoryId, snapshot)
+    }
+
+    /**
+     * 独立关系图谱同步：只读当前记忆库与近期对话，只挂载图谱读写与只读查询工具，
+     * 物理隔离绝不修改任何 Markdown 记忆文件，也不推进记忆整理游标。
+     */
+    private suspend fun syncGraphOnly(memoryId: String): GraphSyncRun {
+        val settings = settingsStore.awaitLoaded()
+        val assistants = settings.assistants.filter { it.enableMemory && it.memoryId == memoryId }
+        if (assistants.isEmpty()) {
+            return GraphSyncRun(memoryId = memoryId, finishedAt = System.currentTimeMillis())
+        }
+        val assistantIds = assistants.map { it.id }.toSet()
+        val files = memoryRepository.getFiles(memoryId)
+        val beforeSnapshot = memoryGraphRepository.getSnapshot(memoryId)
+
+        val recentIds = consolidationDao.getRecentConversationIds(
+            assistantIds = assistantIds.map { it.toString() },
+            limit = MAX_CONVERSATIONS_PER_RUN,
+        )
+        val loadedConversations = recentIds
+            .mapNotNull { id -> runCatching { Uuid.parse(id) }.getOrNull()?.let { conversationRepo.getConversationById(it) } }
+            .filter { it.assistantId in assistantIds }
+            .sortedByDescending { it.updateAt }
+        val recentConversations = loadedConversations
+            .mapNotNull { conversation -> buildRecentConversationSnapshot(conversation) }
+            .withinGraphTranscriptBudget()
+
+        if (files.isEmpty() && recentConversations.isEmpty() && beforeSnapshot.nodes.isEmpty()) {
+            return GraphSyncRun(memoryId = memoryId, finishedAt = System.currentTimeMillis())
+        }
+
+        val (model, reasoningLevel) = settings.consolidationModel(loadedConversations.firstOrNull(), assistants.first())
+            ?: error("No model available")
+        val providerSetting = model.findProvider(settings.providers) ?: error("Provider not found")
+
+        val tools = buildGraphOnlySyncTools(
+            memoryRepository = memoryRepository,
+            memoryGraphRepository = memoryGraphRepository,
+            conversationRepo = conversationRepo,
+            memoryId = memoryId,
+            assistantIds = assistantIds,
+            sourceConversationId = recentConversations.singleOrNull()?.id,
+        )
+        val systemPrompt = buildGraphOnlySyncPrompt()
+        val params = backgroundTextGenerationParams(model, Uuid.random(), reasoningLevel)
+        val hooks = object : AgentHooks {
+            override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
+                val system = (listOf(systemPrompt) + tools.map { it.systemPrompt(model, messages) })
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
+                return StepRequest(messages = listOf(UIMessage.system(system)) + messages, params = params)
+            }
+        }
+
+        val finished = runAgent(
+            request = AgentRequest(
+                provider = usageRecorder.wrap(
+                    providerManager.getProviderByType(providerSetting),
+                    UsageTag(UsageSource.MEMORY),
+                ),
+                providerSetting = providerSetting,
+                messages = listOf(
+                    UIMessage.user(
+                        buildGraphOnlySyncInput(
+                            files = files,
+                            snapshot = beforeSnapshot,
+                            conversations = recentConversations,
+                        )
+                    )
+                ),
+                tools = tools,
+                stream = false,
+                maxSteps = MAX_STEPS,
+                retry = settings.retryPolicy(),
+            ),
+            hooks = hooks,
+        ).filterIsInstance<AgentEvent.Finished>().single()
+        if (finished.reason == AgentFinishReason.StepLimitReached) {
+            Logging.log(TAG, "syncGraph $memoryId: stopped after $MAX_STEPS steps")
+        }
+
+        val afterSnapshot = memoryGraphRepository.getSnapshot(memoryId)
+        val beforeNodeIds = beforeSnapshot.nodes.map { it.id }.toSet()
+        val beforeEdgeMap = beforeSnapshot.edges.associateBy { it.id }
+        val addedNodes = afterSnapshot.nodes.count { it.id !in beforeNodeIds }
+        val addedEdges = afterSnapshot.edges.count { it.id !in beforeEdgeMap }
+        val supersededEdges = afterSnapshot.edges.count { edge ->
+            val old = beforeEdgeMap[edge.id]
+            old != null && old.isCurrent && !edge.isCurrent
+        }
+
+        val hasChanges = addedNodes > 0 || addedEdges > 0 || supersededEdges > 0
+        return GraphSyncRun(
+            memoryId = memoryId,
+            finishedAt = System.currentTimeMillis(),
+            addedNodes = addedNodes,
+            addedEdges = addedEdges,
+            supersededEdges = supersededEdges,
+            rollbackSnapshot = beforeSnapshot.takeIf { hasChanges },
+        )
+    }
+
+    private fun buildRecentConversationSnapshot(conversation: Conversation): MemoryConsolidationConversation? {
+        val dialogue = conversation.dialogueMessages()
+        val turns = memoryTurnsOf(dialogue)
+            .filter { it.hasUserText && it.isFinished }
+            .takeLast(MAX_GRAPH_SYNC_TURNS_PER_CONVERSATION)
+        if (turns.isEmpty()) return null
+        val transcript = turns
+            .flatMap { it.messages }
+            .toMemoryTranscript(USER_MESSAGE_LENGTH, ASSISTANT_MESSAGE_LENGTH)
+        if (transcript.isBlank()) return null
+        return MemoryConsolidationConversation(
+            id = conversation.id.toString(),
+            title = conversation.title,
+            recentContext = "",
+            newTurns = transcript,
+        )
     }
 
     /**
@@ -367,6 +509,34 @@ private fun List<Batch>.withinTranscriptBudget(): List<Batch> {
         index == 0 || length <= MAX_TRANSCRIPT_LENGTH
     }
 }
+
+private fun List<MemoryConsolidationConversation>.withinGraphTranscriptBudget(): List<MemoryConsolidationConversation> {
+    var length = 0
+    return take(MAX_CONVERSATIONS_PER_RUN).filterIndexed { index, conversation ->
+        length += conversation.newTurns.length
+        index == 0 || length <= MAX_TRANSCRIPT_LENGTH
+    }
+}
+
+/**
+ * 纯图谱同步专用工具集：严格只允许读取 Markdown 记忆与对话，只允许读写关系图谱，
+ * 物理剔除全部 Markdown 写/改/追加/删除工具，确保绝无篡改记忆文件的可能。
+ */
+internal fun buildGraphOnlySyncTools(
+    memoryRepository: MemoryRepository,
+    memoryGraphRepository: MemoryGraphRepository,
+    conversationRepo: ConversationRepository,
+    memoryId: String,
+    assistantIds: Set<Uuid>,
+    sourceConversationId: String? = null,
+): List<Tool> = buildMemoryTools(memoryRepository, memoryId)
+    .filter { it.name !in MemoryToolNames.WRITES } +
+    buildMemoryGraphTools(
+        repository = memoryGraphRepository,
+        assistantId = memoryId,
+        sourceConversationId = sourceConversationId,
+    ) +
+    createMemoryConversationTools(conversationRepo, assistantIds)
 
 // 依次用记忆整理模型、快速模型，推理强度跟着用上的那个；整理要调用工具，都不支持时退回对话模型
 private fun Settings.consolidationModel(

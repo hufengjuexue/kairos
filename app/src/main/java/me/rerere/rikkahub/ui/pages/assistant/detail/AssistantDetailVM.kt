@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import me.rerere.rikkahub.data.ai.GraphSyncStatus
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.MemoryConsolidationStatus
 import me.rerere.rikkahub.data.datastore.Settings
@@ -96,6 +97,14 @@ class AssistantDetailVM(
         }
         .stateIn(
             scope = viewModelScope, started = SharingStarted.Eagerly, initialValue = MemoryConsolidationStatus()
+        )
+
+    val graphSync: StateFlow<GraphSyncStatus> = assistant
+        .flatMapLatest { currentAssistant ->
+            memoryConsolidationScheduler.graphSyncStatusOf(memoryIdOf(currentAssistant))
+        }
+        .stateIn(
+            scope = viewModelScope, started = SharingStarted.Eagerly, initialValue = GraphSyncStatus()
         )
 
     val providers = settingsStore
@@ -212,6 +221,16 @@ class AssistantDetailVM(
         memoryConsolidationScheduler.organize(memoryId)
     }
 
+    /** 独立同步关系图谱（只读记忆库与近期对话，不修改任何 Markdown 记忆文件） */
+    fun syncGraph() {
+        memoryConsolidationScheduler.syncGraph(memoryId)
+    }
+
+    /** 一键撤回上次关系图谱同步，恢复到同步前快照 */
+    fun undoLastGraphSync() {
+        memoryConsolidationScheduler.undoLastGraphSync(memoryId)
+    }
+
     fun deleteMemory(memory: MemoryFile) {
         viewModelScope.launch {
             memoryRepository.deleteFile(memoryIdOf(assistant.value), memory.path)
@@ -273,6 +292,38 @@ class AssistantDetailVM(
     fun updateGraphNodeSummary(nodeId: String, summary: String) {
         viewModelScope.launch {
             memoryGraphRepository.updateNodeSummary(nodeId, summary)
+        }
+    }
+
+    fun updateGraphNode(
+        nodeId: String,
+        name: String,
+        type: GraphNodeType,
+        aliases: List<String>,
+        summary: String,
+    ) {
+        viewModelScope.launch {
+            memoryGraphRepository.updateNode(
+                nodeId = nodeId,
+                name = name,
+                type = type,
+                aliases = aliases,
+                summary = summary,
+            )
+        }
+    }
+
+    fun updateGraphEdge(
+        edgeId: String,
+        relation: String,
+        excerpt: String,
+    ) {
+        viewModelScope.launch {
+            memoryGraphRepository.updateEdge(
+                edgeId = edgeId,
+                relation = relation,
+                excerpt = excerpt,
+            )
         }
     }
 

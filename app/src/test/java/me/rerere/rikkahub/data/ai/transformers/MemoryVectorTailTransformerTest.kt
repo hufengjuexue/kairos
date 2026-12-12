@@ -252,5 +252,14 @@ class MemoryVectorTailTransformerTest {
         assertTrue(chunk.text.contains("[现行生效] 岩仓玲音 —挚友→ 爱丽丝"))
         assertTrue(chunk.text.contains("[关联脉络] 岩仓玲音 —挚友→ 爱丽丝 ； 爱丽丝 —守护→ 不被遗忘的约定"))
         assertTrue(chunk.text.contains("[历史已变更/已撤销，非现状] 岩仓玲音 —同班同学→ 爱丽丝"))
+
+        // 全图谱节点均可切片进入向量/词法召回，即使不直呼大名也能按语义匹配，且 key 与直命去重一致
+        val allGraphChunks = MemoryVectorTailTransformer.chunkAllGraphNodes(snapshot)
+        assertEquals(3, allGraphChunks.size)
+        val vowChunk = allGraphChunks.first { it.path == "/graph/不被遗忘的约定" }
+        assertEquals(0, vowChunk.order)
+        assertTrue(vowChunk.text.contains("[现行生效] 爱丽丝 —守护→ 不被遗忘的约定"))
+        val matchedSame = allGraphChunks.first { it.path == chunk.path }
+        assertEquals(chunk.order, matchedSame.order)
     }
 }

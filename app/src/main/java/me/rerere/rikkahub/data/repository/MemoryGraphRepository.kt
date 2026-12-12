@@ -163,6 +163,7 @@ class MemoryGraphRepository(
         entities: List<GraphEntityInput>,
         edges: List<GraphEdgeInput>,
         sourceConversationId: String? = null,
+        supersedeEdgeIds: List<String> = emptyList(),
     ): GraphUpsertSummary = writeLock.withLock {
         val now = System.currentTimeMillis()
         val existingNodes = dao.getNodes(assistantId).map { it.toDomain() }.toMutableList()
@@ -247,6 +248,20 @@ class MemoryGraphRepository(
                 summary = entity.summary,
                 allowUpdateMetadata = true,
             )
+        }
+
+        // 顶层独立归档：允许直接将已解除/已失效的旧关系边标为历史，无需硬凑新边
+        for (supId in supersedeEdgeIds.distinct()) {
+            val target = existingEdges.firstOrNull { it.id == supId && it.assistantId == assistantId && it.isCurrent }
+            if (target != null) {
+                dao.markEdgeSuperseded(target.id, validTo = now, updatedAt = now)
+                val idx = existingEdges.indexOfFirst { it.id == target.id }
+                if (idx >= 0) {
+                    existingEdges[idx] = target.copy(isCurrent = false, validTo = now, updatedAt = now)
+                }
+                touchedEdgeIds += target.id
+                edgesSuperseded++
+            }
         }
 
         for (edgeInput in edges) {
@@ -360,9 +375,75 @@ class MemoryGraphRepository(
         dao.upsertNode(existing.copy(summary = summary.trim(), updatedAt = System.currentTimeMillis()))
     }
 
+    /** 编辑实体名称、类型、别名与概述；若目标 (type, nameNormalized) 与同助手下其它实体冲突则保留原名称与类型以防破坏唯一索引 */
+    suspend fun updateNode(
+        nodeId: String,
+        name: String,
+        type: GraphNodeType,
+        aliases: List<String>,
+        summary: String,
+    ) = writeLock.withLock {
+        val existing = dao.getNodeById(nodeId) ?: return@withLock
+        val cleanName = name.trim().ifEmpty { existing.name }
+        val cleanNorm = MemoryGraphSnapshot.normalizeGraphName(cleanName).ifEmpty { existing.nameNormalized }
+        val siblings = dao.getNodes(existing.assistantId)
+        val conflicts = siblings.any {
+            it.id != nodeId && it.nodeType == type.wireName && it.nameNormalized == cleanNorm
+        }
+        val finalName = if (conflicts) existing.name else cleanName
+        val finalNorm = if (conflicts) existing.nameNormalized else cleanNorm
+        val finalType = if (conflicts) existing.nodeType else type.wireName
+        val cleanAliases = aliases
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && MemoryGraphSnapshot.normalizeGraphName(it) != finalNorm }
+            .distinctBy { MemoryGraphSnapshot.normalizeGraphName(it) }
+        dao.upsertNode(
+            existing.copy(
+                nodeType = finalType,
+                name = finalName,
+                nameNormalized = finalNorm,
+                aliasesJson = JsonArray(cleanAliases.map(::JsonPrimitive)).toString(),
+                summary = summary.trim(),
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    /** 编辑已有关系边的关系名称与依据摘录 */
+    suspend fun updateEdge(
+        edgeId: String,
+        relation: String,
+        excerpt: String,
+    ) = writeLock.withLock {
+        val existing = dao.getEdgeById(edgeId) ?: return@withLock
+        val cleanRelation = relation.trim().ifEmpty { existing.edgeType }
+        dao.upsertEdge(
+            existing.copy(
+                edgeType = cleanRelation,
+                excerpt = excerpt.trim(),
+                updatedAt = System.currentTimeMillis(),
+            )
+        )
+    }
+
     suspend fun deleteGraphOfAssistant(assistantId: String) = writeLock.withLock {
         dao.deleteEdgesOfAssistant(assistantId)
         dao.deleteNodesOfAssistant(assistantId)
+    }
+
+    /** 将指定助手的关系图谱原子恢复到某个历史快照（用于一键撤回上次同步） */
+    suspend fun restoreSnapshot(
+        assistantId: String,
+        snapshot: MemoryGraphSnapshot,
+    ) = writeLock.withLock {
+        dao.deleteEdgesOfAssistant(assistantId)
+        dao.deleteNodesOfAssistant(assistantId)
+        if (snapshot.nodes.isNotEmpty()) {
+            dao.upsertNodes(snapshot.nodes.map { it.copy(assistantId = assistantId).toEntity() })
+        }
+        if (snapshot.edges.isNotEmpty()) {
+            dao.upsertEdges(snapshot.edges.map { it.copy(assistantId = assistantId).toEntity() })
+        }
     }
 
     suspend fun copyGraph(fromAssistantId: String, toAssistantId: String) = writeLock.withLock {

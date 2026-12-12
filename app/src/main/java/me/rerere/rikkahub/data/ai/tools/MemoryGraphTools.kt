@@ -108,6 +108,7 @@ fun buildMemoryGraphTools(
             Insert or update entities and temporal relationship edges in the memory graph.
             When a relation evolves or replaces an old state (e.g. enemy -> ally, located_in A -> located_in B, holds -> returned),
             pass supersede_edge_ids and/or replace_relation_types so the previous edge is marked historical (is_current=false, valid_to set) instead of overwritten destructively.
+            When a prior vow or rule is simply revoked with no replacement edge, pass top-level supersede_edge_ids directly.
         """.trimIndent(),
         parameters = {
             InputSchema.Obj(
@@ -159,12 +160,18 @@ fun buildMemoryGraphTools(
                             })
                         })
                     })
+                    put("supersede_edge_ids", buildJsonObject {
+                        put("type", "array")
+                        put("items", buildJsonObject { put("type", "string") })
+                        put("description", "Optional top-level existing edge IDs to archive directly as historical (for pure revocations with no replacement edge)")
+                    })
                 },
             )
         },
         execute = { args ->
             val rawEntities = (args.jsonObject["entities"] as? JsonArray).orEmpty()
             val rawEdges = (args.jsonObject["edges"] as? JsonArray).orEmpty()
+            val topSupersedeIds = args.jsonObject.stringList("supersede_edge_ids")
 
             val entities = rawEntities.mapNotNull { el ->
                 val obj = el as? JsonObject ?: return@mapNotNull null
@@ -196,9 +203,9 @@ fun buildMemoryGraphTools(
                 )
             }
 
-            if (entities.isEmpty() && edges.isEmpty()) {
+            if (entities.isEmpty() && edges.isEmpty() && topSupersedeIds.isEmpty()) {
                 return@Tool graphToolOutput {
-                    put("error", "At least one entity or edge is required.")
+                    put("error", "At least one entity, edge, or supersede_edge_ids entry is required.")
                 }
             }
 
@@ -217,6 +224,7 @@ fun buildMemoryGraphTools(
                 entities = entities,
                 edges = edges,
                 sourceConversationId = sourceConversationId,
+                supersedeEdgeIds = topSupersedeIds,
             )
             graphToolOutput {
                 put("nodes_created", summary.nodesCreated)

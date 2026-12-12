@@ -97,6 +97,7 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
     val memories by vm.memories.collectAsStateWithLifecycle()
     val memoryGraph by vm.memoryGraph.collectAsStateWithLifecycle()
     val consolidation by vm.memoryConsolidation.collectAsStateWithLifecycle()
+    val graphSync by vm.graphSync.collectAsStateWithLifecycle()
     val navController = LocalNavController.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val pagerState = rememberPagerState(
@@ -171,10 +172,15 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
                     MemoryTab.GRAPH -> MemoryGraphTab(
                         snapshot = memoryGraph,
                         enableMemory = assistant.enableMemory,
+                        graphSync = graphSync.takeIf { assistant.enableMemory },
+                        onSyncGraph = { vm.syncGraph() },
+                        onUndoGraphSync = { vm.undoLastGraphSync() },
                         showAddRelationDialog = showAddGraphDialog,
                         onDismissAddRelationDialog = { showAddGraphDialog = false },
                         onOpenAddRelationDialog = { showAddGraphDialog = true },
                         onUpsertRelation = vm::upsertGraphRelation,
+                        onUpdateNode = vm::updateGraphNode,
+                        onUpdateEdge = vm::updateGraphEdge,
                         onSupersedeEdge = vm::supersedeGraphEdge,
                         onRestoreEdge = vm::restoreGraphEdge,
                         onDeleteEdge = vm::deleteGraphEdge,

@@ -7,6 +7,9 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.GraphNodeType
+import me.rerere.rikkahub.data.model.MemoryGraphNode
+import me.rerere.rikkahub.data.model.MemoryGraphSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -33,6 +36,11 @@ class MemoryConsolidationSchedulerTest {
         // 助手关了自动整理的对话
         val manual = mutableSetOf<Uuid>()
         val calls = mutableListOf<Call>()
+        val graphSyncCalls = mutableListOf<String>()
+        val restoredSnapshots = mutableListOf<Pair<String, MemoryGraphSnapshot>>()
+        var graphSyncResult: GraphSyncRun? = null
+        var graphSyncFailure: Exception? = null
+        var graphSyncGate: CompletableDeferred<Unit>? = null
         var failure: Exception? = null
         var gate: CompletableDeferred<Unit>? = null
 
@@ -90,6 +98,23 @@ class MemoryConsolidationSchedulerTest {
                 changedPaths = listOf("/core.md"),
                 advancedConversations = if (stuck) emptySet() else batch.toSet(),
             )
+        }
+
+        override suspend fun syncGraph(memoryId: String): GraphSyncRun? {
+            graphSyncCalls += memoryId
+            graphSyncGate?.await()
+            graphSyncFailure?.let { throw it }
+            return graphSyncResult ?: GraphSyncRun(
+                memoryId = memoryId,
+                finishedAt = 123L,
+                addedNodes = 1,
+                addedEdges = 2,
+                supersededEdges = 1,
+            )
+        }
+
+        override suspend fun restoreGraphSnapshot(memoryId: String, snapshot: MemoryGraphSnapshot) {
+            restoredSnapshots += memoryId to snapshot
         }
     }
 
@@ -507,5 +532,105 @@ class MemoryConsolidationSchedulerTest {
 
         assertEquals(1, worker.calls.size)
         assertEquals("model unavailable", scheduler.statusOf(memoryId).first().lastRun?.error)
+    }
+
+    @Test
+    fun `manual graph sync runs independently without touching memory consolidation state`() = runTest {
+        val scheduler = scheduler()
+        worker.pending[chat.id] = 2
+        worker.manual += chat.id
+        scheduler.finishTurn(chat, pendingTurns = 2)
+        runCurrent()
+
+        scheduler.syncGraph(memoryId)
+        runCurrent()
+
+        assertEquals(listOf(memoryId), worker.graphSyncCalls)
+        assertTrue(worker.calls.isEmpty())
+        assertEquals(2, scheduler.statusOf(memoryId).first().pendingTurns)
+
+        val graphStatus = scheduler.graphSyncStatusOf(memoryId).first()
+        assertFalse(graphStatus.running)
+        assertEquals(1, graphStatus.lastRun?.addedNodes)
+        assertEquals(2, graphStatus.lastRun?.addedEdges)
+        assertEquals(1, graphStatus.lastRun?.supersededEdges)
+        assertNull(graphStatus.lastRun?.error)
+        assertEquals(0, activeHolds)
+    }
+
+    @Test
+    fun `manual graph sync ignores duplicate clicks while already running`() = runTest {
+        val scheduler = scheduler()
+        val gate = CompletableDeferred<Unit>()
+        worker.graphSyncGate = gate
+
+        scheduler.syncGraph(memoryId)
+        runCurrent()
+        assertTrue(scheduler.graphSyncStatusOf(memoryId).first().running)
+
+        scheduler.syncGraph(memoryId)
+        runCurrent()
+        assertEquals(1, worker.graphSyncCalls.size)
+
+        gate.complete(Unit)
+        runCurrent()
+        assertFalse(scheduler.graphSyncStatusOf(memoryId).first().running)
+        assertEquals(1, worker.graphSyncCalls.size)
+    }
+
+    @Test
+    fun `manual graph sync records error and releases keepAlive on failure`() = runTest {
+        val scheduler = scheduler()
+        worker.graphSyncFailure = IllegalStateException("graph timeout")
+
+        scheduler.syncGraph(memoryId)
+        runCurrent()
+
+        val graphStatus = scheduler.graphSyncStatusOf(memoryId).first()
+        assertFalse(graphStatus.running)
+        assertEquals("graph timeout", graphStatus.lastRun?.error)
+        assertEquals(0, activeHolds)
+    }
+
+    @Test
+    fun `undoLastGraphSync restores pre-sync snapshot once and clears rollback state`() = runTest {
+        val scheduler = scheduler()
+        val before = MemoryGraphSnapshot(
+            nodes = listOf(
+                MemoryGraphNode(
+                    id = "n1",
+                    assistantId = memoryId,
+                    type = GraphNodeType.CHARACTER,
+                    name = "林知",
+                    nameNormalized = "林知",
+                )
+            ),
+        )
+        worker.graphSyncResult = GraphSyncRun(
+            memoryId = memoryId,
+            finishedAt = 200L,
+            addedNodes = 2,
+            addedEdges = 3,
+            rollbackSnapshot = before,
+        )
+
+        scheduler.syncGraph(memoryId)
+        runCurrent()
+        assertTrue(scheduler.graphSyncStatusOf(memoryId).first().lastRun?.canUndo == true)
+
+        scheduler.undoLastGraphSync(memoryId)
+        runCurrent()
+
+        assertEquals(listOf(memoryId to before), worker.restoredSnapshots)
+        val afterUndo = scheduler.graphSyncStatusOf(memoryId).first()
+        assertFalse(afterUndo.running)
+        assertTrue(afterUndo.lastRun?.undone == true)
+        assertFalse(afterUndo.lastRun?.canUndo == true)
+        assertNull(afterUndo.lastRun?.rollbackSnapshot)
+
+        // 二次调用不再重复恢复
+        scheduler.undoLastGraphSync(memoryId)
+        runCurrent()
+        assertEquals(1, worker.restoredSnapshots.size)
     }
 }
