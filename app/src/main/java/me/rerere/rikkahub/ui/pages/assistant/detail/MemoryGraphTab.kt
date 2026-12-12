@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.assistant.detail
 
+import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -25,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -67,9 +70,12 @@ import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.ChartScatter
 import me.rerere.hugeicons.stroke.Clock01
 import me.rerere.hugeicons.stroke.Delete01
+import me.rerere.hugeicons.stroke.PencilEdit01
 import me.rerere.hugeicons.stroke.Refresh03
 import me.rerere.hugeicons.stroke.Search01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.ai.GraphSyncRun
+import me.rerere.rikkahub.data.ai.GraphSyncStatus
 import me.rerere.rikkahub.data.model.GraphNodeType
 import me.rerere.rikkahub.data.model.MemoryGraphEdge
 import me.rerere.rikkahub.data.model.MemoryGraphNode
@@ -87,6 +93,8 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 private const val MAX_CANVAS_NODES = 40
 
@@ -94,6 +102,9 @@ private const val MAX_CANVAS_NODES = 40
 fun MemoryGraphTab(
     snapshot: MemoryGraphSnapshot,
     enableMemory: Boolean,
+    graphSync: GraphSyncStatus?,
+    onSyncGraph: () -> Unit,
+    onUndoGraphSync: () -> Unit,
     showAddRelationDialog: Boolean,
     onDismissAddRelationDialog: () -> Unit,
     onOpenAddRelationDialog: () -> Unit,
@@ -105,6 +116,18 @@ fun MemoryGraphTab(
         toType: GraphNodeType,
         excerpt: String,
         replaceRelations: List<String>,
+    ) -> Unit,
+    onUpdateNode: (
+        nodeId: String,
+        name: String,
+        type: GraphNodeType,
+        aliases: List<String>,
+        summary: String,
+    ) -> Unit,
+    onUpdateEdge: (
+        edgeId: String,
+        relation: String,
+        excerpt: String,
     ) -> Unit,
     onSupersedeEdge: (edgeId: String) -> Unit,
     onRestoreEdge: (edgeId: String) -> Unit,
@@ -118,6 +141,8 @@ fun MemoryGraphTab(
     var showHistoricalSection by remember { mutableStateOf(true) }
     var pendingDeleteNode by remember { mutableStateOf<MemoryGraphNode?>(null) }
     var pendingDeleteEdge by remember { mutableStateOf<MemoryGraphEdge?>(null) }
+    var editingNode by remember { mutableStateOf<MemoryGraphNode?>(null) }
+    var editingEdge by remember { mutableStateOf<MemoryGraphEdge?>(null) }
     var prefillFromNode by remember { mutableStateOf<MemoryGraphNode?>(null) }
 
     val filteredNodes = remember(snapshot, searchQuery, selectedType) {
@@ -165,26 +190,65 @@ fun MemoryGraphTab(
         )
     }
 
-    if (snapshot.nodes.isEmpty()) {
-        ExtensionEmptyState(
-            message = stringResource(R.string.assistant_page_graph_empty),
-            description = stringResource(
-                if (enableMemory) {
-                    R.string.assistant_page_graph_empty_hint
-                } else {
-                    R.string.assistant_page_memory_empty_disabled_hint
-                }
-            ),
-            buttonText = stringResource(
-                if (enableMemory) {
-                    R.string.assistant_page_graph_add_relation
-                } else {
-                    R.string.settings
-                }
-            ),
-            onAction = if (enableMemory) onOpenAddRelationDialog else onOpenSettings,
-            icon = HugeIcons.ChartScatter,
+    editingNode?.let { targetNode ->
+        EditGraphNodeDialog(
+            node = targetNode,
+            onDismiss = { editingNode = null },
+            onConfirm = { name, type, aliases, summary ->
+                onUpdateNode(targetNode.id, name, type, aliases, summary)
+                editingNode = null
+            },
         )
+    }
+
+    editingEdge?.let { targetEdge ->
+        EditGraphEdgeDialog(
+            edge = targetEdge,
+            snapshot = snapshot,
+            onDismiss = { editingEdge = null },
+            onConfirm = { relation, excerpt ->
+                onUpdateEdge(targetEdge.id, relation, excerpt)
+                editingEdge = null
+            },
+        )
+    }
+
+    if (snapshot.nodes.isEmpty()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (graphSync != null) {
+                GraphSyncSection(
+                    status = graphSync,
+                    onSync = onSyncGraph,
+                    onUndo = onUndoGraphSync,
+                )
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                ExtensionEmptyState(
+                    message = stringResource(R.string.assistant_page_graph_empty),
+                    description = stringResource(
+                        if (enableMemory) {
+                            R.string.assistant_page_graph_empty_hint
+                        } else {
+                            R.string.assistant_page_memory_empty_disabled_hint
+                        }
+                    ),
+                    buttonText = stringResource(
+                        if (enableMemory) {
+                            R.string.assistant_page_graph_add_relation
+                        } else {
+                            R.string.settings
+                        }
+                    ),
+                    onAction = if (enableMemory) onOpenAddRelationDialog else onOpenSettings,
+                    icon = HugeIcons.ChartScatter,
+                )
+            }
+        }
         return
     }
 
@@ -195,6 +259,14 @@ fun MemoryGraphTab(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (graphSync != null) {
+            GraphSyncSection(
+                status = graphSync,
+                onSync = onSyncGraph,
+                onUndo = onUndoGraphSync,
+            )
+        }
+
         // 顶部统计胶囊
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -283,6 +355,8 @@ fun MemoryGraphTab(
                 showHistorical = showHistoricalSection,
                 onToggleHistorical = { showHistoricalSection = !showHistoricalSection },
                 onAddRelationFromNode = { prefillFromNode = selectedNode },
+                onEditNode = { editingNode = selectedNode },
+                onEditEdge = { editingEdge = it },
                 onSupersedeEdge = onSupersedeEdge,
                 onRestoreEdge = onRestoreEdge,
                 onDeleteEdge = { pendingDeleteEdge = it },
@@ -654,6 +728,8 @@ private fun SelectedNodeTimelineCard(
     showHistorical: Boolean,
     onToggleHistorical: () -> Unit,
     onAddRelationFromNode: () -> Unit,
+    onEditNode: () -> Unit,
+    onEditEdge: (MemoryGraphEdge) -> Unit,
     onSupersedeEdge: (String) -> Unit,
     onRestoreEdge: (String) -> Unit,
     onDeleteEdge: (MemoryGraphEdge) -> Unit,
@@ -720,6 +796,12 @@ private fun SelectedNodeTimelineCard(
                     }
                 }
                 Row {
+                    IconButton(onClick = onEditNode) {
+                        Icon(
+                            imageVector = HugeIcons.PencilEdit01,
+                            contentDescription = stringResource(R.string.assistant_page_graph_edit_node),
+                        )
+                    }
                     IconButton(onClick = onAddRelationFromNode) {
                         Icon(
                             imageVector = HugeIcons.Add01,
@@ -756,6 +838,7 @@ private fun SelectedNodeTimelineCard(
                         focusNodeId = node.id,
                         snapshot = snapshot,
                         onSelectRelatedNode = onSelectRelatedNode,
+                        onEdit = { onEditEdge(edge) },
                         onToggleState = { onSupersedeEdge(edge.id) },
                         onDelete = { onDeleteEdge(edge) },
                     )
@@ -805,6 +888,7 @@ private fun SelectedNodeTimelineCard(
                                 focusNodeId = node.id,
                                 snapshot = snapshot,
                                 onSelectRelatedNode = onSelectRelatedNode,
+                                onEdit = { onEditEdge(edge) },
                                 onToggleState = { onRestoreEdge(edge.id) },
                                 onDelete = { onDeleteEdge(edge) },
                             )
@@ -822,6 +906,7 @@ private fun GraphEdgeRow(
     focusNodeId: String,
     snapshot: MemoryGraphSnapshot,
     onSelectRelatedNode: (String) -> Unit,
+    onEdit: () -> Unit,
     onToggleState: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -898,6 +983,14 @@ private fun GraphEdgeRow(
                             }
                         ),
                         style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = HugeIcons.PencilEdit01,
+                        contentDescription = stringResource(R.string.assistant_page_graph_edit_edge),
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
@@ -1030,6 +1123,137 @@ private fun AddGraphRelationDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EditGraphNodeDialog(
+    node: MemoryGraphNode,
+    onDismiss: () -> Unit,
+    onConfirm: (name: String, type: GraphNodeType, aliases: List<String>, summary: String) -> Unit,
+) {
+    var name by remember(node.id) { mutableStateOf(node.name) }
+    var type by remember(node.id) { mutableStateOf(node.type) }
+    var aliasesText by remember(node.id) { mutableStateOf(node.aliases.joinToString(", ")) }
+    var summary by remember(node.id) { mutableStateOf(node.summary) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.assistant_page_graph_edit_node)) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.assistant_page_graph_field_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GraphNodeType.entries.forEach { candidate ->
+                        FilterChip(
+                            selected = type == candidate,
+                            onClick = { type = candidate },
+                            label = { Text(nodeTypeLabel(candidate)) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = aliasesText,
+                    onValueChange = { aliasesText = it },
+                    label = { Text(stringResource(R.string.assistant_page_graph_field_aliases)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = summary,
+                    onValueChange = { summary = it },
+                    label = { Text(stringResource(R.string.assistant_page_graph_field_summary)) },
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank(),
+                onClick = {
+                    val aliases = aliasesText
+                        .split(',', '，', ';', '；', '/')
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                    onConfirm(name.trim(), type, aliases, summary.trim())
+                },
+            ) {
+                Text(stringResource(R.string.confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
+@Composable
+private fun EditGraphEdgeDialog(
+    edge: MemoryGraphEdge,
+    snapshot: MemoryGraphSnapshot,
+    onDismiss: () -> Unit,
+    onConfirm: (relation: String, excerpt: String) -> Unit,
+) {
+    var relation by remember(edge.id) { mutableStateOf(edge.relation) }
+    var excerpt by remember(edge.id) { mutableStateOf(edge.excerpt) }
+    val fromName = snapshot.nodeMap[edge.fromId]?.name ?: edge.fromId
+    val toName = snapshot.nodeMap[edge.toId]?.name ?: edge.toId
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.assistant_page_graph_edit_edge)) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "$fromName  →  $toName",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = relation,
+                    onValueChange = { relation = it },
+                    label = { Text(stringResource(R.string.assistant_page_graph_field_relation)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = excerpt,
+                    onValueChange = { excerpt = it },
+                    label = { Text(stringResource(R.string.assistant_page_graph_field_excerpt)) },
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = relation.isNotBlank(),
+                onClick = { onConfirm(relation.trim(), excerpt.trim()) },
+            ) {
+                Text(stringResource(R.string.confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
+}
+
 @Composable
 private fun nodeTypeLabel(type: GraphNodeType): String = when (type) {
     GraphNodeType.CHARACTER -> stringResource(R.string.assistant_page_graph_type_character)
@@ -1146,3 +1370,111 @@ private fun computeGraphLayout(
         }
     }
 }
+
+/** 独立关系图谱手动同步卡片：与记忆页「整理记忆」样式一致，但仅读取记忆库/对话、绝不改写记忆文件 */
+@Composable
+private fun GraphSyncSection(
+    status: GraphSyncStatus,
+    onSync: () -> Unit,
+    onUndo: () -> Unit,
+) {
+    val lastRun = status.lastRun
+    var showUndoConfirm by remember { mutableStateOf(false) }
+
+    CardGroup {
+        item(
+            headlineContent = { Text(stringResource(R.string.assistant_page_graph_sync_title)) },
+            supportingContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(graphSyncSummary(status))
+                    if (!status.running && lastRun?.canUndo == true) {
+                        TextButton(
+                            onClick = { showUndoConfirm = true },
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.assistant_page_graph_sync_undo),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
+            },
+            trailingContent = {
+                if (status.running) {
+                    ContainedLoadingIndicator(modifier = Modifier.size(32.dp))
+                } else {
+                    FilledTonalButton(onClick = onSync) {
+                        Text(
+                            stringResource(
+                                if (lastRun?.error != null) {
+                                    R.string.assistant_page_memory_dream_retry
+                                } else {
+                                    R.string.assistant_page_graph_sync_now
+                                }
+                            )
+                        )
+                    }
+                }
+            },
+        )
+    }
+
+    RikkaConfirmDialog(
+        show = showUndoConfirm,
+        title = stringResource(R.string.assistant_page_graph_sync_undo),
+        confirmText = stringResource(R.string.confirm),
+        dismissText = stringResource(R.string.cancel),
+        onConfirm = {
+            showUndoConfirm = false
+            onUndo()
+        },
+        onDismiss = { showUndoConfirm = false },
+        text = {
+            Text(stringResource(R.string.assistant_page_graph_sync_undo_confirm))
+        },
+    )
+}
+
+@Composable
+private fun graphSyncSummary(status: GraphSyncStatus): String {
+    val lastRun = status.lastRun
+    return when {
+        status.running -> stringResource(R.string.assistant_page_graph_sync_running)
+        lastRun?.error != null -> lastRun.error
+        lastRun?.undone == true -> {
+            val time = DateUtils.getRelativeTimeSpanString(
+                lastRun.finishedAt,
+                System.currentTimeMillis(),
+                DateUtils.MINUTE_IN_MILLIS,
+                DateUtils.FORMAT_ABBREV_MONTH,
+            ).toString()
+            "$time: ${stringResource(R.string.assistant_page_graph_sync_undone)}"
+        }
+        lastRun != null -> {
+            val time = DateUtils.getRelativeTimeSpanString(
+                lastRun.finishedAt,
+                System.currentTimeMillis(),
+                DateUtils.MINUTE_IN_MILLIS,
+                DateUtils.FORMAT_ABBREV_MONTH,
+            ).toString()
+            val detail = graphSyncResultText(lastRun)
+            val duration = graphDurationTextOf(lastRun.duration)
+            "$time: $detail ($duration)"
+        }
+        else -> stringResource(R.string.assistant_page_graph_sync_hint)
+    }
+}
+
+@Composable
+private fun graphSyncResultText(run: GraphSyncRun): String {
+    if (!run.hasChanges) return stringResource(R.string.assistant_page_graph_sync_no_changes)
+    return buildList {
+        if (run.addedNodes > 0) add(stringResource(R.string.assistant_page_graph_sync_added_nodes, run.addedNodes))
+        if (run.addedEdges > 0) add(stringResource(R.string.assistant_page_graph_sync_added_edges, run.addedEdges))
+        if (run.supersededEdges > 0) add(stringResource(R.string.assistant_page_graph_sync_superseded_edges, run.supersededEdges))
+    }.joinToString(" · ")
+}
+
+private fun graphDurationTextOf(duration: Duration): String =
+    duration.inWholeSeconds.coerceAtLeast(1).seconds.toString()

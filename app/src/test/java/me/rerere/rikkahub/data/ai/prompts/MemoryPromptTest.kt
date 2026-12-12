@@ -1,6 +1,10 @@
 package me.rerere.rikkahub.data.ai.prompts
 
+import me.rerere.rikkahub.data.model.GraphNodeType
 import me.rerere.rikkahub.data.model.MemoryFile
+import me.rerere.rikkahub.data.model.MemoryGraphEdge
+import me.rerere.rikkahub.data.model.MemoryGraphNode
+import me.rerere.rikkahub.data.model.MemoryGraphSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -110,5 +114,45 @@ class MemoryPromptTest {
         assertFalse(consolidationPrompt.contains("zero to two records"))
         assertTrue(memoryPrompt.contains("## Factual & canon grounding"))
         assertTrue(consolidationPrompt.contains("hot-cold sync"))
+    }
+
+    @Test
+    fun `graph-only sync prompt enforces read-only memory files and includes current graph snapshot`() {
+        val prompt = buildGraphOnlySyncPrompt()
+        assertTrue(prompt.contains("READ-ONLY access to memory files"))
+        assertTrue(prompt.contains("Never attempt to modify Markdown memory files"))
+        assertTrue(prompt.contains("graph_upsert_relations"))
+        assertTrue(prompt.contains("supersede_edge_ids"))
+
+        val nodeA = MemoryGraphNode(id = "n1", assistantId = "a1", type = GraphNodeType.CHARACTER, name = "林知", nameNormalized = "林知", aliases = listOf("知哥"))
+        val nodeB = MemoryGraphNode(id = "n2", assistantId = "a1", type = GraphNodeType.VOW, name = "旧城之约", nameNormalized = "旧城之约")
+        val activeEdge = MemoryGraphEdge(
+            id = "e1",
+            assistantId = "a1",
+            fromId = "n1",
+            toId = "n2",
+            relation = "共同确立",
+            excerpt = "返程后再一同开启旧书房",
+            isCurrent = true,
+        )
+        val pastEdge = MemoryGraphEdge(
+            id = "e0",
+            assistantId = "a1",
+            fromId = "n1",
+            toId = "n2",
+            relation = "旧状态",
+            isCurrent = false,
+            validTo = 100L,
+        )
+        val input = buildGraphOnlySyncInput(
+            files = listOf(core),
+            snapshot = MemoryGraphSnapshot(nodes = listOf(nodeA, nodeB), edges = listOf(activeEdge, pastEdge)),
+            conversations = emptyList(),
+        )
+        assertTrue(input.contains("<current_graph>"))
+        assertTrue(input.contains("[character] 林知 [aliases: 知哥]"))
+        assertTrue(input.contains("(id=e1) 林知 —[共同确立]→ 旧城之约 | 返程后再一同开启旧书房"))
+        assertTrue(input.contains("[past] 林知 —[旧状态]→ 旧城之约"))
+        assertTrue(input.contains("(no recent conversations)"))
     }
 }

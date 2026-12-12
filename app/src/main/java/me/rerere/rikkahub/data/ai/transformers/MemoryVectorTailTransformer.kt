@@ -199,11 +199,13 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 .trim()
             if (query.isBlank()) return@runCatching ""
 
+            val graphChunks = chunkMatchedGraph(graphSnapshot, query)
+            val allGraphChunks = chunkAllGraphNodes(graphSnapshot)
             val chunks = buildList {
                 addAll(chunkMemoryFiles(files))
                 addAll(chunkOverflowDialogue(overflowMessages, ctx.assistant.name.ifBlank { "角色" }))
+                addAll(allGraphChunks)
             }
-            val graphChunks = chunkMatchedGraph(graphSnapshot, query)
             if (chunks.isEmpty() && graphChunks.isEmpty()) return@runCatching ""
 
             val decisionModel = settings.resolveDecisionModel()
@@ -385,63 +387,81 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
 
         if (matched.isEmpty()) return emptyList()
 
-        return matched.mapIndexedNotNull { idx, (node, _, _, _) ->
-            val allEdges = snapshot.edgesOf(node.id, includeHistorical = true)
-            val currentEdges = allEdges
-                .filter { it.isCurrent }
-                .sortedByDescending { it.updatedAt }
-                .take(6)
-            val historicalEdges = allEdges
-                .filter { !it.isCurrent }
-                .sortedByDescending { it.validTo ?: it.updatedAt }
-                .take(3)
-            // 2-hop 间接活跃脉络：补足纯文本向量检索搜不到的跨实体因果链
-            val twoHopPaths = snapshot.findNetworkPaths(
-                anchorIds = setOf(node.id),
-                maxDepth = 2,
-                limit = 8,
-            ).filter { it.size == 2 }.take(3)
+        return matched.mapNotNull { (node, _, _, _) ->
+            formatGraphNodeChunk(snapshot, node)
+        }
+    }
 
-            val text = buildString {
-                if (node.summary.isNotBlank()) {
-                    appendLine("概述：${node.summary.trim()}")
-                }
-                if (node.aliases.isNotEmpty()) {
-                    appendLine("别名：${node.aliases.joinToString(" / ")}")
-                }
-                currentEdges.forEach { edge ->
-                    val fromName = nodeMap[edge.fromId]?.name ?: edge.fromId
-                    val toName = nodeMap[edge.toId]?.name ?: edge.toId
-                    val detail = edge.excerpt.trim().takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty()
-                    appendLine("[现行生效] $fromName —${edge.relation}→ $toName$detail")
-                }
-                twoHopPaths.forEach { path ->
-                    val chain = path.joinToString(" ； ") { edge ->
-                        val fromName = nodeMap[edge.fromId]?.name ?: edge.fromId
-                        val toName = nodeMap[edge.toId]?.name ?: edge.toId
-                        "$fromName —${edge.relation}→ $toName"
-                    }
-                    appendLine("[关联脉络] $chain")
-                }
-                historicalEdges.forEach { edge ->
-                    val fromName = nodeMap[edge.fromId]?.name ?: edge.fromId
-                    val toName = nodeMap[edge.toId]?.name ?: edge.toId
-                    val detail = edge.excerpt.trim().takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty()
-                    appendLine("[历史已变更/已撤销，非现状] $fromName —${edge.relation}→ $toName$detail")
-                }
-            }.trim()
+    /** 将全部有效图谱节点切片，参与向量语义检索与词法兜底（即使对话未直呼实体名/别名也能按语义召回） */
+    internal fun chunkAllGraphNodes(snapshot: MemoryGraphSnapshot): List<RecallChunk> {
+        if (snapshot.nodes.isEmpty()) return emptyList()
+        return snapshot.nodes.mapNotNull { node ->
+            formatGraphNodeChunk(snapshot, node)
+        }
+    }
 
-            if (text.isBlank()) {
-                null
-            } else {
-                RecallChunk(
-                    namespace = "graph",
-                    path = "/graph/${node.name}",
-                    title = "关系图谱·${node.name}",
-                    order = idx,
-                    text = text,
-                )
+    private fun formatGraphNodeChunk(
+        snapshot: MemoryGraphSnapshot,
+        node: me.rerere.rikkahub.data.model.MemoryGraphNode,
+    ): RecallChunk? {
+        val nodeMap = snapshot.nodeMap
+        val allEdges = snapshot.edgesOf(node.id, includeHistorical = true)
+        if (allEdges.isEmpty() && node.summary.isBlank()) return null
+
+        val currentEdges = allEdges
+            .filter { it.isCurrent }
+            .sortedByDescending { it.updatedAt }
+            .take(6)
+        val historicalEdges = allEdges
+            .filter { !it.isCurrent }
+            .sortedByDescending { it.validTo ?: it.updatedAt }
+            .take(3)
+        // 2-hop 间接活跃脉络：补足纯文本向量检索搜不到的跨实体因果链
+        val twoHopPaths = snapshot.findNetworkPaths(
+            anchorIds = setOf(node.id),
+            maxDepth = 2,
+            limit = 8,
+        ).filter { it.size == 2 }.take(3)
+
+        val text = buildString {
+            if (node.summary.isNotBlank()) {
+                appendLine("概述：${node.summary.trim()}")
             }
+            if (node.aliases.isNotEmpty()) {
+                appendLine("别名：${node.aliases.joinToString(" / ")}")
+            }
+            currentEdges.forEach { edge ->
+                val fromName = nodeMap[edge.fromId]?.name ?: edge.fromId
+                val toName = nodeMap[edge.toId]?.name ?: edge.toId
+                val detail = edge.excerpt.trim().takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty()
+                appendLine("[现行生效] $fromName —${edge.relation}→ $toName$detail")
+            }
+            twoHopPaths.forEach { path ->
+                val chain = path.joinToString(" ； ") { edge ->
+                    val fromName = nodeMap[edge.fromId]?.name ?: edge.fromId
+                    val toName = nodeMap[edge.toId]?.name ?: edge.toId
+                    "$fromName —${edge.relation}→ $toName"
+                }
+                appendLine("[关联脉络] $chain")
+            }
+            historicalEdges.forEach { edge ->
+                val fromName = nodeMap[edge.fromId]?.name ?: edge.fromId
+                val toName = nodeMap[edge.toId]?.name ?: edge.toId
+                val detail = edge.excerpt.trim().takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty()
+                appendLine("[历史已变更/已撤销，非现状] $fromName —${edge.relation}→ $toName$detail")
+            }
+        }.trim()
+
+        return if (text.isBlank()) {
+            null
+        } else {
+            RecallChunk(
+                namespace = "graph",
+                path = "/graph/${node.name}",
+                title = "关系图谱·${node.name}",
+                order = 0,
+                text = text,
+            )
         }
     }
 

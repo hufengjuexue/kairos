@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.MemoryGraphSnapshot
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeSource
@@ -71,6 +72,28 @@ data class MemoryConsolidationStatus(
     val lastRun: MemoryConsolidationRun? = null,
 )
 
+/** 独立同步关系图谱（只读记忆库/对话，绝不改写 Markdown 记忆文件）的单次结果 */
+data class GraphSyncRun(
+    val memoryId: String,
+    val finishedAt: Long,
+    val addedNodes: Int = 0,
+    val addedEdges: Int = 0,
+    val supersededEdges: Int = 0,
+    val duration: Duration = Duration.ZERO,
+    val error: String? = null,
+    /** 同步前快照（仅当本次同步实际改动了图谱且尚未撤回时保留，用于一键撤回） */
+    val rollbackSnapshot: MemoryGraphSnapshot? = null,
+    val undone: Boolean = false,
+) {
+    val hasChanges: Boolean get() = addedNodes > 0 || addedEdges > 0 || supersededEdges > 0
+    val canUndo: Boolean get() = !undone && error == null && hasChanges && rollbackSnapshot != null
+}
+
+data class GraphSyncStatus(
+    val running: Boolean = false,
+    val lastRun: GraphSyncRun? = null,
+)
+
 /** 调度器依赖的整理能力，由 [MemoryConsolidator] 实现 */
 interface MemoryConsolidationWorker {
     /** [conversation] 里还没整理的轮次；助手没开记忆或没有新的轮次时返回 null，没开自动整理也照样返回 */
@@ -97,6 +120,12 @@ interface MemoryConsolidationWorker {
         conversationIds: Set<Uuid>,
         fullReview: Boolean,
     ): MemoryConsolidationRun?
+
+    /** 仅同步关系图谱：只读记忆库与近期对话，绝不修改任何 Markdown 记忆文件或整理进度 */
+    suspend fun syncGraph(memoryId: String): GraphSyncRun? = null
+
+    /** 将关系图谱恢复到同步前快照 */
+    suspend fun restoreGraphSnapshot(memoryId: String, snapshot: MemoryGraphSnapshot) {}
 }
 
 /** 整理期间让进程不被系统冻结或回收；拿不到时返回的句柄什么都不做，整理照常进行 */
@@ -125,14 +154,19 @@ class MemoryConsolidationScheduler(
     private val pending = mutableMapOf<String, Map<Uuid, PendingMemoryConversation>>()
     private val timers = mutableMapOf<String, Job>()
     private val runLocks = mutableMapOf<String, Mutex>()
+    private val graphRunLocks = mutableMapOf<String, Mutex>()
 
     // 上次整理失败、之后还没有新轮次的记忆库
     private val failed = mutableSetOf<String>()
 
     private val status = MutableStateFlow<Map<String, MemoryConsolidationStatus>>(emptyMap())
+    private val graphStatus = MutableStateFlow<Map<String, GraphSyncStatus>>(emptyMap())
 
     fun statusOf(memoryId: String): Flow<MemoryConsolidationStatus> =
         status.map { it[memoryId] ?: MemoryConsolidationStatus() }.distinctUntilChanged()
+
+    fun graphSyncStatusOf(memoryId: String): Flow<GraphSyncStatus> =
+        graphStatus.map { it[memoryId] ?: GraphSyncStatus() }.distinctUntilChanged()
 
     /** 一轮对话结束：空闲一段时间后整理，攒够轮数就不再等 */
     fun onTurnFinished(conversation: Conversation) {
@@ -199,6 +233,80 @@ class MemoryConsolidationScheduler(
             } finally {
                 // run 自己会收尾，这里只管没走到它的情况
                 if (!started) updateStatus(memoryId) { it.copy(running = false) }
+            }
+        }
+    }
+
+    /** 用户手动独立同步关系图谱：只读记忆库与近期对话，物理隔离绝不修改 Markdown 记忆文件 */
+    fun syncGraph(memoryId: String) {
+        if (graphStatus.value[memoryId]?.running == true) return
+        updateGraphStatus(memoryId) { it.copy(running = true) }
+        scope.launch {
+            val mutex = synchronized(lock) { graphRunLocks.getOrPut(memoryId) { Mutex() } }
+            mutex.withLock {
+                updateGraphStatus(memoryId) { it.copy(running = true) }
+                val hold = keepAlive.acquire()
+                val started = TimeSource.Monotonic.markNow()
+                var run: GraphSyncRun? = null
+                try {
+                    run = (worker.syncGraph(memoryId) ?: GraphSyncRun(
+                        memoryId = memoryId,
+                        finishedAt = System.currentTimeMillis(),
+                    )).copy(duration = started.elapsedNow())
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    run = GraphSyncRun(
+                        memoryId = memoryId,
+                        finishedAt = System.currentTimeMillis(),
+                        duration = started.elapsedNow(),
+                        error = e.message ?: e.toString(),
+                    )
+                } finally {
+                    hold.close()
+                    updateGraphStatus(memoryId) { it.copy(running = false, lastRun = run ?: it.lastRun) }
+                }
+            }
+        }
+    }
+
+    /** 一键撤回上次图谱同步，恢复到同步前的节点与关系边快照 */
+    fun undoLastGraphSync(memoryId: String) {
+        val current = graphStatus.value[memoryId] ?: return
+        if (current.running || current.lastRun?.canUndo != true) return
+        updateGraphStatus(memoryId) { it.copy(running = true) }
+        scope.launch {
+            val mutex = synchronized(lock) { graphRunLocks.getOrPut(memoryId) { Mutex() } }
+            mutex.withLock {
+                val latestRun = graphStatus.value[memoryId]?.lastRun
+                val targetSnapshot = latestRun?.takeIf { it.canUndo }?.rollbackSnapshot
+                if (targetSnapshot == null) {
+                    updateGraphStatus(memoryId) { it.copy(running = false) }
+                    return@withLock
+                }
+                try {
+                    worker.restoreGraphSnapshot(memoryId, targetSnapshot)
+                    updateGraphStatus(memoryId) {
+                        it.copy(
+                            running = false,
+                            lastRun = latestRun.copy(
+                                finishedAt = System.currentTimeMillis(),
+                                rollbackSnapshot = null,
+                                undone = true,
+                                error = null,
+                            ),
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    updateGraphStatus(memoryId) {
+                        it.copy(
+                            running = false,
+                            lastRun = latestRun.copy(error = e.message ?: e.toString()),
+                        )
+                    }
+                }
             }
         }
     }
@@ -327,5 +435,9 @@ class MemoryConsolidationScheduler(
 
     private fun updateStatus(memoryId: String, transform: (MemoryConsolidationStatus) -> MemoryConsolidationStatus) {
         status.update { it + (memoryId to transform(it[memoryId] ?: MemoryConsolidationStatus())) }
+    }
+
+    private fun updateGraphStatus(memoryId: String, transform: (GraphSyncStatus) -> GraphSyncStatus) {
+        graphStatus.update { it + (memoryId to transform(it[memoryId] ?: GraphSyncStatus())) }
     }
 }
