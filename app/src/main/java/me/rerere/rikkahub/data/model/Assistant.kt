@@ -9,6 +9,7 @@ import me.rerere.ai.provider.CustomHeader
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.local.LocalToolOption
+import me.rerere.rikkahub.data.skills.BuiltinSkills
 import me.rerere.rikkahub.utils.SimpleCache
 import java.util.concurrent.TimeUnit
 import kotlin.uuid.Uuid
@@ -30,7 +31,7 @@ data class Assistant(
     val streamOutput: Boolean = true,
     val enableMemory: Boolean = false,
     val useGlobalMemory: Boolean = false, // 使用全局共享记忆而非助手隔离记忆
-    val autoConsolidateMemory: Boolean = true, // 对话停下来后在后台自动整理记忆; 关闭后只能手动整理
+    val autoConsolidateMemory: Boolean = false, // 默认关闭后台自动做梦，优先由内置记忆整理技能当面可控执行
     val enableRecentChatsReference: Boolean = false,
     val messageTemplate: String = "{{ message }}",
     val presetMessages: List<UIMessage> = emptyList(),
@@ -49,7 +50,7 @@ data class Assistant(
     val useGradientBackground: Boolean = false, // 开启后聊天页使用动态渐变背景
     val modeInjectionIds: Set<Uuid> = emptySet(), // 关联的模式注入 ID
     val lorebookIds: Set<Uuid> = emptySet(), // 关联的 Lorebook ID
-    val enabledSkills: Set<String> = emptySet(), // 启用的 skill 名称列表
+    val enabledSkills: Set<String> = setOf(BuiltinSkills.DEFAULT_MEMORY_SKILL_NAME), // 默认开启可控的记忆整理技能，可按助手自由开关
     val enableTimeReminder: Boolean = false, // 时间间隔提醒注入
     val timeReminderIntervalMinutes: Int = 60, // 时间提醒间隔（分钟，至少 1 分钟）
     val allowConversationSystemPrompt: Boolean = false, // 允许对话单独重写 system prompt

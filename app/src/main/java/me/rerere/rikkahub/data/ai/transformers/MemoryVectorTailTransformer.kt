@@ -22,6 +22,7 @@ import me.rerere.rikkahub.data.ai.UsageTag
 import me.rerere.rikkahub.data.ai.VectorStoreCache
 import me.rerere.rikkahub.data.ai.resolveDecisionModel
 import me.rerere.rikkahub.data.ai.resolveEmbeddingModel
+import me.rerere.rikkahub.data.model.GraphNodeType
 import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.model.MemoryGraphSnapshot
 import me.rerere.rikkahub.data.repository.MemoryGraphRepository
@@ -349,9 +350,11 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         data class ScoredNode(
             val node: me.rerere.rikkahub.data.model.MemoryGraphNode,
             val matchScore: Int,
+            val hasActiveVow: Boolean,
             val edgeCount: Int,
         )
 
+        val nodeMap = snapshot.nodeMap
         val matched = snapshot.nodes.mapNotNull { node ->
             val keys = buildList {
                 if (node.nameNormalized.length >= 2) add(node.nameNormalized)
@@ -366,17 +369,23 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 ?: return@mapNotNull null
             val edges = snapshot.edgesOf(node.id, includeHistorical = true)
             if (edges.isEmpty() && node.summary.isBlank()) return@mapNotNull null
-            ScoredNode(node = node, matchScore = bestLen, edgeCount = edges.size)
+            val hasActiveVow = node.type == GraphNodeType.VOW || edges.any { edge ->
+                edge.isCurrent && (
+                    nodeMap[edge.fromId]?.type == GraphNodeType.VOW ||
+                        nodeMap[edge.toId]?.type == GraphNodeType.VOW
+                    )
+            }
+            ScoredNode(node = node, matchScore = bestLen, hasActiveVow = hasActiveVow, edgeCount = edges.size)
         }.sortedWith(
-            compareByDescending<ScoredNode> { it.matchScore }
+            compareByDescending<ScoredNode> { it.hasActiveVow }
+                .thenByDescending { it.matchScore }
                 .thenByDescending { it.edgeCount }
                 .thenByDescending { it.node.updatedAt }
         ).take(MAX_GRAPH_CHUNKS)
 
         if (matched.isEmpty()) return emptyList()
-        val nodeMap = snapshot.nodeMap
 
-        return matched.mapIndexedNotNull { idx, (node, _, _) ->
+        return matched.mapIndexedNotNull { idx, (node, _, _, _) ->
             val allEdges = snapshot.edgesOf(node.id, includeHistorical = true)
             val currentEdges = allEdges
                 .filter { it.isCurrent }
@@ -386,6 +395,12 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 .filter { !it.isCurrent }
                 .sortedByDescending { it.validTo ?: it.updatedAt }
                 .take(3)
+            // 2-hop 间接活跃脉络：补足纯文本向量检索搜不到的跨实体因果链
+            val twoHopPaths = snapshot.findNetworkPaths(
+                anchorIds = setOf(node.id),
+                maxDepth = 2,
+                limit = 8,
+            ).filter { it.size == 2 }.take(3)
 
             val text = buildString {
                 if (node.summary.isNotBlank()) {
@@ -398,13 +413,21 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                     val fromName = nodeMap[edge.fromId]?.name ?: edge.fromId
                     val toName = nodeMap[edge.toId]?.name ?: edge.toId
                     val detail = edge.excerpt.trim().takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty()
-                    appendLine("[当前关系] $fromName —${edge.relation}→ $toName$detail")
+                    appendLine("[现行生效] $fromName —${edge.relation}→ $toName$detail")
+                }
+                twoHopPaths.forEach { path ->
+                    val chain = path.joinToString(" ； ") { edge ->
+                        val fromName = nodeMap[edge.fromId]?.name ?: edge.fromId
+                        val toName = nodeMap[edge.toId]?.name ?: edge.toId
+                        "$fromName —${edge.relation}→ $toName"
+                    }
+                    appendLine("[关联脉络] $chain")
                 }
                 historicalEdges.forEach { edge ->
                     val fromName = nodeMap[edge.fromId]?.name ?: edge.fromId
                     val toName = nodeMap[edge.toId]?.name ?: edge.toId
                     val detail = edge.excerpt.trim().takeIf { it.isNotEmpty() }?.let { "（$it）" }.orEmpty()
-                    appendLine("[历史演变] $fromName —${edge.relation}→ $toName$detail")
+                    appendLine("[历史已变更/已撤销，非现状] $fromName —${edge.relation}→ $toName$detail")
                 }
             }.trim()
 

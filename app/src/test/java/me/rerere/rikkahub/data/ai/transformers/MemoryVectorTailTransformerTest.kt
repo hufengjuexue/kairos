@@ -176,7 +176,7 @@ class MemoryVectorTailTransformerTest {
     }
 
     @Test
-    fun `chunkMatchedGraph recalls entity current relations and historical transitions by name or alias`() {
+    fun `chunkMatchedGraph recalls entity current relations, 2-hop paths and historical transitions by name or alias`() {
         val snapshot = MemoryGraphSnapshot(
             nodes = listOf(
                 MemoryGraphNode(
@@ -196,6 +196,14 @@ class MemoryVectorTailTransformerTest {
                     name = "爱丽丝",
                     nameNormalized = MemoryGraphSnapshot.normalizeGraphName("爱丽丝"),
                     updatedAt = 150L,
+                ),
+                MemoryGraphNode(
+                    id = "n3",
+                    assistantId = "a1",
+                    type = GraphNodeType.VOW,
+                    name = "不被遗忘的约定",
+                    nameNormalized = MemoryGraphSnapshot.normalizeGraphName("不被遗忘的约定"),
+                    updatedAt = 180L,
                 ),
             ),
             edges = listOf(
@@ -220,6 +228,15 @@ class MemoryVectorTailTransformerTest {
                     validTo = 100L,
                     updatedAt = 100L,
                 ),
+                MemoryGraphEdge(
+                    id = "e3",
+                    assistantId = "a1",
+                    fromId = "n2",
+                    toId = "n3",
+                    relation = "守护",
+                    isCurrent = true,
+                    updatedAt = 180L,
+                ),
             ),
         )
 
@@ -232,7 +249,8 @@ class MemoryVectorTailTransformerTest {
         val chunk = chunks.single()
         assertEquals("graph", chunk.namespace)
         assertEquals("/graph/岩仓玲音", chunk.path)
-        assertTrue(chunk.text.contains("[当前关系] 岩仓玲音 —挚友→ 爱丽丝"))
-        assertTrue(chunk.text.contains("[历史演变] 岩仓玲音 —同班同学→ 爱丽丝"))
+        assertTrue(chunk.text.contains("[现行生效] 岩仓玲音 —挚友→ 爱丽丝"))
+        assertTrue(chunk.text.contains("[关联脉络] 岩仓玲音 —挚友→ 爱丽丝 ； 爱丽丝 —守护→ 不被遗忘的约定"))
+        assertTrue(chunk.text.contains("[历史已变更/已撤销，非现状] 岩仓玲音 —同班同学→ 爱丽丝"))
     }
 }
