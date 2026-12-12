@@ -12,9 +12,13 @@ import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.json
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -165,5 +169,47 @@ class ClaudeThinkingReplayTest {
             ).toList(),
             assistantBlocks(listOf(UIMessage.user("first"), message, UIMessage.user("second"))),
         )
+    }
+
+    @Test
+    fun `stream decoder should fall back to json type when sse event header is omitted`() {
+        val decoder = ClaudeStreamDecoder()
+        val handler = StreamChunkHandler(model)
+        var messages = listOf(UIMessage.user("hi"))
+        val payloads = listOf(
+            """{"type":"message_start","message":{"id":"msg_1","model":"claude-test"}}""",
+            """{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}""",
+            """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hello"}}""",
+            """{"type":"content_block_stop","index":0}""",
+            """{"type":"message_delta","delta":{"stop_reason":"end_turn"}}""",
+            """{"type":"message_stop"}""",
+        )
+
+        var completed = false
+        payloads.forEach { data ->
+            val result = decoder.accept(SseEvent(event = null, data = data))
+            completed = result.completed
+            result.chunks.forEach { messages = handler.handle(messages, it) }
+        }
+
+        assertTrue(completed)
+        val text = messages.last().parts.filterIsInstance<UIMessagePart.Text>().single()
+        assertEquals("Hello", text.text)
+    }
+
+    @Test
+    fun `stream decoder should surface error event even without sse event header`() {
+        val decoder = ClaudeStreamDecoder()
+
+        val error = assertThrows(HttpException::class.java) {
+            decoder.accept(
+                SseEvent(
+                    event = "",
+                    data = """{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}""",
+                )
+            )
+        }
+
+        assertEquals("Overloaded", error.message)
     }
 }

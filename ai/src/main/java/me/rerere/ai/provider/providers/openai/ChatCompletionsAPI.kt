@@ -936,21 +936,19 @@ class ChatCompletionsAPI(
     }
 
     private fun parseAnnotations(jsonArray: JsonArray): List<UIMessageAnnotation> {
-        return jsonArray.map { element ->
-            val type =
-                element.jsonObject["type"]?.jsonPrimitive?.contentOrNull ?: error("type is null")
+        return jsonArray.mapNotNull { element ->
+            val annotation = element.jsonObjectOrNull ?: return@mapNotNull null
+            val type = annotation["type"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             when (type) {
                 "url_citation" -> {
+                    val citation = annotation["url_citation"]?.jsonObjectOrNull
                     UIMessageAnnotation.UrlCitation(
-                        title =
-                        element.jsonObject["url_citation"]?.jsonObject?.get("title")?.jsonPrimitive?.contentOrNull
-                            ?: "",
-                        url = element.jsonObject["url_citation"]?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
-                            ?: "",
+                        title = citation?.get("title")?.jsonPrimitive?.contentOrNull ?: "",
+                        url = citation?.get("url")?.jsonPrimitive?.contentOrNull ?: "",
                     )
                 }
 
-                else -> error("unknown annotation type: $type")
+                else -> null
             }
         }
     }

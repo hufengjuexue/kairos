@@ -447,14 +447,22 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                 put("cache_control", cacheControlEphemeral(providerSetting.promptCacheTtl))
             }
 
-            if (params.temperature != null && !params.reasoningLevel.isEnabled) {
-                put(
-                    "temperature",
-                    params.temperature
-                )
+            val effectiveReasoningLevel =
+                if (params.disableReasoning) ReasoningLevel.OFF else params.reasoningLevel
+            val thinkingEnabled = params.model.abilities.contains(ModelAbility.REASONING) &&
+                !params.disableReasoning &&
+                params.reasoningLevel != ReasoningLevel.OFF
+
+            if (!thinkingEnabled) {
+                if (params.temperature != null) {
+                    put("temperature", params.temperature)
+                }
+                if (params.topP != null) put("top_p", params.topP)
+                if (params.topK != null) put("top_k", params.topK)
+            } else if (params.topP != null && params.topP in 0.95f..1.0f) {
+                // Anthropic 开启 thinking 时不支持 temperature / top_k，且 top_p 仅允许 [0.95, 1.0]
+                put("top_p", params.topP)
             }
-            if (params.topP != null) put("top_p", params.topP)
-            if (params.topK != null) put("top_k", params.topK)
 
             put("stream", stream)
 
@@ -479,8 +487,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             // Anthropic 新 API: adaptive 模式 + output_config.effort 控制强度
             // 旧的 type=enabled + budget_tokens 在 Opus 4.7+ 上已不支持
             if (params.model.abilities.contains(ModelAbility.REASONING)) {
-                val level = if (params.disableReasoning) ReasoningLevel.OFF else params.reasoningLevel
-                when (level) {
+                when (effectiveReasoningLevel) {
                     ReasoningLevel.OFF -> {
                         put("thinking", buildJsonObject { put("type", "disabled") })
                     }
@@ -498,7 +505,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                             put("display", "summarized")
                         })
                         put("output_config", buildJsonObject {
-                            put("effort", params.reasoningLevel.effort)
+                            put("effort", effectiveReasoningLevel.effort)
                         })
                     }
                 }
@@ -799,16 +806,24 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             }
         }
 
-        is UIMessagePart.Reasoning -> buildJsonObject {
+        is UIMessagePart.Reasoning -> {
             val claudeMetadata = metadataAs<ClaudeReasoningMetadata>()
             val redactedData = claudeMetadata?.redactedData
-            if (redactedData != null) {
-                put("type", "redacted_thinking")
-                put("data", redactedData)
-            } else {
-                put("type", "thinking")
-                put("thinking", reasoning)
-                claudeMetadata?.signature?.let { put("signature", it) }
+            val signature = claudeMetadata?.signature
+            when {
+                redactedData != null -> buildJsonObject {
+                    put("type", "redacted_thinking")
+                    put("data", redactedData)
+                }
+
+                // Anthropic 要求非 redacted thinking 必须带有效 signature；跨模型切换或中断产生的无签名思考块直接跳过
+                !signature.isNullOrEmpty() -> buildJsonObject {
+                    put("type", "thinking")
+                    put("thinking", reasoning)
+                    put("signature", signature)
+                }
+
+                else -> null
             }
         }
 

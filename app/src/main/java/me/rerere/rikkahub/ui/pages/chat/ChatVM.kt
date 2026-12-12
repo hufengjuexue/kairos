@@ -104,6 +104,11 @@ class ChatVM(
             .getGenerationJobStateFlow(_conversationId)
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    val replyMessageId: StateFlow<Uuid?> =
+        chatService
+            .getReplyMessageIdFlow(_conversationId)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     val sessionActivity: StateFlow<SessionActivity?> =
         chatService
             .getActivityFlow(_conversationId)
@@ -183,17 +188,22 @@ class ChatVM(
         }
     }
 
-    private fun createIncomingParts(files: List<Uri>): List<UIMessagePart> {
-        val localFiles = filesManager.createChatFilesByContents(files)
-        val contentTypes = files.mapNotNull { file -> filesManager.getFileMimeType(file) }
-        return buildList {
-            localFiles.forEachIndexed { index, file ->
-                val type = contentTypes.getOrNull(index)
-                when {
-                    type?.startsWith("image/") == true -> add(UIMessagePart.Image(url = file.toString()))
-                    type?.startsWith("video/") == true -> add(UIMessagePart.Video(url = file.toString()))
-                    type?.startsWith("audio/") == true -> add(UIMessagePart.Audio(url = file.toString()))
-                }
+    private fun createIncomingParts(files: List<Uri>): List<UIMessagePart> = buildList {
+        files.forEach { uri ->
+            val type = filesManager.getFileMimeType(uri)
+            val fileName = filesManager.getFileNameFromUri(uri) ?: uri.lastPathSegment ?: "file"
+            val localFile = filesManager.createChatFilesByContents(listOf(uri)).firstOrNull() ?: return@forEach
+            when {
+                type?.startsWith("image/") == true -> add(UIMessagePart.Image(url = localFile.toString()))
+                type?.startsWith("video/") == true -> add(UIMessagePart.Video(url = localFile.toString()))
+                type?.startsWith("audio/") == true -> add(UIMessagePart.Audio(url = localFile.toString()))
+                else -> add(
+                    UIMessagePart.Document(
+                        url = localFile.toString(),
+                        fileName = fileName,
+                        mime = type ?: "application/octet-stream",
+                    )
+                )
             }
         }
     }

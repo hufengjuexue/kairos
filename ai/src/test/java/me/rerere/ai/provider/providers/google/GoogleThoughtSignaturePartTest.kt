@@ -17,9 +17,12 @@ import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.json
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GoogleThoughtSignaturePartTest {
@@ -85,6 +88,43 @@ class GoogleThoughtSignaturePartTest {
             listOf(buildJsonObject { put("text", "ok") }, buildJsonObject { put("somethingNew", true) }),
         )
         assertEquals("ok", messages.last().parts.filterIsInstance<UIMessagePart.Text>().single().text)
+    }
+
+    @Test
+    fun `stream error payload throws HttpException and stops decoder`() {
+        val decoder = GoogleStreamDecoder("response-err", "gemini-test")
+
+        val error = assertThrows(HttpException::class.java) {
+            decoder.accept(
+                SseEvent(
+                    data = """{"error":{"code":503,"message":"Model overloaded","status":"UNAVAILABLE"}}"""
+                )
+            )
+        }
+
+        assertEquals("Model overloaded", error.message)
+        assertTrue(decoder.onClosed().isEmpty())
+    }
+
+    @Test
+    fun `stream non-image inlineData is safely skipped`() {
+        val messages = decodeStream(
+            listOf(
+                buildJsonObject {
+                    put("inlineData", buildJsonObject {
+                        put("mimeType", "audio/wav")
+                        put("data", "UklGRg==")
+                    })
+                },
+                buildJsonObject { put("text", "after audio") },
+            ),
+        )
+
+        assertEquals(
+            listOf("after audio"),
+            messages.last().parts.filterIsInstance<UIMessagePart.Text>().map { it.text },
+        )
+        assertTrue(messages.last().parts.filterIsInstance<UIMessagePart.Image>().isEmpty())
     }
 
     @Test

@@ -184,8 +184,13 @@ fun ColumnScope.ChatMessageActionButtons(
         )
 
         if (settings.displaySetting.showDateTimeInMessage) {
+            val displayTime = if (message.role == MessageRole.ASSISTANT) {
+                message.finishedAt ?: message.createdAt
+            } else {
+                message.createdAt
+            }
             Text(
-                text = message.createdAt.toJavaLocalDateTime().toMessageTimeString(),
+                text = displayTime.toJavaLocalDateTime().toMessageTimeString(),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 maxLines = 1,
@@ -353,7 +358,12 @@ fun ChatMessageActionsSheet(
             // Message Info
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 ProvideTextStyle(MaterialTheme.typography.labelSmall) {
-                    Text(message.createdAt.toJavaLocalDateTime().toLocalString())
+                    val displayTime = if (message.role == MessageRole.ASSISTANT) {
+                        message.finishedAt ?: message.createdAt
+                    } else {
+                        message.createdAt
+                    }
+                    Text(displayTime.toJavaLocalDateTime().toLocalString())
                     if (model != null) {
                         Text(model.displayName)
                     }

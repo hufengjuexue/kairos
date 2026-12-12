@@ -335,6 +335,7 @@ private fun ChatPageContent(
     val undoDeletedText = stringResource(R.string.chat_page_message_deleted)
     val undoActionText = stringResource(R.string.chat_page_message_undo)
     val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
+    val replyMessageId by vm.replyMessageId.collectAsStateWithLifecycle()
 
     var previewMode by rememberSaveable { mutableStateOf(false) }
     val selectionState = rememberChatSelectionState()
@@ -495,6 +496,7 @@ private fun ChatPageContent(
                 selectionState = selectionState,
                 scrollAnchor = chatScrollAnchor,
                 loading = loadingJob != null,
+                replyMessageId = replyMessageId,
                 compressing = sessionActivity == SessionActivity.Compressing,
                 processingStatus = processingStatus,
                 previewMode = previewMode,
@@ -512,8 +514,7 @@ private fun ChatPageContent(
                     vm.continueMessage(it)
                 },
                 onEdit = {
-                    inputState.editingMessage = it.id
-                    inputState.setContents(it.parts)
+                    inputState.beginEditing(it.id, it.parts)
                 },
                 onForkMessage = {
                     scope.launch {

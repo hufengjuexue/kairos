@@ -136,6 +136,23 @@ class InteractionsApiTest {
     }
 
     @Test
+    fun `disableReasoning overrides reasoning level to off`() {
+        fun thinkingLevelWithDisable(modelId: String, level: ReasoningLevel) = api.buildRequestBody(
+            messages = listOf(UIMessage.user("hi")),
+            params = TextGenerationParams(
+                model = Model(modelId = modelId, abilities = listOf(ModelAbility.REASONING)),
+                reasoningLevel = level,
+                disableReasoning = true,
+            ),
+            stream = false,
+        )["generation_config"]!!.jsonObject["thinking_level"]?.jsonPrimitive?.content
+
+        assertEquals("minimal", thinkingLevelWithDisable("gemini-3.8-flash", ReasoningLevel.HIGH))
+        assertEquals("minimal", thinkingLevelWithDisable("gemini-4-neon", ReasoningLevel.AUTO))
+        assertEquals("low", thinkingLevelWithDisable("gemini-2.5-flash", ReasoningLevel.HIGH))
+    }
+
+    @Test
     fun `image output model requests text and image response formats`() {
         val body = api.buildRequestBody(
             messages = listOf(UIMessage.system("ignored"), UIMessage.user("draw a cat")),

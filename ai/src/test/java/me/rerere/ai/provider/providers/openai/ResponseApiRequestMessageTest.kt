@@ -16,6 +16,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.OpenAIReasoningMetadata
 import me.rerere.ai.ui.ReasoningType
 import me.rerere.ai.ui.ServerToolMetadata
@@ -530,6 +531,75 @@ class ResponseApiRequestMessageTest {
 
         assertEquals(1, items.size)
         assertEquals("user", items.single().jsonObject["role"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `disableReasoning should force reasoning effort to none`() {
+        val requestBody = invokeBuildRequestBody(
+            providerSetting = ProviderSetting.OpenAI(baseUrl = "https://api.openai.com/v1"),
+            params = TextGenerationParams(
+                model = Model(
+                    modelId = "gpt-5.4",
+                    displayName = "gpt-5.4",
+                    abilities = listOf(ModelAbility.REASONING),
+                ),
+                reasoningLevel = ReasoningLevel.HIGH,
+                disableReasoning = true,
+            ),
+        )
+
+        val reasoning = requestBody["reasoning"]?.jsonObject
+        assertTrue("reasoning should exist", reasoning != null)
+        assertEquals("none", reasoning!!["effort"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `foreign or metadata-less reasoning blocks should be skipped in responses input`() {
+        val messages = listOf(
+            UIMessage.user("question"),
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(
+                    UIMessagePart.Reasoning(reasoning = "plain reasoning without metadata"),
+                    UIMessagePart.Reasoning(
+                        reasoning = "claude reasoning",
+                        metadata = ClaudeReasoningMetadata(signature = "sig-claude").toMetadata(),
+                    ),
+                    UIMessagePart.Text("answer"),
+                ),
+            ),
+        )
+
+        val items = invokeBuildMessages(messages)
+        assertTrue(items.none { it.jsonObject["type"]?.jsonPrimitive?.content == "reasoning" })
+        assertEquals(2, items.size)
+        assertEquals("assistant", items[1].jsonObject["role"]?.jsonPrimitive?.content)
+        assertEquals("answer", items[1].jsonObject["content"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `mid-conversation multi-part system message should serialize text as input_text`() {
+        val messages = listOf(
+            UIMessage.system("Primary system prompt"),
+            UIMessage.user("Hello"),
+            UIMessage.assistant("Hi"),
+            UIMessage(
+                role = MessageRole.SYSTEM,
+                parts = listOf(
+                    UIMessagePart.Text("[Memory 1]"),
+                    UIMessagePart.Text("[Memory 2]"),
+                ),
+            ),
+        )
+
+        val items = invokeBuildMessages(messages)
+        val tailSystem = items.last().jsonObject
+        assertEquals("system", tailSystem["role"]?.jsonPrimitive?.content)
+        val contentArray = tailSystem["content"]!!.jsonArray
+        assertEquals(
+            listOf("input_text", "input_text"),
+            contentArray.map { it.jsonObject["type"]?.jsonPrimitive?.content },
+        )
     }
 
     // ==================== Helper Functions ====================

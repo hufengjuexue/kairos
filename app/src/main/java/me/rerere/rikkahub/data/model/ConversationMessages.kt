@@ -90,14 +90,30 @@ internal fun Conversation.withToolApproval(toolCallId: String, approvalState: To
 }
 
 /**
- * 生成被停止时，最后一条消息里还没执行的工具补上取消的结果，否则这条消息之后没法继续发给模型。
+ * 生成被停止时，把所有节点当前分支里还没执行的工具补上取消的结果，否则这些消息之后没法继续发给模型
+ * （中间节点重新生成被停止时，未执行的工具不在末尾节点）。
  * 没有需要补的工具时返回 null。
  */
 internal fun Conversation.cancelInterruptedTools(): Conversation? {
-    val lastNode = messageNodes.lastOrNull() ?: return null
-    val updatedMessage = lastNode.currentMessage.finishPendingTools(::cancelToolByUser)
-    if (updatedMessage === lastNode.currentMessage) return null
-    return upsertMessage(lastNode.id, updatedMessage)
+    var changed = false
+    val updatedNodes = messageNodes.map { node ->
+        if (node.messages.isEmpty() || node.selectIndex !in node.messages.indices) {
+            return@map node
+        }
+        val current = node.currentMessage
+        val updatedMessage = current.finishPendingTools(::cancelToolByUser)
+        if (updatedMessage === current) {
+            node
+        } else {
+            changed = true
+            node.copy(
+                messages = node.messages.mapIndexed { index, message ->
+                    if (index == node.selectIndex) updatedMessage else message
+                }
+            )
+        }
+    }
+    return if (changed) copy(messageNodes = updatedNodes) else null
 }
 
 private fun cancelToolByUser(tool: UIMessagePart.Tool): UIMessagePart.Tool = tool.copy(

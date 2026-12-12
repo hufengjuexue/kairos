@@ -121,8 +121,8 @@ internal class ChatCompletionsStreamDecoder(
                     if (imageObject["type"]?.jsonPrimitive?.contentOrNull != "image_url") return@forEach
                     val url = imageObject["image_url"]?.jsonObjectOrNull
                         ?.get("url")?.jsonPrimitive?.contentOrNull ?: return@forEach
-                    require(url.startsWith("data:image")) { "Only data uri is supported" }
-                    add(UIMessagePart.Image(url.substringAfter("data:image/png;base64,")))
+                    if (!url.startsWith("data:image/")) return@forEach
+                    add(UIMessagePart.Image(url))
                 }
             },
             annotations = parseAnnotations(payload["annotations"]?.jsonArrayOrNull ?: JsonArray(emptyList())),
@@ -156,7 +156,7 @@ internal class ChatCompletionsStreamDecoder(
 
     private fun parseAnnotations(array: JsonArray): List<UIMessageAnnotation> = array.mapNotNull { element ->
         val annotation = element.jsonObjectOrNull ?: return@mapNotNull null
-        val type = annotation["type"]?.jsonPrimitive?.contentOrNull ?: error("type is null")
+        val type = annotation["type"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
         when (type) {
             "url_citation" -> UIMessageAnnotation.UrlCitation(
                 title = annotation["url_citation"]?.jsonObjectOrNull
@@ -164,7 +164,7 @@ internal class ChatCompletionsStreamDecoder(
                 url = annotation["url_citation"]?.jsonObjectOrNull
                     ?.get("url")?.jsonPrimitive?.contentOrNull ?: "",
             )
-            else -> error("unknown annotation type: $type")
+            else -> null
         }
     }
 
@@ -221,7 +221,7 @@ internal class ChatCompletionsStreamDecoder(
                         }
                     }
                     is UIMessagePart.Reasoning -> if (part.reasoning.isNotEmpty() || part.metadata != null) {
-                        addAll(closeText())
+                        addAll(closeText(sourceId))
                         addAll(closeImage())
                         addAll(closeTools())
                         val id = reasoningId ?: nextId(sourceId, "reasoning").also {
@@ -231,7 +231,7 @@ internal class ChatCompletionsStreamDecoder(
                         add(StreamChunk.ReasoningDelta(id, part.reasoning, part.metadata))
                     }
                     is UIMessagePart.Tool -> {
-                        addAll(closeText())
+                        addAll(closeText(sourceId))
                         addAll(closeReasoning())
                         addAll(closeImage())
                         val id = part.toolCallId.ifBlank { lastToolId ?: nextId(sourceId, "tool") }
@@ -246,14 +246,21 @@ internal class ChatCompletionsStreamDecoder(
                         }
                     }
                     is UIMessagePart.Image -> {
-                        addAll(closeText())
+                        addAll(closeText(sourceId))
                         addAll(closeReasoning())
                         addAll(closeTools())
+                        val mimeType = part.url
+                            .takeIf { it.startsWith("data:") && ";base64," in it }
+                            ?.substringAfter("data:")
+                            ?.substringBefore(";base64,")
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "image/png"
+                        val payload = part.url.substringAfter(";base64,", part.url)
                         val id = imageId ?: nextId(sourceId, "image").also {
                             imageId = it
-                            add(StreamChunk.ImageStart(it, metadata = part.metadata))
+                            add(StreamChunk.ImageStart(it, mimeType = mimeType, metadata = part.metadata))
                         }
-                        add(StreamChunk.ImageDelta(id, part.url.substringAfter(";base64,", part.url), part.metadata))
+                        add(StreamChunk.ImageDelta(id, payload, part.metadata))
                     }
                     else -> Unit
                 }
@@ -262,8 +269,7 @@ internal class ChatCompletionsStreamDecoder(
         }
 
         fun finish(reason: String?, responseId: String?, model: String?): List<StreamChunk> = buildList {
-            addAll(flushTextHoldback(responseId))
-            addAll(closeText())
+            addAll(closeText(responseId))
             addAll(closeReasoning())
             addAll(closeImage())
             addAll(closeTools())
@@ -272,6 +278,8 @@ internal class ChatCompletionsStreamDecoder(
 
         private fun flushTextHoldback(sourceId: String?): List<StreamChunk> {
             val buffer = textHoldback ?: return emptyList()
+            // 尚未收到任何文本时保持 holdback 激活，避免先到的 Reasoning 过早关闭代理前缀修复
+            if (buffer.isEmpty()) return emptyList()
             textHoldback = null
             val cleaned = RESPONSE_PREFIX_REGEX.replace(buffer.toString(), "").trimStart()
             if (cleaned.isEmpty()) return emptyList()
@@ -284,10 +292,13 @@ internal class ChatCompletionsStreamDecoder(
             }
         }
 
-        private fun closeText() = textId?.let {
-            textId = null
-            listOf(StreamChunk.TextEnd(it))
-        }.orEmpty()
+        private fun closeText(sourceId: String?): List<StreamChunk> = buildList {
+            addAll(flushTextHoldback(sourceId))
+            textId?.let {
+                textId = null
+                add(StreamChunk.TextEnd(it))
+            }
+        }
         private fun closeReasoning() = reasoningId?.let {
             reasoningId = null
             listOf(StreamChunk.ReasoningEnd(it))

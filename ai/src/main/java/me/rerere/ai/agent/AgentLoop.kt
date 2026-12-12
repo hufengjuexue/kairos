@@ -171,7 +171,7 @@ internal class AgentLoop(
     ): UIMessage {
         // 多轮工具调用共用同一条助手消息，消息上已有的 usage 和耗时来自之前的步骤。
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
-        val stepStart = base.copy(usage = null, generationTimeMs = null, finishReason = null)
+        val stepStart = base.copy(usage = null, generationTimeMs = null, ttftMs = null, finishReason = null)
         val baseTextLen = stepStart.toText().length
         return try {
             withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
@@ -179,15 +179,27 @@ internal class AgentLoop(
                 // 各次尝试共用同一个消息 id，调用方直接覆盖即可。
                 val handler = StreamChunkHandler(params.model)
                 var attempt = stepStart
-                var firstChunk: TimeMark? = null
+                val requestMark = TimeSource.Monotonic.markNow()
+                var firstContentMark: TimeMark? = null
+                var stepTtft: Duration? = null
                 var sawFinishChunk = false
                 try {
                     request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
                         try {
-                            val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
+                            if (firstContentMark == null && chunk.isContentToken()) {
+                                firstContentMark = TimeSource.Monotonic.markNow()
+                                stepTtft = requestMark.elapsedNow()
+                            }
                             if (chunk is StreamChunk.Finish) sawFinishChunk = true
                             attempt = handler.handle(listOf(attempt), chunk).single()
-                            preview(attempt.withStepStats(base, mark.elapsedNow()), newPartsFrom = base.parts.size)
+                            preview(
+                                attempt.withStepStats(
+                                    stepBase = base,
+                                    stepTime = firstContentMark?.elapsedNow() ?: Duration.ZERO,
+                                    stepTtft = stepTtft,
+                                ),
+                                newPartsFrom = base.parts.size,
+                            )
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
@@ -201,7 +213,11 @@ internal class AgentLoop(
                     if (request.autoContinueOnTruncation && emittedChars >= MIN_CHECKPOINT_TEXT_CHARS) {
                         return@withRetry attempt.copy(finishReason = FINISH_REASON_INTERRUPTED)
                             .finishReasoning()
-                            .withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
+                            .withStepStats(
+                                stepBase = base,
+                                stepTime = firstContentMark?.elapsedNow() ?: Duration.ZERO,
+                                stepTtft = stepTtft ?: requestMark.elapsedNow(),
+                            )
                     }
                     throw e
                 }
@@ -210,7 +226,11 @@ internal class AgentLoop(
                     emittedChars = attempt.toText().length - baseTextLen,
                     sawFinishChunk = sawFinishChunk,
                 )
-                finalAttempt.withStepStats(base, firstChunk?.elapsedNow() ?: Duration.ZERO)
+                finalAttempt.withStepStats(
+                    stepBase = base,
+                    stepTime = firstContentMark?.elapsedNow() ?: Duration.ZERO,
+                    stepTtft = stepTtft ?: requestMark.elapsedNow(),
+                )
             }
         } catch (e: StreamChunkHandlingException) {
             throw e.cause
@@ -232,16 +252,28 @@ internal class AgentLoop(
             withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
                 val handler = StreamChunkHandler(params.model)
                 var delta = deltaStart
-                var firstChunk: TimeMark? = null
+                val requestMark = TimeSource.Monotonic.markNow()
+                var firstContentMark: TimeMark? = null
+                var stepTtft: Duration? = null
                 var sawFinishChunk = false
                 try {
                     request.provider.streamText(request.providerSetting, messages, params).collect { chunk ->
                         try {
-                            val mark = firstChunk ?: TimeSource.Monotonic.markNow().also { firstChunk = it }
+                            if (firstContentMark == null && chunk.isContentToken()) {
+                                firstContentMark = TimeSource.Monotonic.markNow()
+                                stepTtft = requestMark.elapsedNow()
+                            }
                             if (chunk is StreamChunk.Finish) sawFinishChunk = true
                             delta = handler.handle(listOf(delta), chunk).single()
-                            val previewedDelta = hooks.previewStep(delta, newPartsFrom = 0)
-                            val merged = mergeStepContinuation(base, previewedDelta, mark.elapsedNow())
+                            val previewedDelta = hooks.previewStep(
+                                delta.copy(ttftMs = stepTtft?.inWholeMilliseconds),
+                                newPartsFrom = 0,
+                            )
+                            val merged = mergeStepContinuation(
+                                base = base,
+                                delta = previewedDelta,
+                                stepTime = firstContentMark?.elapsedNow() ?: Duration.ZERO,
+                            )
                             events.emit(AgentEvent.MessageUpdated(merged))
                         } catch (e: CancellationException) {
                             throw e
@@ -252,8 +284,12 @@ internal class AgentLoop(
                 } catch (e: IOException) {
                     val emittedChars = delta.toText().length
                     if (request.autoContinueOnTruncation && emittedChars >= MIN_CHECKPOINT_TEXT_CHARS) {
-                        val elapsed = firstChunk?.elapsedNow() ?: Duration.ZERO
-                        return@withRetry delta.copy(finishReason = FINISH_REASON_INTERRUPTED).finishReasoning() to elapsed
+                        val elapsed = firstContentMark?.elapsedNow() ?: Duration.ZERO
+                        val resolvedTtft = (stepTtft ?: requestMark.elapsedNow()).inWholeMilliseconds
+                        return@withRetry delta.copy(
+                            finishReason = FINISH_REASON_INTERRUPTED,
+                            ttftMs = resolvedTtft,
+                        ).finishReasoning() to elapsed
                     }
                     throw e
                 }
@@ -261,8 +297,8 @@ internal class AgentLoop(
                     attempt = delta,
                     emittedChars = delta.toText().length,
                     sawFinishChunk = sawFinishChunk,
-                )
-                finalDelta to (firstChunk?.elapsedNow() ?: Duration.ZERO)
+                ).copy(ttftMs = (stepTtft ?: requestMark.elapsedNow()).inWholeMilliseconds)
+                finalDelta to (firstContentMark?.elapsedNow() ?: Duration.ZERO)
             }
         } catch (e: StreamChunkHandlingException) {
             throw e.cause
@@ -288,10 +324,15 @@ internal class AgentLoop(
 
     private fun mergeStepContinuation(base: UIMessage, delta: UIMessage, stepTime: Duration): UIMessage {
         val merged = base.mergeContinuation(delta.copy(usage = null, lastUsage = null))
+        val mergedTtft = when {
+            base.ttftMs == null && delta.ttftMs == null -> null
+            else -> (base.ttftMs ?: 0L) + (delta.ttftMs ?: 0L)
+        }
         return merged.copy(
             usage = base.usage.sum(delta.usage),
             lastUsage = delta.usage ?: base.lastUsage,
             generationTimeMs = (base.generationTimeMs ?: 0L) + stepTime.inWholeMilliseconds,
+            ttftMs = mergedTtft,
             stepCount = (base.stepCount ?: 0) + 1,
         )
     }
@@ -417,13 +458,36 @@ private fun UIMessagePart?.isModelsTurn() =
 private fun errorOutput(error: String): List<UIMessagePart> =
     listOf(UIMessagePart.Text(buildJsonObject { put("error", error) }.toString()))
 
-// 把本步的 usage 和生成耗时累加到之前步骤的统计上；接收者只带本步的 usage
-private fun UIMessage.withStepStats(stepBase: UIMessage, stepTime: Duration): UIMessage = copy(
-    usage = stepBase.usage.sum(usage),
-    generationTimeMs = (stepBase.generationTimeMs ?: 0L) + stepTime.inWholeMilliseconds,
-    // 上下文占用只看最后一次请求，usage 是多步累计值；本步没返回 usage 时沿用之前步骤的
-    lastUsage = usage ?: stepBase.lastUsage,
-    stepCount = (stepBase.stepCount ?: 0) + 1,
-)
+// 判断是否为真正携带模型生成内容的 chunk（跳过空元数据/start/finish，精准切分 TTFT 与纯吐字耗时）
+private fun StreamChunk.isContentToken(): Boolean = when (this) {
+    is StreamChunk.TextDelta -> text.isNotEmpty()
+    is StreamChunk.ReasoningDelta -> text.isNotEmpty()
+    is StreamChunk.ToolCallDelta -> toolNameDelta.isNotEmpty() || inputDelta.isNotEmpty()
+    is StreamChunk.ServerToolStart,
+    is StreamChunk.ServerToolInputDelta,
+    is StreamChunk.ImageDelta,
+    is StreamChunk.ImageSnapshot -> true
+    else -> false
+}
+
+// 把本步的 usage、生成耗时和 TTFT 累加到之前步骤的统计上；接收者只带本步的 usage
+private fun UIMessage.withStepStats(
+    stepBase: UIMessage,
+    stepTime: Duration,
+    stepTtft: Duration? = null,
+): UIMessage {
+    val mergedTtft = when {
+        stepBase.ttftMs == null && stepTtft == null -> null
+        else -> (stepBase.ttftMs ?: 0L) + (stepTtft?.inWholeMilliseconds ?: 0L)
+    }
+    return copy(
+        usage = stepBase.usage.sum(usage),
+        generationTimeMs = (stepBase.generationTimeMs ?: 0L) + stepTime.inWholeMilliseconds,
+        ttftMs = mergedTtft,
+        // 上下文占用只看最后一次请求，usage 是多步累计值；本步没返回 usage 时沿用之前步骤的
+        lastUsage = usage ?: stepBase.lastUsage,
+        stepCount = (stepBase.stepCount ?: 0) + 1,
+    )
+}
 
 private fun now() = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())

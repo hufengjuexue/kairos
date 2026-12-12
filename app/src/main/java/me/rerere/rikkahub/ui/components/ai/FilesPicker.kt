@@ -288,11 +288,14 @@ internal fun FilesPicker(
                         )
                     }
 
-                    // Extensions (Quick Messages + Prompt Injections + Skills)
+                    // Extensions (Quick Messages + Prompt Injections + Skills)：仅统计仍存在的有效 ID，避免删除后计数虚高
+                    val validQuickIds = settings.quickMessages.mapTo(HashSet()) { it.id }
+                    val validModeIds = settings.modeInjections.mapTo(HashSet()) { it.id }
+                    val validLorebookIds = settings.lorebooks.mapTo(HashSet()) { it.id }
                     val activeCount =
-                        assistant.quickMessageIds.size +
-                            assistant.modeInjectionIds.size +
-                            assistant.lorebookIds.size +
+                        assistant.quickMessageIds.count { it in validQuickIds } +
+                            assistant.modeInjectionIds.count { it in validModeIds } +
+                            assistant.lorebookIds.count { it in validLorebookIds } +
                             assistant.enabledSkills.size
                     SegmentedListItem(
                         onClick = { page = FilesPickerPage.EXTENSIONS },

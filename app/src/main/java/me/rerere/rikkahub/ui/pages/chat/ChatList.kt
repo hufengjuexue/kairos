@@ -84,6 +84,7 @@ fun ChatList(
     selectionState: ChatSelectionState,
     scrollAnchor: ChatScrollAnchorState,
     loading: Boolean,
+    replyMessageId: Uuid? = null,
     compressing: Boolean = false,
     processingStatus: String? = null,
     previewMode: Boolean,
@@ -150,6 +151,7 @@ fun ChatList(
                 state = state,
                 scrollAnchor = scrollAnchor,
                 loading = loading,
+                replyMessageId = replyMessageId,
                 compressing = compressing,
                 processingStatus = processingStatus,
                 settings = settings,
@@ -225,6 +227,7 @@ private fun ChatListNormal(
     state: LazyListState,
     scrollAnchor: ChatScrollAnchorState,
     loading: Boolean,
+    replyMessageId: Uuid? = null,
     compressing: Boolean,
     processingStatus: String? = null,
     settings: Settings,
@@ -280,11 +283,11 @@ private fun ChatListNormal(
 
     fun List<LazyListItemInfo>.isAtBottom(): Boolean {
         val lastItem = lastOrNull() ?: return false
-        val inputBarHeight = with(density) { innerPadding.calculateBottomPadding().toPx() }
+        if (lastItem.key != ScrollBottomKey) return false
+        val inputBarHeight = with(density) { currentInnerPadding.calculateBottomPadding().toPx() }
         val lastPos = lastItem.offset + lastItem.size
         val inputPos = (state.layoutInfo.viewportEndOffset - inputBarHeight.roundToInt())
-        // println("lastPos = $lastPos, inputPos = $inputPos  | ${lastPos <= inputPos - 8}")
-        return lastPos <= inputPos - 8
+        return lastPos <= inputPos + 48
     }
 
     // 聊天选择
@@ -369,12 +372,17 @@ private fun ChatListNormal(
                         selectedKeys = selectedItems,
                         enabled = selectionState.selecting,
                     ) {
+                        val isGeneratingNode = if (replyMessageId != null) {
+                            node.currentMessage.id == replyMessageId
+                        } else {
+                            index == lastMessageIndex
+                        }
                         ChatMessage(
                             node = node,
                             model = node.currentMessage.modelId?.let(modelById::get)
                                 ?: node.currentMessage.snapshotModel(),
                             assistant = assistant,
-                            loading = loading && !compressing && index == lastMessageIndex,
+                            loading = loading && !compressing && isGeneratingNode,
                             onRegenerate = {
                                 onRegenerate(node.currentMessage)
                             },

@@ -20,26 +20,61 @@ class ChatInputState {
         private set
     private var editingParts by mutableStateOf<List<UIMessagePart>?>(null)
     private var editingAttachmentUrls: Set<String> = emptySet()
+    // 进入编辑历史消息前暂存未发送的草稿，取消或提交编辑后还原，避免误丢草稿
+    private var stashedDraftText: String? = null
+    private var stashedDraftParts: List<UIMessagePart>? = null
 
     fun clearInput() {
-        textContent.setTextAndPlaceCursorAtEnd("")
-        messageContent = emptyList()
+        val hadEditing = isEditing()
+        val restoreText = stashedDraftText
+        val restoreParts = stashedDraftParts
         editingMessage = null
         editingReasoning = null
         editingParts = null
         editingAttachmentUrls = emptySet()
+        stashedDraftText = null
+        stashedDraftParts = null
+        if (hadEditing && (restoreText != null || restoreParts != null)) {
+            textContent.setTextAndPlaceCursorAtEnd(restoreText.orEmpty())
+            messageContent = restoreParts.orEmpty()
+        } else {
+            textContent.setTextAndPlaceCursorAtEnd("")
+            messageContent = emptyList()
+        }
     }
 
     fun isEditing() = editingMessage != null
 
-    /** 退出编辑，保留输入的文字和新加的附件；原消息的附件仍归原消息 */
+    /** 开始编辑历史消息：若当前不在编辑态且输入框有未发送草稿，先暂存草稿再载入目标消息 */
+    fun beginEditing(messageId: Uuid, contents: List<UIMessagePart>) {
+        if (!isEditing()) {
+            val draftText = textContent.text.toString()
+            if (draftText.isNotEmpty() || messageContent.isNotEmpty()) {
+                stashedDraftText = draftText
+                stashedDraftParts = messageContent
+            }
+        }
+        editingMessage = messageId
+        setContents(contents)
+    }
+
+    /** 退出编辑：优先恢复编辑前暂存的未发送草稿；否则保留新加的附件并清除原消息附件 */
     fun exitEditing() {
         val original = editingParts.orEmpty()
-        messageContent = messageContent.filter { it !in original }
+        val restoreText = stashedDraftText
+        val restoreParts = stashedDraftParts
         editingMessage = null
         editingReasoning = null
         editingParts = null
         editingAttachmentUrls = emptySet()
+        stashedDraftText = null
+        stashedDraftParts = null
+        if (restoreText != null || restoreParts != null) {
+            textContent.setTextAndPlaceCursorAtEnd(restoreText.orEmpty())
+            messageContent = restoreParts.orEmpty()
+        } else {
+            messageContent = messageContent.filter { it !in original }
+        }
     }
 
     fun toDraft(): ChatDraft = ChatDraft(
@@ -103,7 +138,8 @@ class ChatInputState {
                     when {
                         index == editedTextIndex -> {
                             if (text.isNotBlank()) {
-                                merged.add(UIMessagePart.Text(text))
+                                // 保留原 Text part 上的 metadata（如 Gemini thoughtSignature），避免编辑后丢失签名
+                                merged.add((part as UIMessagePart.Text).copy(text = text))
                             }
                         }
 

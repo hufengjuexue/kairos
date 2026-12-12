@@ -510,17 +510,20 @@ internal class InteractionsAPI(
     }.mergeCustomBody(params.customBody)
 
     // Interactions API 只接受 thinking_level，没有 thinkingBudget
-    private fun thinkingLevel(params: TextGenerationParams): String? = when (params.reasoningLevel) {
-        ReasoningLevel.AUTO -> null
-        ReasoningLevel.OFF -> {
-            val supportsMinimal = ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId) ||
-                ModelRegistry.GEMINI_4.match(modelId = params.model.modelId)
-            if (supportsMinimal) "minimal" else "low"
+    private fun thinkingLevel(params: TextGenerationParams): String? {
+        val effectiveLevel = if (params.disableReasoning) ReasoningLevel.OFF else params.reasoningLevel
+        return when (effectiveLevel) {
+            ReasoningLevel.AUTO -> null
+            ReasoningLevel.OFF -> {
+                val supportsMinimal = ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId) ||
+                    ModelRegistry.GEMINI_4.match(modelId = params.model.modelId)
+                if (supportsMinimal) "minimal" else "low"
+            }
+            ReasoningLevel.LOW -> "low"
+            ReasoningLevel.MEDIUM -> "medium"
+            ReasoningLevel.HIGH -> "high"
+            ReasoningLevel.XHIGH, ReasoningLevel.MAX -> "xhigh"
         }
-        ReasoningLevel.LOW -> "low"
-        ReasoningLevel.MEDIUM -> "medium"
-        ReasoningLevel.HIGH -> "high"
-        ReasoningLevel.XHIGH, ReasoningLevel.MAX -> "xhigh"
     }
 
     internal fun buildInput(messages: List<UIMessage>): JsonArray = buildJsonArray {

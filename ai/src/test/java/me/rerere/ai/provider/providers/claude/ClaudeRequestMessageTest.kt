@@ -10,6 +10,7 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.ui.ClaudeReasoningMetadata
+import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.ServerToolProtocol
 import me.rerere.ai.ui.ServerToolStatus
@@ -160,7 +161,10 @@ class ClaudeRequestMessageTest {
         val assistantMessage = UIMessage(
             role = MessageRole.ASSISTANT,
             parts = listOf(
-                UIMessagePart.Reasoning(reasoning = "Let me think about this..."),
+                UIMessagePart.Reasoning(
+                    reasoning = "Let me think about this...",
+                    metadata = ClaudeReasoningMetadata(signature = "sig-test").toMetadata(),
+                ),
                 UIMessagePart.Text("Here is my response")
             )
         )
@@ -194,6 +198,40 @@ class ClaudeRequestMessageTest {
         }?.jsonObject
         assertEquals("Let me think about this...",
             thinkingBlock?.get("thinking")?.jsonPrimitive?.content)
+        assertEquals("sig-test", thinkingBlock?.get("signature")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `unsigned or foreign reasoning blocks should be skipped`() {
+        val assistantMessage = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Reasoning(reasoning = "Interrupted thinking without signature"),
+                UIMessagePart.Reasoning(
+                    reasoning = "Empty signature thinking",
+                    metadata = ClaudeReasoningMetadata(signature = "").toMetadata(),
+                ),
+                UIMessagePart.Reasoning(
+                    reasoning = "Foreign Gemini thinking",
+                    metadata = GoogleThoughtMetadata(thoughtSignature = "gemini-sig").toMetadata(),
+                ),
+                UIMessagePart.Reasoning(
+                    reasoning = "",
+                    metadata = ClaudeReasoningMetadata(redactedData = "redacted-payload").toMetadata(),
+                ),
+                UIMessagePart.Text("Final answer"),
+            ),
+        )
+
+        val result = invokeBuildMessages(listOf(UIMessage.user("Question"), assistantMessage))
+        val assistantContent = result[1].jsonObject["content"]!!.jsonArray
+
+        assertEquals(
+            listOf("redacted_thinking", "text"),
+            assistantContent.map { it.jsonObject["type"]?.jsonPrimitive?.content },
+        )
+        assertEquals("redacted-payload", assistantContent[0].jsonObject["data"]?.jsonPrimitive?.content)
+        assertEquals("Final answer", assistantContent[1].jsonObject["text"]?.jsonPrimitive?.content)
     }
 
     @Test
