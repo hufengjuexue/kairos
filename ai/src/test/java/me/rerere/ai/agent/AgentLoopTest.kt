@@ -447,6 +447,7 @@ class AgentLoopTest {
         assertEquals(TokenUsage(promptTokens = 150, completionTokens = 20, totalTokens = 170), message.lastUsage)
         assertEquals(2, message.stepCount)
         assertNotNull(message.generationTimeMs)
+        assertNotNull(message.ttftMs)
     }
 
     @Test

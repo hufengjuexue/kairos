@@ -29,8 +29,10 @@ data class UIMessage(
     // 模型名称的快照：modelId 指向的模型被删除后，靠它继续显示这条消息由谁生成
     val modelSnapshot: ModelSnapshot? = null,
     val usage: TokenUsage? = null,
-    // 模型实际生成耗时（各步从首个 chunk 到响应结束的累计），不含首 token 延迟、工具执行和审批等待
+    // 模型实际生成耗时（各步从首个内容 token 到响应结束的累计），不含首 token 延迟、工具执行和审批等待
     val generationTimeMs: Long? = null,
+    // 首内容 token 延迟 TTFT（各步从发出请求到收到首个真实内容 chunk 的累计毫秒数）
+    val ttftMs: Long? = null,
     // 最后一次请求自己的 usage；usage 是多步累计值，看上下文占用和缓存命中要用这个
     val lastUsage: TokenUsage? = null,
     // 这条消息累计请求了多少次模型（多轮工具调用共用同一条消息）

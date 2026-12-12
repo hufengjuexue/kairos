@@ -13,6 +13,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.completeWith
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -104,6 +105,9 @@ private const val TAG = "ChatService"
 // 一轮回复里连续调用工具可以跑很久，每隔这么久把已经执行完的步骤落一次库
 private val TurnCheckpointInterval = 30.seconds
 
+// 删除消息后的撤销窗口（Snackbar 约 6 秒）期间暂留关联本地文件，超时未撤销再安全清理
+private val UndoDeleteFileRetention = 15.seconds
+
 data class ChatError(
     val id: Uuid = Uuid.random(),
     val title: String? = null,
@@ -173,16 +177,17 @@ class ChatService(
         }
 
         override suspend fun write(previous: Conversation?, current: Conversation) {
-            if (previous == null && !conversationRepo.existsConversationById(current.id)) {
-                conversationRepo.insertConversation(current)
+            val sanitized = sanitizeBase64Images(current, syncSession = true)
+            if (previous == null && !conversationRepo.existsConversationById(sanitized.id)) {
+                conversationRepo.insertConversation(sanitized)
             } else {
-                conversationRepo.updateConversation(current)
+                conversationRepo.updateConversation(sanitized)
             }
-            if (previous != null && previous.messageNodes !== current.messageNodes) {
-                withContext(Dispatchers.IO) { deleteUnreferencedFiles(previous, current) }
-                val currentNodeIds = current.messageNodes.mapTo(HashSet()) { it.id }
+            if (previous != null && previous.messageNodes !== sanitized.messageNodes) {
+                withContext(Dispatchers.IO) { deleteUnreferencedFiles(previous, sanitized) }
+                val currentNodeIds = sanitized.messageNodes.mapTo(HashSet()) { it.id }
                 val removedNodeIds = previous.messageNodes.map { it.id }.filterNot { it in currentNodeIds }
-                if (removedNodeIds.isNotEmpty()) conversationRepo.deleteNodeFavorites(current.id, removedNodeIds)
+                if (removedNodeIds.isNotEmpty()) conversationRepo.deleteNodeFavorites(sanitized.id, removedNodeIds)
             }
         }
     }
@@ -227,7 +232,20 @@ class ChatService(
     private val _conversationDeletedFlow = MutableSharedFlow<Uuid>(extraBufferCapacity = 16)
     val conversationDeletedFlow: SharedFlow<Uuid> = _conversationDeletedFlow.asSharedFlow()
 
-    fun cleanup() = runCatching { sessionManager.cleanup() }
+    private data class PendingUndoRetention(
+        val id: Uuid = Uuid.random(),
+        val conversationId: Uuid,
+        val fileUrls: MutableSet<String>,
+        var cleanupJob: Job? = null,
+    )
+
+    private val undoRetentionLock = Any()
+    private val pendingUndoRetentions = mutableListOf<PendingUndoRetention>()
+
+    fun cleanup() = runCatching {
+        clearAllUndoRetentions()
+        sessionManager.cleanup()
+    }
 
     init {
         appScope.launch {
@@ -421,17 +439,248 @@ class ChatService(
             session.flush().also { dispatchInbox(conversationId) }
         }
 
+    /**
+     * 落库前兜底将残留的 base64 图片转为本地磁盘文件，避免流式生图中途停止、断流或 30s 检查点
+     * 触发 ConversationRepository 的 hasBase64Part() 断言崩溃，并将转换结果同步回内存会话。
+     */
+    private suspend fun sanitizeBase64Images(
+        conversation: Conversation,
+        syncSession: Boolean = true,
+    ): Conversation {
+        val hasBase64 = conversation.messageNodes.any { node ->
+            node.messages.any { it.hasBase64Part() }
+        }
+        if (!hasBase64) return conversation
+
+        val convertedByMessageId = HashMap<Uuid, Pair<UIMessage, UIMessage>>()
+        val sanitizedNodes = conversation.messageNodes.map { node ->
+            var nodeChanged = false
+            val newMessages = node.messages.map { message ->
+                if (!message.hasBase64Part()) {
+                    message
+                } else {
+                    val converted = filesManager.convertBase64ImagePartToLocalFile(message)
+                    if (converted !== message) {
+                        nodeChanged = true
+                        convertedByMessageId[message.id] = message to converted
+                    }
+                    converted
+                }
+            }
+            if (nodeChanged) node.copy(messages = newMessages) else node
+        }
+        val sanitized = conversation.copy(messageNodes = sanitizedNodes)
+
+        if (syncSession && convertedByMessageId.isNotEmpty()) {
+            sessionManager.get(conversation.id)?.takeIf { it.isInitialized }?.tryUpdate { latest ->
+                var memoryChanged = false
+                val updatedNodes = latest.messageNodes.map { node ->
+                    var nodeChanged = false
+                    val updatedMessages = node.messages.map { message ->
+                        val (original, converted) = convertedByMessageId[message.id] ?: return@map message
+                        if (message === original || message == original) {
+                            nodeChanged = true
+                            converted
+                        } else if (message.hasBase64Part()) {
+                            val patched = applyConvertedImageParts(message, original, converted)
+                            if (patched !== message) {
+                                nodeChanged = true
+                                patched
+                            } else {
+                                message
+                            }
+                        } else {
+                            message
+                        }
+                    }
+                    if (nodeChanged) {
+                        memoryChanged = true
+                        node.copy(messages = updatedMessages)
+                    } else {
+                        node
+                    }
+                }
+                if (memoryChanged) latest.copy(messageNodes = updatedNodes) else null
+            }
+        }
+        return sanitized
+    }
+
+    private fun applyConvertedImageParts(
+        current: UIMessage,
+        original: UIMessage,
+        converted: UIMessage,
+    ): UIMessage {
+        val originalImageUrls = original.parts
+            .filterIsInstance<UIMessagePart.Image>()
+            .mapTo(HashSet()) { it.url }
+        val replacements = HashMap<String, String?>()
+        var convertedIndex = 0
+        for (part in original.parts) {
+            if (part is UIMessagePart.Image && part.url.startsWith("data:")) {
+                val candidate = converted.parts.getOrNull(convertedIndex) as? UIMessagePart.Image
+                if (candidate != null && !candidate.url.startsWith("data:") && candidate.url !in originalImageUrls) {
+                    replacements[part.url] = candidate.url
+                    convertedIndex++
+                } else {
+                    replacements[part.url] = null
+                }
+            } else {
+                convertedIndex++
+            }
+        }
+        if (replacements.isEmpty()) return current
+        var changed = false
+        val newParts = current.parts.mapNotNull { part ->
+            if (part is UIMessagePart.Image && part.url in replacements) {
+                changed = true
+                replacements[part.url]?.let { newUrl -> part.copy(url = newUrl) }
+            } else {
+                part
+            }
+        }
+        return if (changed) current.copy(parts = newParts) else current
+    }
+
     // 只删上次落库时引用、这次落库不再引用的文件；只在内存里出现过的文件宁可漏删也不误删
     private fun deleteUnreferencedFiles(previous: Conversation, current: Conversation) {
         val session = sessionManager.get(current.id)
         val queuedFiles = (session?.inbox?.state?.value?.messages.orEmpty() +
             listOfNotNull(session?.submittingMessage))
             .flatMap { it.parts }.localFileUrls().map { it.toUri() }
-        val retainedFiles = (current.files + queuedFiles).toSet()
+        val undoRetainedFiles = currentUndoRetainedUrls().map { it.toUri() }
+        val retainedFiles = (current.files + queuedFiles + undoRetainedFiles).toSet()
         val deletedFiles = previous.files.filter { it !in retainedFiles }
         if (deletedFiles.isNotEmpty()) {
             filesManager.deleteChatFiles(deletedFiles)
             Log.w(TAG, "deleteUnreferencedFiles: $deletedFiles")
+        }
+    }
+
+    private fun registerUndoRetention(conversationId: Uuid, initialUrls: Set<String>): PendingUndoRetention =
+        PendingUndoRetention(
+            conversationId = conversationId,
+            fileUrls = initialUrls.toMutableSet(),
+        ).also { retention ->
+            synchronized(undoRetentionLock) {
+                pendingUndoRetentions.add(retention)
+            }
+        }
+
+    private fun addUrlsToUndoRetention(retention: PendingUndoRetention, urls: Set<String>) {
+        if (urls.isEmpty()) return
+        synchronized(undoRetentionLock) {
+            if (retention in pendingUndoRetentions) {
+                retention.fileUrls.addAll(urls)
+            }
+        }
+    }
+
+    private fun scheduleUndoRetentionCleanup(retention: PendingUndoRetention) {
+        val job = appScope.launch(Dispatchers.IO) {
+            delay(UndoDeleteFileRetention)
+            val urlsToCheck = synchronized(undoRetentionLock) {
+                if (!pendingUndoRetentions.remove(retention)) return@launch
+                val stillRetained = pendingUndoRetentions.flatMapTo(HashSet()) { it.fileUrls }
+                retention.fileUrls.toSet() - stillRetained
+            }
+            if (urlsToCheck.isNotEmpty()) {
+                deleteGloballyUnreferencedFiles(urlsToCheck)
+            }
+        }
+        synchronized(undoRetentionLock) {
+            if (retention in pendingUndoRetentions) {
+                retention.cleanupJob = job
+            } else {
+                job.cancel()
+            }
+        }
+    }
+
+    private fun cancelUndoRetention(retentionId: Uuid) {
+        val job = synchronized(undoRetentionLock) {
+            val index = pendingUndoRetentions.indexOfFirst { it.id == retentionId }
+            if (index == -1) null else pendingUndoRetentions.removeAt(index).cleanupJob
+        }
+        job?.cancel()
+    }
+
+    private fun releaseUndoRetentions(conversationId: Uuid, restoredUrls: Set<String>) {
+        if (restoredUrls.isEmpty()) return
+        val jobsToCancel = mutableListOf<Job>()
+        synchronized(undoRetentionLock) {
+            val iterator = pendingUndoRetentions.iterator()
+            while (iterator.hasNext()) {
+                val retention = iterator.next()
+                if (retention.conversationId != conversationId) continue
+                retention.fileUrls.removeAll(restoredUrls)
+                if (retention.fileUrls.isEmpty()) {
+                    retention.cleanupJob?.let(jobsToCancel::add)
+                    iterator.remove()
+                }
+            }
+        }
+        jobsToCancel.forEach { it.cancel() }
+    }
+
+    private fun drainUndoRetentionsForConversation(conversationId: Uuid): Set<String> {
+        val jobsToCancel = mutableListOf<Job>()
+        val drainedUrls = HashSet<String>()
+        val stillRetained = synchronized(undoRetentionLock) {
+            val iterator = pendingUndoRetentions.iterator()
+            while (iterator.hasNext()) {
+                val retention = iterator.next()
+                if (retention.conversationId == conversationId) {
+                    drainedUrls.addAll(retention.fileUrls)
+                    retention.cleanupJob?.let(jobsToCancel::add)
+                    iterator.remove()
+                }
+            }
+            pendingUndoRetentions.flatMapTo(HashSet()) { it.fileUrls }
+        }
+        jobsToCancel.forEach { it.cancel() }
+        return drainedUrls - stillRetained
+    }
+
+    private fun clearAllUndoRetentions() {
+        val jobsToCancel = synchronized(undoRetentionLock) {
+            pendingUndoRetentions.mapNotNull { it.cleanupJob }.also {
+                pendingUndoRetentions.clear()
+            }
+        }
+        jobsToCancel.forEach { it.cancel() }
+    }
+
+    private fun currentUndoRetainedUrls(): Set<String> = synchronized(undoRetentionLock) {
+        if (pendingUndoRetentions.isEmpty()) emptySet()
+        else pendingUndoRetentions.flatMapTo(HashSet()) { it.fileUrls }
+    }
+
+    private suspend fun deleteGloballyUnreferencedFiles(candidates: Set<String>) {
+        if (candidates.isEmpty()) return
+        try {
+            // 未打开的会话及未选中的分支也可能引用同一附件
+            val persistedReferences = candidates.filter { conversationRepo.hasFileReference(it) }.toSet()
+            // 挂起查询期间可能发生恢复、新发消息或新暂留，删除前重新汇总内存引用与暂留表
+            val activeMemoryReferences = buildSet {
+                sessionManager.snapshot().forEach { session ->
+                    session.state.value.messageNodes.forEach { node ->
+                        node.messages.forEach { msg -> addAll(msg.parts.localFileUrls()) }
+                    }
+                    session.inbox.state.value.messages.forEach { addAll(it.parts.localFileUrls()) }
+                    session.submittingMessage?.let { addAll(it.parts.localFileUrls()) }
+                }
+                addAll(currentUndoRetainedUrls())
+            }
+            val unusedFiles = candidates - persistedReferences - activeMemoryReferences
+            if (unusedFiles.isNotEmpty()) {
+                filesManager.deleteChatFiles(unusedFiles.map { it.toUri() })
+                Log.w(TAG, "deleteGloballyUnreferencedFiles: $unusedFiles")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to clean expired undo-retained files", e)
         }
     }
 
@@ -476,7 +725,7 @@ class ChatService(
                     pendingMessages = currentSessions.flatMap {
                         it.inbox.state.value.messages + listOfNotNull(it.submittingMessage)
                     },
-                ) - persistedReferences
+                ) - persistedReferences - currentUndoRetainedUrls()
                 if (unusedFiles.isNotEmpty()) {
                     filesManager.deleteChatFiles(unusedFiles.map { it.toUri() })
                 }
@@ -1567,10 +1816,14 @@ class ChatService(
     suspend fun deleteConversation(conversationId: Uuid) {
         val session = sessionManager.getOrCreate(conversationId)
         discardQueuedMessages(session)
+        val orphanedUndoUrls = drainUndoRetentionsForConversation(conversationId)
         session.replace(newConversation(conversationId), existsInDatabase = false) { previous ->
             conversationRepo.getConversationById(conversationId)?.let { conversationRepo.deleteConversation(it) }
             // 数据库那份不知道只在内存里出现过的附件
             previous?.let { filesManager.deleteChatFiles(it.files) }
+        }
+        if (orphanedUndoUrls.isNotEmpty()) {
+            appScope.launch(Dispatchers.IO) { deleteGloballyUnreferencedFiles(orphanedUndoUrls) }
         }
         sessionManager.removeIfIdle(session)
         draftStore.discard(conversationId)
@@ -1663,7 +1916,10 @@ class ChatService(
         val fork = source.fork(messageId, existingTitles, copyFile = ::copyChatFile)
             ?: throw NotFoundException("Message not found")
         // 新会话直接落库，打开时再从数据库加载
-        val forkConversation = conversationStore.prepareWrite()(fork)
+        val forkConversation = sanitizeBase64Images(
+            conversationStore.prepareWrite()(fork),
+            syncSession = false,
+        )
         conversationRepo.insertConversation(forkConversation)
         memoryConsolidationScheduler.onConversationForked(forkConversation)
         return forkConversation
@@ -1717,14 +1973,32 @@ class ChatService(
         message: UIMessage,
     ): List<MessageNode>? {
         var snapshot: List<MessageNode>? = null
-        mutate(conversationId) { conversation ->
-            val updated = conversation.deleteMessage(message.id)
-            if (updated != null) {
-                snapshot = conversation.messageNodes
-                updated
-            } else {
-                conversation
+        val retention = registerUndoRetention(conversationId, message.parts.localFileUrls())
+        try {
+            mutate(conversationId) { conversation ->
+                conversation.getMessageNodeByMessageId(message.id)
+                    ?.messages
+                    ?.firstOrNull { it.id == message.id }
+                    ?.parts
+                    ?.localFileUrls()
+                    ?.let { addUrlsToUndoRetention(retention, it) }
+                val updated = conversation.deleteMessage(message.id)
+                if (updated != null) {
+                    snapshot = conversation.messageNodes
+                    updated
+                } else {
+                    conversation
+                }
             }
+        } catch (e: Throwable) {
+            cancelUndoRetention(retention.id)
+            throw e
+        }
+        val hasRetainedUrls = synchronized(undoRetentionLock) { retention.fileUrls.isNotEmpty() }
+        if (snapshot != null && hasRetainedUrls) {
+            scheduleUndoRetentionCleanup(retention)
+        } else {
+            cancelUndoRetention(retention.id)
         }
         return snapshot
     }
@@ -1733,9 +2007,13 @@ class ChatService(
         conversationId: Uuid,
         nodes: List<MessageNode>,
     ) {
+        val restoredUrls = nodes
+            .flatMap { node -> node.messages.flatMap { it.parts } }
+            .localFileUrls()
         mutate(conversationId) { conversation ->
             conversation.copy(messageNodes = nodes)
         }
+        releaseUndoRetentions(conversationId, restoredUrls)
     }
 
     suspend fun appendProactiveAssistantMessage(

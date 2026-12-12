@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
+import android.webkit.MimeTypeMap
 import androidx.core.net.toFile
 import androidx.core.net.toUri
 import java.io.File
@@ -33,6 +34,7 @@ class FilesManager(
 ) {
     companion object {
         private const val TAG = "FilesManager"
+        private val WHITESPACE_REGEX = Regex("\\s+")
     }
 
     suspend fun saveManagedFromUri(
@@ -178,22 +180,13 @@ class FilesManager(
     @OptIn(ExperimentalEncodingApi::class)
     suspend fun convertBase64ImagePartToLocalFile(message: UIMessage): UIMessage =
         withContext(Dispatchers.IO) {
+            if (!message.hasBase64Part()) return@withContext message
             message.copy(
-                parts = message.parts.map { part ->
+                parts = message.parts.mapNotNull { part ->
                     when (part) {
                         is UIMessagePart.Image -> {
-                            if (part.url.startsWith("data:image")) {
-                                val sourceByteArray = Base64.decode(part.url.substringAfter("base64,").toByteArray())
-                                val bitmap = BitmapFactory.decodeByteArray(sourceByteArray, 0, sourceByteArray.size)
-                                val byteArray = FileUtils.compressBitmapToPng(bitmap)
-                                val urls = createChatFilesByByteArrays(listOf(byteArray))
-                                Log.i(
-                                    TAG,
-                                    "convertBase64ImagePartToLocalFile: convert base64 img to ${urls.joinToString(", ")}"
-                                )
-                                part.copy(
-                                    url = urls.first().toString(),
-                                )
+                            if (part.url.startsWith("data:")) {
+                                convertBase64ImagePart(part)
                             } else {
                                 part
                             }
@@ -204,6 +197,82 @@ class FilesManager(
                 }
             )
         }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    private fun convertBase64ImagePart(part: UIMessagePart.Image): UIMessagePart.Image? {
+        val commaIndex = part.url.indexOf(',')
+        if (commaIndex < 0) {
+            Log.w(TAG, "convertBase64ImagePartToLocalFile: drop malformed data URI without comma")
+            return null
+        }
+        val header = part.url.substring(5, commaIndex)
+        if (!header.contains("base64", ignoreCase = true)) {
+            Log.w(TAG, "convertBase64ImagePartToLocalFile: drop non-base64 data URI")
+            return null
+        }
+        val mimeType = header
+            .substringBefore(';')
+            .trim()
+            .lowercase()
+            .takeIf { it.contains('/') }
+            ?: "image/png"
+        val encoded = part.url.substring(commaIndex + 1).replace(WHITESPACE_REGEX, "")
+        if (encoded.isEmpty()) {
+            Log.w(TAG, "convertBase64ImagePartToLocalFile: drop empty base64 data URI")
+            return null
+        }
+        val sourceByteArray = runCatching { Base64.decode(encoded) }
+            .onFailure {
+                Log.w(TAG, "convertBase64ImagePartToLocalFile: failed to decode base64 image", it)
+            }
+            .getOrNull()
+        if (sourceByteArray == null || sourceByteArray.isEmpty()) {
+            return null
+        }
+
+        val bitmap = runCatching {
+            BitmapFactory.decodeByteArray(sourceByteArray, 0, sourceByteArray.size)
+        }.onFailure {
+            Log.w(TAG, "convertBase64ImagePartToLocalFile: BitmapFactory threw while decoding", it)
+        }.getOrNull()
+
+        val urls = if (bitmap != null) {
+            val byteArray = try {
+                FileUtils.compressBitmapToPng(bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+            createChatFilesByByteArrays(listOf(byteArray))
+        } else {
+            val ext = extensionFromMime(mimeType)
+            createChatFilesByByteArrays(
+                byteArrays = listOf(sourceByteArray),
+                displayName = "image.$ext",
+                mimeType = mimeType,
+            )
+        }
+        Log.i(
+            TAG,
+            "convertBase64ImagePartToLocalFile: convert base64 img to ${urls.joinToString(", ")}"
+        )
+        return part.copy(
+            url = urls.first().toString(),
+        )
+    }
+
+    private fun extensionFromMime(mimeType: String): String = when (mimeType) {
+        "image/jpeg", "image/jpg" -> "jpg"
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        "image/gif" -> "gif"
+        "image/svg+xml" -> "svg"
+        "image/avif" -> "avif"
+        "image/heic" -> "heic"
+        else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)
+            ?.takeIf { it.isNotBlank() }
+            ?: mimeType.substringAfter('/', "").substringBefore('+').takeIf { it.isNotBlank() }
+            ?: "bin"
+    }
 
     fun deleteChatFiles(uris: List<Uri>) {
         val relativePaths = mutableSetOf<String>()
@@ -378,7 +447,21 @@ class FilesManager(
         repository.deleteById(id) > 0
     }
 
-    suspend fun deleteAll(folder: String = FileFolders.UPLOAD): Boolean = withContext(Dispatchers.IO) {
+    fun resolveProtectedRelativePaths(urls: Collection<String>): Set<String> = buildSet {
+        urls.forEach { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return@forEach
+            val file = FileUtils.resolveLocalFile(context, trimmed)
+                ?: trimmed.takeIf { "://" !in it && !it.startsWith("/") }?.let { File(context.filesDir, it) }
+                ?: return@forEach
+            getRelativePathInFilesDir(file)?.let { add(it) }
+        }
+    }
+
+    suspend fun deleteAll(
+        folder: String = FileFolders.UPLOAD,
+        protectedRelativePaths: Set<String> = emptySet(),
+    ): Boolean = withContext(Dispatchers.IO) {
         val dir = File(context.filesDir, folder)
         val entries = dir.listFiles()
         if (dir.exists() && entries == null) {
@@ -387,31 +470,41 @@ class FilesManager(
 
         var allDeletedFromDisk = true
         entries.orEmpty().forEach { entry ->
+            val relativePath = getRelativePathInFilesDir(entry) ?: buildRelativePath(folder, entry)
+            val isProtected = relativePath in protectedRelativePaths ||
+                (entry.isDirectory && protectedRelativePaths.any { it.startsWith("$relativePath/") })
+            if (isProtected) {
+                return@forEach
+            }
             if (!runCatching { entry.deleteRecursively() }.getOrDefault(false)) {
                 allDeletedFromDisk = false
             }
         }
 
-        if (allDeletedFromDisk) {
+        if (allDeletedFromDisk && protectedRelativePaths.isEmpty()) {
             repository.deleteByFolder(folder)
             return@withContext true
         }
 
         repository.listByFolder(folder).first().forEach { entity ->
+            if (entity.relativePath in protectedRelativePaths) {
+                return@forEach
+            }
             if (!getFile(entity).exists()) {
                 repository.deleteById(entity.id)
             }
         }
-        false
+        allDeletedFromDisk
     }
 
     suspend fun deleteOlderThan(
         folder: String = FileFolders.UPLOAD,
         cutoffMillis: Long,
+        protectedRelativePaths: Set<String> = emptySet(),
     ): Boolean = withContext(Dispatchers.IO) {
         var allDeleted = true
         repository.listByFolder(folder).first()
-            .filter { it.createdAt < cutoffMillis }
+            .filter { it.createdAt < cutoffMillis && it.relativePath !in protectedRelativePaths }
             .forEach { entity ->
                 val file = getFile(entity)
                 val deletedFromDisk = !file.exists() || runCatching {

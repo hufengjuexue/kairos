@@ -209,7 +209,7 @@ class BackupManager(
         if (folder !in RESTORE_ATTACHMENT_FOLDERS || '/' !in name) return false
         val relative = name.substringAfter('/')
         require(relative.isNotBlank()) { "Invalid backup attachment: $name" }
-        require(folder in NESTED_ATTACHMENT_FOLDERS || '/' !in relative) { "Invalid backup attachment: $name" }
+        if (folder !in NESTED_ATTACHMENT_FOLDERS && '/' in relative) return false
         return true
     }
 

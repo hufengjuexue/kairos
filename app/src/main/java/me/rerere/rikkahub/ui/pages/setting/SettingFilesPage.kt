@@ -68,7 +68,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Clean
 import me.rerere.hugeicons.stroke.Delete01
@@ -80,9 +82,11 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.db.entity.ManagedFileEntity
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.ui.components.ai.ExtensionEmptyState
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.fileSizeToString
@@ -99,6 +103,7 @@ fun SettingFilesPage(
     val gridState = rememberLazyStaggeredGridState()
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
+    val settings = LocalSettings.current
     val folders = remember { listOf(FileFolders.UPLOAD) }
 
     // 预先获取字符串资源
@@ -158,13 +163,27 @@ fun SettingFilesPage(
                 onRangeSelected = { selectedCleanRange = it },
                 onClean = {
                     showCleanSheet = false
+                    val protectedUrls = buildList {
+                        (settings.displaySetting.userAvatar as? Avatar.Image)?.url?.let(::add)
+                        settings.assistants.forEach { assistant ->
+                            (assistant.avatar as? Avatar.Image)?.url?.let(::add)
+                            assistant.background?.let(::add)
+                        }
+                    }
                     scope.launch {
+                        val protectedPaths = withContext(Dispatchers.IO) {
+                            filesManager.resolveProtectedRelativePaths(protectedUrls)
+                        }
                         val ok = selectedCleanRange.days?.let { days ->
                             filesManager.deleteOlderThan(
                                 folder = selectedFolder,
                                 cutoffMillis = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(days.toLong()),
+                                protectedRelativePaths = protectedPaths,
                             )
-                        } ?: filesManager.deleteAll(selectedFolder)
+                        } ?: filesManager.deleteAll(
+                            folder = selectedFolder,
+                            protectedRelativePaths = protectedPaths,
+                        )
                         toaster.show(if (ok) cleanedToast else cleanFailedToast)
                     }
                 },

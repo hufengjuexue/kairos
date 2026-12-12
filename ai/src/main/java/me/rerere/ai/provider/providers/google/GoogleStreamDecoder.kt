@@ -22,6 +22,7 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
+import me.rerere.ai.util.parseErrorDetail
 import me.rerere.common.http.jsonPrimitiveOrNull
 import kotlin.time.Clock
 
@@ -39,6 +40,10 @@ internal class GoogleStreamDecoder(
         if (event.data == "[DONE]") return DecodeResult(finish(), completed = true)
 
         val jsonData = json.parseToJsonElement(event.data).jsonObject
+        jsonData["error"]?.let { errorElement ->
+            finished = true
+            throw errorElement.parseErrorDetail()
+        }
         val blockedReason = jsonData["promptFeedback"]?.jsonObject
             ?.get("blockReason")?.jsonPrimitiveOrNull?.contentOrNull
         if (blockedReason != null) error("Prompt feedback: $blockedReason")
@@ -129,7 +134,7 @@ internal class GoogleStreamDecoder(
         part.containsKey("inlineData") -> {
             val inlineData = part["inlineData"]!!.jsonObject
             val mimeType = inlineData["mimeType"]?.jsonPrimitive?.contentOrNull ?: "image/png"
-            require(mimeType.startsWith("image/")) { "Only image mime type is supported" }
+            if (!mimeType.startsWith("image/")) return null
             if (part["thought"]?.jsonPrimitive?.booleanOrNull == true) {
                 UIMessagePart.Reasoning("[Draft Image]\n", Clock.System.now(), null)
             } else {

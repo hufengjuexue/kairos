@@ -5,6 +5,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.InputSchema
+import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.Model
@@ -249,5 +250,81 @@ class ClaudePromptCacheRequestTest {
                 assertNull(block.jsonObject["cache_control"])
             }
         }
+    }
+
+    @Test
+    fun `sampling params should respect thinkingEnabled state`() {
+        val providerSetting = ProviderSetting.Claude(promptCaching = false)
+        val messages = listOf(UIMessage.user("hello"))
+        val reasoningModel = Model(modelId = "claude-opus-4-7", abilities = listOf(ModelAbility.REASONING))
+
+        // thinking 开启时：不发 temperature / top_k，且 top_p 超出 [0.95, 1.0] 时不发
+        val thinkingRequest = buildRequest(
+            providerSetting = providerSetting,
+            messages = messages,
+            params = TextGenerationParams(
+                model = reasoningModel,
+                temperature = 0.7f,
+                topP = 0.8f,
+                topK = 40,
+                reasoningLevel = ReasoningLevel.HIGH,
+                disableReasoning = false,
+            ),
+        )
+        assertNull(thinkingRequest["temperature"])
+        assertNull(thinkingRequest["top_k"])
+        assertNull(thinkingRequest["top_p"])
+        assertEquals("adaptive", thinkingRequest["thinking"]?.jsonObject?.get("type")?.jsonPrimitive?.content)
+
+        // thinking 开启且 top_p 在 [0.95, 1.0] 时允许发送 top_p
+        val thinkingHighTopP = buildRequest(
+            providerSetting = providerSetting,
+            messages = messages,
+            params = TextGenerationParams(
+                model = reasoningModel,
+                temperature = 0.7f,
+                topP = 0.96f,
+                topK = 40,
+                reasoningLevel = ReasoningLevel.HIGH,
+                disableReasoning = false,
+            ),
+        )
+        assertNull(thinkingHighTopP["temperature"])
+        assertNull(thinkingHighTopP["top_k"])
+        assertNotNull(thinkingHighTopP["top_p"])
+
+        // disableReasoning=true 时：thinking 关闭，允许发送 temperature / top_p / top_k
+        val disabledThinkingRequest = buildRequest(
+            providerSetting = providerSetting,
+            messages = messages,
+            params = TextGenerationParams(
+                model = reasoningModel,
+                temperature = 0.7f,
+                topP = 0.8f,
+                topK = 40,
+                reasoningLevel = ReasoningLevel.HIGH,
+                disableReasoning = true,
+            ),
+        )
+        assertNotNull(disabledThinkingRequest["temperature"])
+        assertNotNull(disabledThinkingRequest["top_p"])
+        assertNotNull(disabledThinkingRequest["top_k"])
+        assertEquals("disabled", disabledThinkingRequest["thinking"]?.jsonObject?.get("type")?.jsonPrimitive?.content)
+
+        // 非推理模型即使默认 reasoningLevel=AUTO 也应正常发送 temperature / top_p / top_k
+        val nonReasoningRequest = buildRequest(
+            providerSetting = providerSetting,
+            messages = messages,
+            params = TextGenerationParams(
+                model = Model(modelId = "claude-haiku", abilities = emptyList()),
+                temperature = 0.5f,
+                topP = 0.9f,
+                topK = 20,
+                reasoningLevel = ReasoningLevel.AUTO,
+            ),
+        )
+        assertNotNull(nonReasoningRequest["temperature"])
+        assertNotNull(nonReasoningRequest["top_p"])
+        assertNotNull(nonReasoningRequest["top_k"])
     }
 }

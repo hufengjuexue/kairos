@@ -271,11 +271,12 @@ class ResponseAPI(
             // reasoning
             val reasoningModel = params.model.abilities.contains(ModelAbility.REASONING)
             if (reasoningModel) {
+                val effectiveLevel = if (params.disableReasoning) ReasoningLevel.OFF else params.reasoningLevel
                 val reasoning = buildJsonObject {
                     if (capabilities.supportsReasoningSummary) {
                         put("summary", "auto")
                     }
-                    capabilities.reasoningEffort(params.reasoningLevel, params.model.modelId)?.let { put("effort", it) }
+                    capabilities.reasoningEffort(effectiveLevel, params.model.modelId)?.let { put("effort", it) }
                 }
                 if (reasoning.isNotEmpty()) put("reasoning", reasoning)
             }
@@ -371,6 +372,11 @@ class ResponseAPI(
                             is UIMessagePart.Reasoning -> {
                                 val reasoningMetadata = part.metadataAs<OpenAIReasoningMetadata>()
                                 val reasoningId = reasoningMetadata?.reasoningId
+                                val encryptedContent = reasoningMetadata?.encryptedContent
+                                // 跳过来自其他协议、既无 reasoningId 也无 encryptedContent 的思考块，避免 Responses API 400
+                                if (reasoningId.isNullOrEmpty() && encryptedContent.isNullOrEmpty()) {
+                                    return@forEach
+                                }
                                 if (reasoningId != null && !emittedReasoningIds.add(reasoningId)) {
                                     return@forEach
                                 }
@@ -401,7 +407,6 @@ class ResponseAPI(
                                                 })
                                             }
                                     })
-                                    val encryptedContent = reasoningMetadata?.encryptedContent
                                     val content = reasoningParts
                                         .filter { it.reasoningType == ReasoningType.REASONING_TEXT }
                                         .filter { it.reasoning.isNotEmpty() }
@@ -558,7 +563,7 @@ class ResponseAPI(
                         when (part) {
                             is UIMessagePart.Text -> {
                                 add(buildJsonObject {
-                                    put("type", if (role == MessageRole.USER) "input_text" else "output_text")
+                                    put("type", if (role == MessageRole.ASSISTANT) "output_text" else "input_text")
                                     put("text", part.text)
                                 })
                             }

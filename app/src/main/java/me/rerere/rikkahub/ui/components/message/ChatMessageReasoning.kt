@@ -153,13 +153,18 @@ private fun ReasoningContent(
                     contentModifier
                         .graphicsLayer { alpha = 0.99f }
                         .drawWithCache {
+                            val stop = if (size.height > 0f) {
+                                (fadeHeight / size.height).coerceIn(0f, 0.5f)
+                            } else {
+                                0f
+                            }
                             val brush = Brush.verticalGradient(
                                 startY = 0f,
-                                endY = size.height,
+                                endY = size.height.coerceAtLeast(1f),
                                 colorStops = arrayOf(
                                     0.0f to Color.Transparent,
-                                    (fadeHeight / size.height) to Color.Black,
-                                    (1 - fadeHeight / size.height) to Color.Black,
+                                    stop to Color.Black,
+                                    (1f - stop) to Color.Black,
                                     1.0f to Color.Transparent
                                 )
                             )
