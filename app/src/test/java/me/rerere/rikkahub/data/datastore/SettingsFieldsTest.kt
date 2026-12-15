@@ -6,6 +6,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.descriptors.elementNames
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.ui.ModelSnapshot
 import me.rerere.asr.ASRProviderSetting
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
@@ -141,6 +142,7 @@ private val SAMPLE = Settings(
     autoCompressThreshold = 0.9f,
     assistantId = id(20),
     providers = listOf(ProviderSetting.OpenAI(id = id(31), name = "Provider")),
+    archivedModels = mapOf(id(35).toString() to ModelSnapshot(modelId = "gpt-archived", displayName = "Archived GPT")),
     assistants = listOf(Assistant(id = id(20), name = "Assistant")),
     assistantTags = listOf(Tag(id = id(7), name = "tag")),
     searchServices = listOf(
@@ -204,6 +206,7 @@ private val STORED_KEYS = setOf(
     "enable_auto_compress",
     "auto_compress_threshold",
     "providers",
+    "archived_models",
     "select_assistant",
     "assistants",
     "assistant_tags",
