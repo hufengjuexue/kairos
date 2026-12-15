@@ -79,6 +79,10 @@ internal object UpstreamCompat {
                 KAIROS_ONLY_TABLES.forEach { table ->
                     database.execSQL("DROP TABLE IF EXISTS `$table`")
                 }
+                // 清理仅属于工作区后台工坊的对话，避免导入上游后混入普通助手列表
+                runCatching {
+                    database.execSQL("DELETE FROM `ConversationEntity` WHERE `workspace_id` != ''")
+                }
                 database.version = UPSTREAM_DATABASE_VERSION
                 database.execSQL(
                     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",

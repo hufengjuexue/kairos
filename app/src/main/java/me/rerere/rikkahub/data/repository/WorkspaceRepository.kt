@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.repository
 
+import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -7,11 +8,17 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.dao.WorkspaceDAO
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.SshJumpHostDraft
 import me.rerere.rikkahub.data.model.SshJumpHostSettings
 import me.rerere.rikkahub.data.model.SshWorkspaceDraft
@@ -51,8 +58,213 @@ class WorkspaceRepository(
     private val rootfsInstaller: RootfsInstaller,
     private val settingsStore: SettingsStore,
     private val sshPool: SshConnectionPool,
+    private val conversationRepository: ConversationRepository? = null,
 ) {
+    private val bootstrapMutex = Mutex()
+
+    private val _sharedRootfsProgress = MutableStateFlow<RootfsInstallProgress?>(null)
+    val sharedRootfsProgress: StateFlow<RootfsInstallProgress?> = _sharedRootfsProgress.asStateFlow()
+
+    private val _sharedRootfsError = MutableStateFlow<String?>(null)
+    val sharedRootfsError: StateFlow<String?> = _sharedRootfsError.asStateFlow()
+
+    fun dismissSharedRootfsError() {
+        _sharedRootfsError.value = null
+    }
+
+    fun hasSharedRootfs(): Boolean = manager.hasSharedRootfs()
+
+    fun hasOwnRootfs(workspace: WorkspaceEntity): Boolean =
+        workspace.capabilities().rootfs && manager.hasOwnRootfs(workspace.root)
+
+    fun usesSharedRootfs(workspace: WorkspaceEntity): Boolean =
+        workspace.capabilities().rootfs && !manager.hasOwnRootfs(workspace.root) && manager.hasSharedRootfs()
+
     fun listFlow(): Flow<List<WorkspaceEntity>> = dao.listFlow()
+
+    /**
+     * 开机自动初始化原生 Agent 底座：
+     * 1. 若安装包内自带离线 Ubuntu Rootfs 压缩包，静默流式解压至全局共享底座；
+     * 2. 首次启动自动创建开箱即用的「Kairos 工坊」默认项目并铺好白盒 AGENTS.md；
+     * 3. 核验所有工作区完整性，共享底座就绪时将所有本地项目同步标记为 READY。
+     */
+    suspend fun ensureDefaultAgentEnvironment(context: Context) = bootstrapMutex.withLock {
+        withContext(Dispatchers.IO) {
+            installEmbeddedSharedRootfsIfAvailable(context)
+            ensureDefaultWorkshopIfFirstLaunch(context)
+            checkIntegrity()
+        }
+    }
+
+    private suspend fun installEmbeddedSharedRootfsIfAvailable(context: Context) {
+        val assetPath = WorkspaceDefaults.findEmbeddedRootfsAsset(context) ?: return
+        val pkgStamp = runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            "asset:$assetPath:${info.lastUpdateTime}"
+        }.getOrDefault("asset:$assetPath")
+
+        if (rootfsInstaller.isSharedStampCurrent(pkgStamp)) {
+            return
+        }
+
+        _sharedRootfsError.value = null
+        _sharedRootfsProgress.value = RootfsInstallProgress(stage = RootfsInstallStage.EXTRACTING)
+        try {
+            val format = RootfsInstaller.ArchiveFormat.fromUrl(assetPath)
+            context.assets.open(assetPath).use { stream ->
+                rootfsInstaller.installSharedFromStream(
+                    input = stream,
+                    format = format,
+                    stamp = pkgStamp,
+                    onProgress = { _sharedRootfsProgress.value = it },
+                )
+            }
+            markAllLocalWorkspacesReadyIfUsable()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.e(TAG, "installEmbeddedSharedRootfsIfAvailable failed: asset=$assetPath", e)
+            _sharedRootfsError.value = e.message ?: "内置 Linux 底座解压失败"
+        } finally {
+            _sharedRootfsProgress.value = null
+        }
+    }
+
+    private suspend fun ensureDefaultWorkshopIfFirstLaunch(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_DEFAULT_WORKSHOP_BOOTSTRAPPED, false)) return
+        val existing = dao.getAll()
+        if (existing.isEmpty()) {
+            createDefaultWorkshopInternal()
+        }
+        prefs.edit().putBoolean(KEY_DEFAULT_WORKSHOP_BOOTSTRAPPED, true).apply()
+    }
+
+    /** 确保存在至少一个默认工坊项目（供手动做梦等快捷直达入口调用） */
+    suspend fun ensureDefaultWorkshop(): WorkspaceEntity = withContext(Dispatchers.IO) {
+        dao.getById(WorkspaceDefaults.DEFAULT_WORKSHOP_ID)?.let { return@withContext it }
+        dao.getAll().firstOrNull { !it.isSsh() }?.let { return@withContext it }
+        createDefaultWorkshopInternal()
+    }
+
+    /** 为某个角色解析目标工坊：优先使用角色绑定的工作区，否则直达默认工坊（零强制绑定） */
+    suspend fun resolveWorkspaceForAssistant(assistant: Assistant): WorkspaceEntity = withContext(Dispatchers.IO) {
+        assistant.workspaceId?.toString()?.let { dao.getById(it) } ?: ensureDefaultWorkshop()
+    }
+
+    private suspend fun createDefaultWorkshopInternal(): WorkspaceEntity {
+        val now = System.currentTimeMillis()
+        val id = WorkspaceDefaults.DEFAULT_WORKSHOP_ID
+        val baseName = WorkspaceDefaults.DEFAULT_WORKSHOP_NAME
+        val finalName = if (!isNameTaken(baseName, excludeId = id)) baseName else "$baseName (默认)"
+        val shellStatus = if (manager.hasSharedRootfs()) {
+            WorkspaceShellStatus.READY.name
+        } else {
+            WorkspaceShellStatus.DISABLED.name
+        }
+        val workspace = WorkspaceEntity(
+            id = id,
+            name = finalName,
+            root = id,
+            shellStatus = shellStatus,
+            createdAt = now,
+            updatedAt = now,
+            lastAccessAt = null,
+        )
+        manager.ensureWorkspace(workspace.root)
+        seedWorkspaceTemplates(workspace.root)
+        dao.upsert(workspace)
+        return workspace
+    }
+
+    private fun seedWorkspaceTemplates(root: String) {
+        runCatching {
+            val filesDir = manager.filesDir(root).apply { mkdirs() }
+            val agentsFile = File(filesDir, "AGENTS.md")
+            if (!agentsFile.exists()) {
+                agentsFile.writeText(WorkspaceDefaults.DEFAULT_AGENTS_MD)
+            }
+            val scriptsDir = File(filesDir, "scripts").apply { mkdirs() }
+            val readmeFile = File(scriptsDir, "README.md")
+            if (!readmeFile.exists()) {
+                readmeFile.writeText(WorkspaceDefaults.DEFAULT_SCRIPTS_README)
+            }
+            val sdkFile = File(scriptsDir, "kairos_rp.py")
+            if (!sdkFile.exists()) {
+                sdkFile.writeText(WorkspaceDefaults.DEFAULT_KAIROS_RP_PY)
+            }
+            seedPresetFiles(filesDir)
+            File(filesDir, "exports").mkdirs()
+        }.onFailure {
+            Log.w(TAG, "seedWorkspaceTemplates failed: root=$root", it)
+        }
+    }
+
+    private fun seedPresetFiles(filesDir: File) {
+        val presetsDir = File(filesDir, WorkspaceDefaults.PRESETS_DIR).apply { mkdirs() }
+        WorkspaceDefaults.DEFAULT_PRESETS.forEach { (relPath, content) ->
+            val target = File(filesDir, relPath)
+            if (!target.exists()) {
+                target.parentFile?.mkdirs()
+                target.writeText(content)
+            }
+        }
+    }
+
+    /** 列出工作区 `/workspace/presets/` 下的全部白盒预设（自动补齐默认 4 套，不覆盖用户修改） */
+    suspend fun listPresets(workspaceId: String): List<WorkspacePresetInfo> = withContext(Dispatchers.IO) {
+        val workspace = dao.getById(workspaceId) ?: return@withContext emptyList()
+        if (!workspace.capabilities().localFiles) return@withContext emptyList()
+        val filesDir = manager.filesDir(workspace.root).apply { mkdirs() }
+        seedPresetFiles(filesDir)
+        val presetsDir = File(filesDir, WorkspaceDefaults.PRESETS_DIR)
+        presetsDir.listFiles()
+            .orEmpty()
+            .filter { it.isFile && it.extension.equals("md", ignoreCase = true) }
+            .sortedBy { it.name.lowercase() }
+            .map { file ->
+                val rel = "${WorkspaceDefaults.PRESETS_DIR}/${file.name}"
+                val content = runCatching { file.readText() }.getOrDefault("")
+                WorkspaceDefaults.parsePresetInfo(rel, content)
+            }
+    }
+
+    /** 在 `/workspace/presets/` 下新建一个白盒自定义预设 `.md` 文件并返回其相对路径 */
+    suspend fun createCustomPreset(workspaceId: String, name: String): WorkspacePresetInfo = withContext(Dispatchers.IO) {
+        val workspace = dao.getById(workspaceId) ?: error("Workspace not found: $workspaceId")
+        require(workspace.capabilities().localFiles) { "Custom presets require a local workspace" }
+        val cleanName = name.trim().ifBlank { "自定义预设" }
+        val slug = buildString {
+            for (ch in cleanName) {
+                when {
+                    ch.isLetterOrDigit() || ch == '_' || ch == '-' -> append(ch)
+                    ch.isWhitespace() -> append('-')
+                }
+            }
+        }.trim('-', '_').take(36).ifBlank { "custom-${System.currentTimeMillis() % 10000}" }
+        val filesDir = manager.filesDir(workspace.root).apply { mkdirs() }
+        val presetsDir = File(filesDir, WorkspaceDefaults.PRESETS_DIR).apply { mkdirs() }
+        var file = File(presetsDir, "$slug.md")
+        var suffix = 2
+        while (file.exists()) {
+            file = File(presetsDir, "${slug}_$suffix.md")
+            suffix++
+        }
+        val content = WorkspaceDefaults.newCustomPresetTemplate(cleanName)
+        file.writeText(content)
+        WorkspaceDefaults.parsePresetInfo("${WorkspaceDefaults.PRESETS_DIR}/${file.name}", content)
+    }
+
+    private suspend fun markAllLocalWorkspacesReadyIfUsable() {
+        val workspaces = dao.getAll()
+        for (workspace in workspaces) {
+            if (!workspace.capabilities().localFiles) continue
+            val dir = manager.workspaceDir(workspace.root)
+            if (dir.exists() && manager.hasRootfs(workspace.root) && workspace.shellStatus != WorkspaceShellStatus.READY.name) {
+                updateShellState(workspace.id, WorkspaceShellStatus.READY.name)
+            }
+        }
+    }
 
     suspend fun checkIntegrity() = withContext(Dispatchers.IO) {
         val workspaces = dao.getAll()
@@ -69,10 +281,11 @@ class WorkspaceRepository(
                 }
                 continue
             }
+            val usable = manager.hasRootfs(workspace.root)
             val statusName = workspace.shellStatus
-            if ((statusName == WorkspaceShellStatus.READY.name || statusName == WorkspaceShellStatus.INSTALLING.name) &&
-                !manager.hasRootfs(workspace.root)
-            ) {
+            if (usable && statusName != WorkspaceShellStatus.READY.name) {
+                updateShellState(workspace.id, WorkspaceShellStatus.READY.name)
+            } else if (!usable && (statusName == WorkspaceShellStatus.READY.name || statusName == WorkspaceShellStatus.INSTALLING.name)) {
                 Log.w(TAG, "Rootfs missing, resetting shell status: id=${workspace.id}")
                 updateShellState(workspace.id, WorkspaceShellStatus.DISABLED.name)
             }
@@ -88,15 +301,24 @@ class WorkspaceRepository(
         require(!isNameTaken(finalName, excludeId = null)) {
             "Workspace name already exists: $finalName"
         }
+        val initialStatus = if (manager.hasSharedRootfs()) {
+            WorkspaceShellStatus.READY.name
+        } else {
+            WorkspaceShellStatus.DISABLED.name
+        }
         val workspace = WorkspaceEntity(
             id = id,
             name = finalName,
             root = id,
+            shellStatus = initialStatus,
             createdAt = now,
             updatedAt = now,
             lastAccessAt = null,
         )
-        manager.ensureWorkspace(workspace.root)
+        withContext(Dispatchers.IO) {
+            manager.ensureWorkspace(workspace.root)
+            seedWorkspaceTemplates(workspace.root)
+        }
         dao.upsert(workspace)
         return workspace
     }
@@ -204,6 +426,11 @@ class WorkspaceRepository(
         return true
     }
 
+    /**
+     * 安装或重装 Linux Rootfs：
+     * - 若该工作区已有独立 Rootfs（老版本迁移或自定义覆盖），原地重装该独立系统；
+     * - 否则安装到全 App 唯一共享底座，安装完毕后所有本地项目同步进入 READY 状态。
+     */
     suspend fun installRootfs(
         id: String,
         url: String,
@@ -211,13 +438,25 @@ class WorkspaceRepository(
     ): Boolean {
         val workspace = dao.getById(id) ?: return false
         require(workspace.capabilities().rootfs) { "Rootfs is not available for ${workspace.type} workspaces" }
+        val useOwn = manager.hasOwnRootfs(workspace.root)
         updateShellState(workspace, WorkspaceShellStatus.INSTALLING.name)
         try {
             // runInterruptible 让协程取消转成线程中断, 打断 install 内阻塞的下载/解压循环
             runInterruptible(Dispatchers.IO) {
-                rootfsInstaller.install(workspace.root, url, onProgress)
+                if (useOwn) {
+                    rootfsInstaller.install(workspace.root, url, onProgress)
+                } else {
+                    rootfsInstaller.installSharedFromUrl(url) { p ->
+                        _sharedRootfsProgress.value = p
+                        onProgress(p)
+                    }
+                }
             }
-            updateShellState(workspace, WorkspaceShellStatus.READY.name)
+            if (useOwn) {
+                updateShellState(workspace, WorkspaceShellStatus.READY.name)
+            } else {
+                markAllLocalWorkspacesReadyIfUsable()
+            }
             return true
         } catch (e: CancellationException) {
             withContext(NonCancellable) {
@@ -233,6 +472,10 @@ class WorkspaceRepository(
             Log.e(TAG, "installRootfs failed: workspace=${workspace.id}, root=${workspace.root}, url=$url", e)
             updateShellState(workspace, WorkspaceShellStatus.BROKEN.name)
             throw e
+        } finally {
+            if (!useOwn) {
+                _sharedRootfsProgress.value = null
+            }
         }
     }
 
@@ -389,6 +632,7 @@ class WorkspaceRepository(
     suspend fun delete(id: String): Boolean {
         val workspace = dao.getById(id) ?: return false
         dao.deleteById(id)
+        conversationRepository?.deleteConversationsOfWorkspace(id)
         withContext(Dispatchers.IO) {
             sshPool.close(id)
             manager.deleteWorkspace(workspace.root)
@@ -593,5 +837,7 @@ class WorkspaceRepository(
     companion object {
         private const val TAG = "WorkspaceRepository"
         private const val MAX_PREVIEW_BYTES = 512L * 1024
+        private const val PREFS_NAME = "kairos_workspace_bootstrap"
+        private const val KEY_DEFAULT_WORKSHOP_BOOTSTRAPPED = "default_workshop_bootstrapped"
     }
 }

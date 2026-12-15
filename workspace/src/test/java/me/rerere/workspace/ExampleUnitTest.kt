@@ -205,6 +205,41 @@ class ExampleUnitTest {
         assertTrue(File(linuxDir, "root").isDirectory)
     }
 
+    @Test
+    fun sharedRootfsReusedAcrossWorkspacesAndOwnRootfsTakesPrecedence() {
+        val baseDir = Files.createTempDirectory("workspace-shared-rootfs-test").toFile()
+        val manager = WorkspaceManager(baseDir)
+        val installer = RootfsInstaller(manager)
+
+        val sharedArchive = tarGz(
+            TarTestEntry("bin/sh", "#!/bin/sh\n".toByteArray(), mode = 493),
+            TarTestEntry("etc/marker", "shared\n".toByteArray()),
+        )
+        installer.installSharedFromStream(
+            input = sharedArchive.inputStream(),
+            format = RootfsInstaller.ArchiveFormat.TAR_GZ,
+            stamp = "test-stamp-1",
+        )
+
+        assertTrue(manager.hasSharedRootfs())
+        assertTrue(installer.isSharedStampCurrent("test-stamp-1"))
+
+        manager.ensureWorkspace("ws-a")
+        manager.ensureWorkspace("ws-b")
+        assertTrue(manager.hasRootfs("ws-a"))
+        assertTrue(manager.hasRootfs("ws-b"))
+        assertEquals(manager.sharedLinuxDir(), manager.linuxDir("ws-a"))
+        assertEquals(manager.sharedLinuxDir(), manager.linuxDir("ws-b"))
+
+        // 老工作区自带独立 Rootfs 时优先沿用自己的独立系统
+        val ownSh = File(manager.ownLinuxDir("ws-b"), "bin/sh")
+        ownSh.parentFile?.mkdirs()
+        ownSh.writeText("#!/bin/sh\n")
+        assertTrue(manager.hasOwnRootfs("ws-b"))
+        assertEquals(manager.ownLinuxDir("ws-b"), manager.linuxDir("ws-b"))
+        assertEquals(manager.sharedLinuxDir(), manager.linuxDir("ws-a"))
+    }
+
     private fun tarGz(vararg entries: TarTestEntry): ByteArray {
         val output = ByteArrayOutputStream()
         GZIPOutputStream(output).use { gzip ->

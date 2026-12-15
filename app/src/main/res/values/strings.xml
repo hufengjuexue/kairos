@@ -1157,6 +1157,7 @@
   <string name="workspace_page_empty_desc">Create one to use file tools and sandbox environments</string>
   <string name="workspace_page_name">Name</string>
   <string name="workspace_detail_title">Workspace Details</string>
+  <string name="workspace_detail_tab_chats">Chats</string>
   <string name="workspace_detail_tab_basic">Basic</string>
   <string name="workspace_detail_tab_files">Files</string>
   <string name="workspace_detail_import_file">Import File</string>
@@ -2091,7 +2092,8 @@
   <string name="setting_display_page_swipe_to_conversation_map_title">Swipe Left for Conversation Map</string>
   <string name="setting_display_page_swipe_to_conversation_map_desc">Swipe left on the chat page to open the conversation map. Turn off to avoid opening it by accident while scrolling formulas or code</string>
   <string name="home_page_tab_conversations">Chats</string>
-  <string name="home_page_tab_assistants">Assistants</string>
+  <string name="home_page_tab_assistants">Characters</string>
+  <string name="home_page_tab_workshop">Workshop</string>
   <string name="home_page_replying">Replying…</string>
   <string name="home_page_empty_hint">Tap the button at the bottom right to start your first chat</string>
   <string name="home_page_detail_placeholder">Select a chat to start</string>

@@ -131,6 +131,10 @@ class AssistantDetailVM(
             initialValue = emptyList(),
         )
 
+    /** 解析角色记忆整理要跳转的目标工作区（有绑定进专属，未绑定直达默认 Kairos 工坊） */
+    suspend fun resolveDreamWorkspaceId(): String =
+        workspaceRepository.resolveWorkspaceForAssistant(assistant.value).id
+
     fun updateTags(tagIds: List<Uuid>, tags: List<Tag>) {
         viewModelScope.launch {
             settingsStore.update { it.copy(assistantTags = tags) }
@@ -206,12 +210,8 @@ class AssistantDetailVM(
         }
     }
 
-    // 助手还没加载出来时 assistant 是个占位对象，记忆库要按页面拿到的 assistantId 来定位
-    private fun memoryIdOf(assistant: Assistant) = if (assistant.useGlobalMemory) {
-        MemoryRepository.GLOBAL_MEMORY_ID
-    } else {
-        assistantId.toString()
-    }
+    // 助手还没加载出来时 assistant 是个占位对象，记忆库直接按页面拿到的 assistantId 定位
+    private fun memoryIdOf(@Suppress("UNUSED_PARAMETER") assistant: Assistant) = assistantId.toString()
 
     /** 当前助手读写的记忆库 */
     val memoryId: String get() = memoryIdOf(assistant.value)

@@ -192,9 +192,9 @@ class RikkaHubApp : Application() {
     private fun checkWorkspaceIntegrity() {
         get<AppScope>().launch(Dispatchers.IO) {
             runCatching {
-                get<WorkspaceRepository>().checkIntegrity()
+                get<WorkspaceRepository>().ensureDefaultAgentEnvironment(this@RikkaHubApp)
             }.onFailure {
-                Log.e(TAG, "checkWorkspaceIntegrity failed", it)
+                Log.e(TAG, "ensureDefaultAgentEnvironment failed", it)
             }
         }
     }

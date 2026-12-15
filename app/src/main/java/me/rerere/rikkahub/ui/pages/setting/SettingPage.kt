@@ -50,6 +50,7 @@ import me.rerere.hugeicons.stroke.Bookshelf01
 import me.rerere.hugeicons.stroke.Brain02
 import me.rerere.hugeicons.stroke.Clapping01
 import me.rerere.hugeicons.stroke.Database02
+import me.rerere.hugeicons.stroke.FolderCode
 import me.rerere.hugeicons.stroke.GlobalSearch
 import me.rerere.hugeicons.stroke.Idea01
 import me.rerere.hugeicons.stroke.Image02
@@ -65,6 +66,7 @@ import me.rerere.hugeicons.stroke.Rocket01
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Share04
 import me.rerere.hugeicons.stroke.SmartPhone01
+import me.rerere.hugeicons.stroke.Sparkles
 import me.rerere.hugeicons.stroke.Sun01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
@@ -153,7 +155,7 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                 val containerColor = MaterialTheme.colorScheme.primaryContainer
                 val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                 CardGroup(
-                    title = { Text(stringResource(R.string.setting_page_roleplay)) },
+                    title = { Text("角色与前台") },
                 ) {
                     item(
                         onClick = { navController.navigate(Screen.Assistant) },
@@ -162,22 +164,55 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                         headlineContent = { Text(stringResource(R.string.setting_page_assistant)) },
                     )
                     item(
-                        onClick = { navController.navigate(Screen.Extensions) },
-                        leadingContent = { CardGroupIcon(HugeIcons.Package, containerColor = containerColor, contentColor = contentColor) },
-                        supportingContent = { Text(stringResource(R.string.setting_page_extensions_desc)) },
-                        headlineContent = { Text(stringResource(R.string.setting_page_extensions)) },
-                    )
-                    item(
                         onClick = { navController.navigate(Screen.Persona) },
                         leadingContent = { CardGroupIcon(HugeIcons.InLove, containerColor = containerColor, contentColor = contentColor) },
                         supportingContent = { Text(stringResource(R.string.setting_page_persona_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_page_persona)) },
                     )
                     item(
+                        onClick = { navController.navigate(Screen.SettingPreferencesUI) },
+                        leadingContent = { CardGroupIcon(HugeIcons.SmartPhone01, containerColor = containerColor, contentColor = contentColor) },
+                        supportingContent = { Text("聊天界面排版、字体、气泡与角色前台显示设置") },
+                        headlineContent = { Text("角色前台界面") },
+                    )
+                    item(
                         onClick = { navController.navigate(Screen.SettingProactiveMessage) },
                         leadingContent = { CardGroupIcon(HugeIcons.Megaphone01, containerColor = containerColor, contentColor = contentColor) },
                         supportingContent = { Text(stringResource(R.string.setting_page_proactive_message_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_page_proactive_message)) },
+                    )
+                }
+            }
+
+            item("agentWorkshopSettings") {
+                val containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                val contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                CardGroup(
+                    title = { Text("Agent 工坊") },
+                ) {
+                    item(
+                        onClick = { navController.navigate(Screen.Workspaces) },
+                        leadingContent = { CardGroupIcon(HugeIcons.FolderCode, containerColor = containerColor, contentColor = contentColor) },
+                        supportingContent = { Text("管理共享 Linux 底座、本地与 SSH 项目及脚本目录") },
+                        headlineContent = { Text("工坊与运行环境") },
+                    )
+                    item(
+                        onClick = { navController.navigate(Screen.Skills) },
+                        leadingContent = { CardGroupIcon(HugeIcons.Sparkles, containerColor = containerColor, contentColor = contentColor) },
+                        supportingContent = { Text("管理内置 RP 技能包与自定义白盒 Agent 技能") },
+                        headlineContent = { Text("技能 (Skills)") },
+                    )
+                    item(
+                        onClick = { navController.navigate(Screen.SettingMcp) },
+                        leadingContent = { CardGroupIcon(HugeIcons.McpServer, containerColor = containerColor, contentColor = contentColor) },
+                        supportingContent = { Text(stringResource(R.string.setting_page_mcp_desc)) },
+                        headlineContent = { Text(stringResource(R.string.setting_page_mcp)) },
+                    )
+                    item(
+                        onClick = { navController.navigate(Screen.Extensions) },
+                        leadingContent = { CardGroupIcon(HugeIcons.Package, containerColor = containerColor, contentColor = contentColor) },
+                        supportingContent = { Text("快捷消息、提示词模板及其他扩展能力") },
+                        headlineContent = { Text(stringResource(R.string.setting_page_extensions)) },
                     )
                 }
             }
@@ -264,12 +299,6 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                         leadingContent = { CardGroupIcon(HugeIcons.Image02, containerColor = containerColor, contentColor = contentColor) },
                         supportingContent = { Text(stringResource(R.string.setting_page_media_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_page_media)) },
-                    )
-                    item(
-                        onClick = { navController.navigate(Screen.SettingMcp) },
-                        leadingContent = { CardGroupIcon(HugeIcons.McpServer, containerColor = containerColor, contentColor = contentColor) },
-                        supportingContent = { Text(stringResource(R.string.setting_page_mcp_desc)) },
-                        headlineContent = { Text(stringResource(R.string.setting_page_mcp)) },
                     )
                     item(
                         onClick = { navController.navigate(Screen.SettingWeb) },

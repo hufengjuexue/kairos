@@ -20,6 +20,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import me.rerere.rikkahub.DEFAULT_IM_MODE
 import me.rerere.rikkahub.IM_MODE_PREFERENCE
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.BackgroundEffectType
@@ -75,7 +76,7 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                     "create_new_conversation_on_start",
                     true
                 )
-                var imMode by rememberSharedPreferenceBoolean(IM_MODE_PREFERENCE, false)
+                var imMode by rememberSharedPreferenceBoolean(IM_MODE_PREFERENCE, DEFAULT_IM_MODE)
                 val navController = LocalNavController.current
                 CardGroup {
                     switchItem(

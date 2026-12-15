@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -18,21 +19,26 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,18 +63,31 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Book01
 import me.rerere.hugeicons.stroke.ChartColumn
+import me.rerere.hugeicons.stroke.CloudServer
 import me.rerere.hugeicons.stroke.Code
+import me.rerere.hugeicons.stroke.ComputerTerminal01
 import me.rerere.hugeicons.stroke.Layers01
 import me.rerere.hugeicons.stroke.Delete01
+import me.rerere.hugeicons.stroke.FileEdit
 import me.rerere.hugeicons.stroke.Folder01
+import me.rerere.hugeicons.stroke.FolderCode
 import me.rerere.hugeicons.stroke.FolderAdd
+import me.rerere.hugeicons.stroke.FolderOpen
 import me.rerere.hugeicons.stroke.ImageToVideo
 import me.rerere.hugeicons.stroke.InLove
 import me.rerere.hugeicons.stroke.LanguageCircle
 import me.rerere.hugeicons.stroke.LookTop
+import me.rerere.hugeicons.stroke.McpServer
+import me.rerere.hugeicons.stroke.Message01
+import me.rerere.hugeicons.stroke.MessageAdd01
+import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.PencilEdit01
+import me.rerere.hugeicons.stroke.Pin
+import me.rerere.hugeicons.stroke.PinOff
+import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Sorting01
@@ -82,6 +101,7 @@ import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Folder
@@ -102,9 +122,16 @@ import me.rerere.rikkahub.ui.modifier.onClick
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.toDp
 import me.rerere.ui.components.Tooltip
+import me.rerere.workspace.WorkspaceShellStatus
+import me.rerere.workspace.WorkspaceStorageArea
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
+
+private enum class DrawerMode {
+    CHARACTER,
+    WORKSHOP,
+}
 
 @Composable
 fun ChatDrawerContent(
@@ -112,6 +139,8 @@ fun ChatDrawerContent(
     vm: ChatVM,
     settings: Settings,
     current: Conversation,
+    activeWorkspaceChatId: String? = null,
+    onCloseDrawer: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -121,10 +150,31 @@ fun ChatDrawerContent(
     val activity = context as ComponentActivity
     val drawerVm: ChatDrawerVM = koinViewModel(viewModelStoreOwner = activity)
 
+    var drawerMode by remember {
+        mutableStateOf(if (activeWorkspaceChatId != null) DrawerMode.WORKSHOP else DrawerMode.CHARACTER)
+    }
+    LaunchedEffect(activeWorkspaceChatId, current.id) {
+        drawerVm.rememberCurrentChat(current, activeWorkspaceChatId)
+        if (activeWorkspaceChatId != null) {
+            drawerMode = DrawerMode.WORKSHOP
+            drawerVm.selectWorkspace(activeWorkspaceChatId)
+        } else {
+            drawerMode = DrawerMode.CHARACTER
+        }
+    }
+
     val conversations = drawerVm.conversations.collectAsLazyPagingItems()
     val folders by drawerVm.folders.collectAsStateWithLifecycle()
     val selectedFolderId by drawerVm.selectedFolderId.collectAsStateWithLifecycle()
     val memoryDreaming by drawerVm.memoryDreaming.collectAsStateWithLifecycle()
+    val workspaces by drawerVm.workspaces.collectAsStateWithLifecycle()
+    val effectiveWorkspace by drawerVm.effectiveWorkspace.collectAsStateWithLifecycle()
+    val workspaceConversations by drawerVm.workspaceConversations.collectAsStateWithLifecycle()
+    val syncingRpData by drawerVm.syncingRpData.collectAsStateWithLifecycle()
+    var renamingWorkspaceConv by remember { mutableStateOf<Conversation?>(null) }
+    var renameWorkspaceTitle by remember { mutableStateOf("") }
+    var showCreateWorkspaceDialog by remember { mutableStateOf(false) }
+    var newWorkspaceName by remember { mutableStateOf("") }
     val conversationListState = rememberLazyListState(
         initialFirstVisibleItemIndex = drawerVm.scrollIndex,
         initialFirstVisibleItemScrollOffset = drawerVm.scrollOffset,
@@ -286,37 +336,84 @@ fun ChatDrawerContent(
                 }
             }
 
-            DrawerActions(navController = navController)
+            if (drawerMode == DrawerMode.CHARACTER) {
+                DrawerActions(navController = navController)
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FolderBar(
-                    folders = folders,
-                    selectedFolderId = selectedFolderId,
-                    onSelect = { drawerVm.selectFolder(it) },
-                    onCreate = { showCreateFolderDialog = true },
-                    onRename = { folderToRename = it },
-                    onDelete = { folderToDelete = it },
-                    modifier = Modifier.weight(1f),
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FolderBar(
+                        folders = folders,
+                        selectedFolderId = selectedFolderId,
+                        onSelect = { drawerVm.selectFolder(it) },
+                        onCreate = { showCreateFolderDialog = true },
+                        onRename = { folderToRename = it },
+                        onDelete = { folderToDelete = it },
+                        modifier = Modifier.weight(1f),
+                    )
 
-                ConversationSortButton(
-                    sortOrder = settings.displaySetting.conversationSortOrder,
-                    onSortOrderChange = { sortOrder ->
-                        vm.updateSettings {
-                            it.copy(
-                                displaySetting = it.displaySetting.copy(
-                                    conversationSortOrder = sortOrder
+                    ConversationSortButton(
+                        sortOrder = settings.displaySetting.conversationSortOrder,
+                        onSortOrderChange = { sortOrder ->
+                            vm.updateSettings {
+                                it.copy(
+                                    displaySetting = it.displaySetting.copy(
+                                        conversationSortOrder = sortOrder
+                                    )
                                 )
+                            }
+                            // 换排序后回到顶部，否则会停留在原来滚动到的位置
+                            scope.launch { conversationListState.scrollToItem(0) }
+                        },
+                    )
+                }
+            } else {
+                WorkshopDrawerActions(
+                    workspace = effectiveWorkspace,
+                    syncingRpData = syncingRpData,
+                    onSyncRpData = {
+                        drawerVm.syncCurrentWorkspaceRpData { msg ->
+                            toaster.show(msg, type = ToastType.Info)
+                        }
+                    },
+                    onEditAgentsMd = { ws ->
+                        drawerVm.ensureAgentsFile(ws.id) {
+                            onCloseDrawer()
+                            navController.navigate(
+                                Screen.WorkspaceFileEditor(ws.id, WorkspaceStorageArea.FILES.name, "AGENTS.md")
                             )
                         }
-                        // 换排序后回到顶部，否则会停留在原来滚动到的位置
-                        scope.launch { conversationListState.scrollToItem(0) }
+                    },
+                    onOpenDetail = { ws ->
+                        onCloseDrawer()
+                        navController.navigate(Screen.WorkspaceDetail(ws.id))
+                    },
+                )
+
+                WorkshopDrawerQuickActions(
+                    workspace = effectiveWorkspace,
+                    onNewChat = {
+                        scope.launch {
+                            val wsId = drawerVm.ensureTargetWorkspaceId()
+                            onCloseDrawer()
+                            navigateToChatPage(
+                                navigator = navController,
+                                chatId = Uuid.random(),
+                                workspaceId = wsId,
+                            )
+                        }
+                    },
+                    onOpenDetail = { ws ->
+                        onCloseDrawer()
+                        navController.navigate(Screen.WorkspaceDetail(ws.id))
+                    },
+                    onOpenTerminal = { ws ->
+                        onCloseDrawer()
+                        navController.navigate(Screen.WorkspaceTerminal(ws.id))
                     },
                 )
             }
@@ -330,77 +427,220 @@ fun ChatDrawerContent(
             modifier = Modifier.padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (drawerMode == DrawerMode.WORKSHOP) {
+                KairosWorkshopEnergyBar(
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
             if (!scrollableHeader) {
                 drawerHeader()
             }
 
-            ConversationList(
-                current = current,
-                conversations = conversations,
-                conversationJobs = conversationJobs.keys,
-                listState = conversationListState,
-                header = if (scrollableHeader) drawerHeader else null,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                onClick = {
-                    navigateToChatPage(navController, it.id)
-                },
-                onRegenerateTitle = {
-                    vm.generateTitle(it, true)
-                },
-                onDelete = {
-                    scope.launch {
-                        vm.deleteConversation(it).join()
-                        conversations.refresh()
-                        if (it.id == current.id) {
-                            navigateToChatPage(navController)
+            if (drawerMode == DrawerMode.CHARACTER) {
+                ConversationList(
+                    current = current,
+                    conversations = conversations,
+                    conversationJobs = conversationJobs.keys,
+                    listState = conversationListState,
+                    header = if (scrollableHeader) drawerHeader else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    onClick = {
+                        onCloseDrawer()
+                        navigateToChatPage(navController, it.id)
+                    },
+                    onRegenerateTitle = {
+                        vm.generateTitle(it, true)
+                    },
+                    onDelete = {
+                        scope.launch {
+                            vm.deleteConversation(it).join()
+                            conversations.refresh()
+                            if (it.id == current.id) {
+                                navigateToChatPage(navController)
+                            }
                         }
+                    },
+                    onPin = {
+                        vm.updatePinnedStatus(it)
+                    },
+                    onMoveToAssistant = {
+                        conversationToMove = it
+                        showMoveToAssistantSheet = true
+                    },
+                    onMoveToFolder = {
+                        conversationToMoveFolder = it
+                        showMoveToFolderSheet = true
                     }
-                },
-                onPin = {
-                    vm.updatePinnedStatus(it)
-                },
-                onMoveToAssistant = {
-                    conversationToMove = it
-                    showMoveToAssistantSheet = true
-                },
-                onMoveToFolder = {
-                    conversationToMoveFolder = it
-                    showMoveToFolderSheet = true
-                }
-            )
+                )
 
-            if (memoryDreaming) {
-                MemoryDreamingEntry(
-                    onClick = { navController.navigate(Screen.AssistantMemory(settings.assistantId.toString())) },
+                if (memoryDreaming) {
+                    MemoryDreamingEntry(
+                        onClick = {
+                            onCloseDrawer()
+                            navController.navigate(Screen.AssistantMemory(settings.assistantId.toString()))
+                        },
+                    )
+                }
+            } else {
+                WorkspaceDrawerConversationList(
+                    current = current,
+                    conversations = workspaceConversations,
+                    conversationJobs = conversationJobs.keys,
+                    header = if (scrollableHeader) drawerHeader else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    onClick = { conv ->
+                        val wsId = conv.workspaceId ?: effectiveWorkspace?.id
+                        onCloseDrawer()
+                        if (wsId != null) {
+                            navigateToChatPage(
+                                navigator = navController,
+                                chatId = conv.id,
+                                workspaceId = wsId,
+                            )
+                        }
+                    },
+                    onNewChat = {
+                        scope.launch {
+                            val wsId = drawerVm.ensureTargetWorkspaceId()
+                            onCloseDrawer()
+                            navigateToChatPage(
+                                navigator = navController,
+                                chatId = Uuid.random(),
+                                workspaceId = wsId,
+                            )
+                        }
+                    },
+                    onPin = { drawerVm.togglePinWorkspaceConversation(it) },
+                    onRename = { conv ->
+                        renamingWorkspaceConv = conv
+                        renameWorkspaceTitle = conv.title
+                    },
+                    onDelete = { conv ->
+                        drawerVm.deleteWorkspaceConversation(conv)
+                        if (conv.id == current.id) {
+                            val wsId = conv.workspaceId ?: effectiveWorkspace?.id
+                            if (wsId != null) {
+                                navigateToChatPage(
+                                    navigator = navController,
+                                    chatId = Uuid.random(),
+                                    workspaceId = wsId,
+                                )
+                            }
+                        }
+                    },
                 )
             }
 
-            // 助手选择器
-            AssistantPicker(
-                settings = settings,
-                onSelectAssistant = { assistant ->
-                    val updateJob = vm.updateSettings { it.copy(assistantId = assistant.id) }
+            // 紧贴在角色头像正上方的「Kairos 相位奇点切换键」：
+            // 主点击触发机械触觉 + 全屏 Kairos 相位冲击波跃迁直达工坊/剧场；右侧小键仅切换抽屉列表视图
+            val currentAssistantName = settings.getCurrentAssistant().name
+                .ifBlank { stringResource(R.string.assistant_page_default_assistant) }
+            val currentWorkshopName = effectiveWorkspace?.name
+                ?: stringResource(R.string.home_page_tab_workshop)
+            KairosPhaseSwitchOrb(
+                isWorkshopMode = drawerMode == DrawerMode.WORKSHOP,
+                targetLabel = if (drawerMode == DrawerMode.WORKSHOP) currentAssistantName else currentWorkshopName,
+                onPhaseJump = { origin ->
+                    val toWorkshop = drawerMode != DrawerMode.WORKSHOP
                     scope.launch {
-                        updateJob.join()
-                        val id = if (context.readBooleanPreference("create_new_conversation_on_start", true)) {
-                            Uuid.random()
+                        if (toWorkshop) {
+                            val (wsId, targetChatId) = drawerVm.resolveWorkshopJumpTarget()
+                            KairosPhaseTransitionController.trigger(
+                                toWorkshop = true,
+                                origin = origin,
+                                subtitle = "WORKSHOP // $currentWorkshopName",
+                                onCommit = {
+                                    drawerMode = DrawerMode.WORKSHOP
+                                    onCloseDrawer()
+                                    navigateToChatPage(
+                                        navigator = navController,
+                                        chatId = targetChatId,
+                                        workspaceId = wsId,
+                                    )
+                                },
+                            )
                         } else {
-                            repo.getConversationsOfAssistant(assistant.id)
-                                .first()
-                                .firstOrNull()
-                                ?.id ?: Uuid.random()
+                            val targetChatId = drawerVm.resolveCharacterJumpTarget()
+                            KairosPhaseTransitionController.trigger(
+                                toWorkshop = false,
+                                origin = origin,
+                                subtitle = "THEATER // $currentAssistantName",
+                                onCommit = {
+                                    drawerMode = DrawerMode.CHARACTER
+                                    onCloseDrawer()
+                                    navigateToChatPage(
+                                        navigator = navController,
+                                        chatId = targetChatId,
+                                    )
+                                },
+                            )
                         }
-                        navigateToChatPage(navigator = navController, chatId = id)
+                    }
+                },
+                onPeekToggle = {
+                    drawerMode = if (drawerMode == DrawerMode.WORKSHOP) {
+                        DrawerMode.CHARACTER
+                    } else {
+                        DrawerMode.WORKSHOP
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
-                onClickSetting = {
-                    val currentAssistantId = settings.assistantId
-                    navController.navigate(Screen.AssistantDetail(id = currentAssistantId.toString()))
-                }
             )
+
+            if (drawerMode == DrawerMode.CHARACTER) {
+                // 角色选择器（点击条切角色，点击右侧角色头像进角色设定）
+                AssistantPicker(
+                    settings = settings,
+                    onSelectAssistant = { assistant ->
+                        val updateJob = vm.updateSettings { it.copy(assistantId = assistant.id) }
+                        scope.launch {
+                            updateJob.join()
+                            val id = if (context.readBooleanPreference("create_new_conversation_on_start", true)) {
+                                Uuid.random()
+                            } else {
+                                repo.getConversationsOfAssistant(assistant.id)
+                                    .first()
+                                    .firstOrNull()
+                                    ?.id ?: Uuid.random()
+                            }
+                            onCloseDrawer()
+                            navigateToChatPage(navigator = navController, chatId = id)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    onClickSetting = {
+                        val currentAssistantId = settings.assistantId
+                        onCloseDrawer()
+                        navController.navigate(Screen.AssistantDetail(id = currentAssistantId.toString()))
+                    }
+                )
+            } else {
+                // 工坊选择器（1:1 镜像角色选择器：点击条切项目/新建项目，点击右侧图标直达项目详情与文件）
+                WorkshopPicker(
+                    workspaces = workspaces,
+                    currentWorkspace = effectiveWorkspace,
+                    onSelectWorkspace = { ws ->
+                        drawerVm.selectWorkspace(ws.id)
+                    },
+                    onCreateWorkspace = {
+                        newWorkspaceName = ""
+                        showCreateWorkspaceDialog = true
+                    },
+                    onManageAll = {
+                        onCloseDrawer()
+                        navController.navigate(Screen.Workspaces)
+                    },
+                    onClickDetail = { ws ->
+                        onCloseDrawer()
+                        navController.navigate(Screen.WorkspaceDetail(ws.id))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
 
             Row(
                 horizontalArrangement = Arrangement.SpaceAround,
@@ -409,96 +649,132 @@ fun ChatDrawerContent(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp)
             ) {
-                DrawerAction(
-                    icon = {
-                        Icon(
-                            imageVector = HugeIcons.LookTop,
-                            contentDescription = stringResource(R.string.assistant_page_title)
-                        )
-                    },
-                    label = {
-                        Text(stringResource(R.string.assistant_page_title))
-                    },
-                    onClick = {
-                        navController.navigate(Screen.Assistant)
-                    },
-                )
-
-                Box {
+                if (drawerMode == DrawerMode.CHARACTER) {
                     DrawerAction(
                         icon = {
-                            Icon(HugeIcons.Sparkles, null)
+                            Icon(
+                                imageVector = HugeIcons.LookTop,
+                                contentDescription = stringResource(R.string.assistant_page_title)
+                            )
                         },
                         label = {
-                            Text(stringResource(R.string.menu))
+                            Text(stringResource(R.string.assistant_page_title))
                         },
                         onClick = {
-                            showMenuPopup = true
+                            onCloseDrawer()
+                            navController.navigate(Screen.Assistant)
                         },
                     )
-                    DropdownMenu(
-                        expanded = showMenuPopup,
-                        onDismissRequest = { showMenuPopup = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_toolbox_context_breakdown)) },
-                            leadingIcon = { Icon(HugeIcons.Layers01, null) },
+
+                    Box {
+                        DrawerAction(
+                            icon = {
+                                Icon(HugeIcons.Sparkles, null)
+                            },
+                            label = {
+                                Text(stringResource(R.string.menu))
+                            },
                             onClick = {
-                                showMenuPopup = false
-                                showContextBreakdownSheet = true
-                            }
+                                showMenuPopup = true
+                            },
                         )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_toolbox_story_title)) },
-                            leadingIcon = { Icon(HugeIcons.Book01, null) },
-                            onClick = {
-                                showMenuPopup = false
-                                showStoryScriptSheet = true
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.chat_page_menu_view_prompt)) },
-                            leadingIcon = { Icon(HugeIcons.Code, null) },
-                            onClick = {
-                                showMenuPopup = false
-                                openPromptDebugWebView(context, navController, toaster, current.id)
-                            }
-                        )
+                        DropdownMenu(
+                            expanded = showMenuPopup,
+                            onDismissRequest = { showMenuPopup = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.chat_toolbox_context_breakdown)) },
+                                leadingIcon = { Icon(HugeIcons.Layers01, null) },
+                                onClick = {
+                                    showMenuPopup = false
+                                    showContextBreakdownSheet = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.chat_toolbox_story_title)) },
+                                leadingIcon = { Icon(HugeIcons.Book01, null) },
+                                onClick = {
+                                    showMenuPopup = false
+                                    showStoryScriptSheet = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.chat_page_menu_view_prompt)) },
+                                leadingIcon = { Icon(HugeIcons.Code, null) },
+                                onClick = {
+                                    showMenuPopup = false
+                                    openPromptDebugWebView(context, navController, toaster, current.id)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("统计数据") },
+                                leadingIcon = { Icon(HugeIcons.ChartColumn, null) },
+                                onClick = {
+                                    showMenuPopup = false
+                                    navController.navigate(Screen.Stats)
+                                }
+                            )
+                        }
                     }
+
+                    DrawerAction(
+                        icon = {
+                            Icon(HugeIcons.InLove, stringResource(R.string.favorite_page_title))
+                        },
+                        label = {
+                            Text(stringResource(R.string.favorite_page_title))
+                        },
+                        onClick = {
+                            onCloseDrawer()
+                            navController.navigate(Screen.Favorite)
+                        },
+                    )
+                } else {
+                    // Agent 工坊模式专属底部设置胶囊：项目、技能、MCP，与角色模式彻底区分
+                    DrawerAction(
+                        icon = {
+                            Icon(HugeIcons.FolderCode, contentDescription = "工坊项目")
+                        },
+                        label = { Text("项目") },
+                        onClick = {
+                            onCloseDrawer()
+                            navController.navigate(Screen.Workspaces)
+                        },
+                    )
+
+                    DrawerAction(
+                        icon = {
+                            Icon(HugeIcons.Sparkles, contentDescription = "Agent 技能")
+                        },
+                        label = { Text("技能") },
+                        onClick = {
+                            onCloseDrawer()
+                            navController.navigate(Screen.Skills)
+                        },
+                    )
+
+                    DrawerAction(
+                        icon = {
+                            Icon(HugeIcons.McpServer, contentDescription = "MCP 工具")
+                        },
+                        label = { Text("MCP") },
+                        onClick = {
+                            onCloseDrawer()
+                            navController.navigate(Screen.SettingMcp)
+                        },
+                    )
                 }
-
-                DrawerAction(
-                    icon = {
-                        Icon(HugeIcons.InLove, stringResource(R.string.favorite_page_title))
-                    },
-                    label = {
-                        Text(stringResource(R.string.favorite_page_title))
-                    },
-                    onClick = {
-                        navController.navigate(Screen.Favorite)
-                    },
-                )
-
-                DrawerAction(
-                    icon = {
-                        Icon(HugeIcons.ChartColumn, "统计数据")
-                    },
-                    label = {
-                        Text("统计数据")
-                    },
-                    onClick = {
-                        navController.navigate(Screen.Stats)
-                    },
-                )
 
                 Spacer(Modifier.weight(1f))
 
+                // 总设置永远保留
                 DrawerAction(
                     icon = {
                         Icon(HugeIcons.Settings03, null)
                     },
                     label = { Text(stringResource(R.string.settings)) },
                     onClick = {
+                        onCloseDrawer()
                         navController.navigate(Screen.Setting)
                     },
                 )
@@ -524,6 +800,70 @@ fun ChatDrawerContent(
             assistantName = activeAssistant.name,
             userNickname = settings.displaySetting.userNickname,
             onDismissRequest = { showStoryScriptSheet = false },
+        )
+    }
+
+    renamingWorkspaceConv?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renamingWorkspaceConv = null },
+            title = { Text("重命名工坊对话") },
+            text = {
+                OutlinedTextField(
+                    value = renameWorkspaceTitle,
+                    onValueChange = { renameWorkspaceTitle = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = renameWorkspaceTitle.isNotBlank(),
+                    onClick = {
+                        drawerVm.renameWorkspaceConversation(target, renameWorkspaceTitle)
+                        renamingWorkspaceConv = null
+                    }
+                ) {
+                    Text(stringResource(R.string.chat_page_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingWorkspaceConv = null }) {
+                    Text(stringResource(R.string.chat_page_cancel))
+                }
+            },
+        )
+    }
+
+    if (showCreateWorkspaceDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateWorkspaceDialog = false },
+            title = { Text("新建工坊项目") },
+            text = {
+                OutlinedTextField(
+                    value = newWorkspaceName,
+                    onValueChange = { newWorkspaceName = it },
+                    label = { Text("项目名称") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newWorkspaceName.isNotBlank(),
+                    onClick = {
+                        val name = newWorkspaceName.trim()
+                        showCreateWorkspaceDialog = false
+                        drawerVm.createWorkspace(name)
+                    }
+                ) {
+                    Text(stringResource(R.string.confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateWorkspaceDialog = false }) {
+                    Text(stringResource(R.string.chat_page_cancel))
+                }
+            },
         )
     }
 
@@ -1153,6 +1493,414 @@ private fun AssistantItem(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkshopDrawerActions(
+    workspace: WorkspaceEntity?,
+    syncingRpData: Boolean,
+    onSyncRpData: () -> Unit,
+    onEditAgentsMd: (WorkspaceEntity) -> Unit,
+    onOpenDetail: (WorkspaceEntity) -> Unit,
+) {
+    Column {
+        DrawerEntry(
+            icon = HugeIcons.Refresh01,
+            text = if (syncingRpData) "正在同步 RP 数据…" else "同步 RP 数据到工坊",
+            onClick = { if (!syncingRpData) onSyncRpData() },
+        )
+        if (workspace != null && !workspace.isSsh()) {
+            DrawerEntry(
+                icon = HugeIcons.FileEdit,
+                text = "编辑 AGENTS.md",
+                onClick = { onEditAgentsMd(workspace) },
+            )
+        }
+        if (workspace != null) {
+            DrawerEntry(
+                icon = HugeIcons.Settings03,
+                text = "项目设置与文件",
+                onClick = { onOpenDetail(workspace) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun WorkshopDrawerQuickActions(
+    workspace: WorkspaceEntity?,
+    onNewChat: () -> Unit,
+    onOpenDetail: (WorkspaceEntity) -> Unit,
+    onOpenTerminal: (WorkspaceEntity) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            onClick = onNewChat,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.weight(1f),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = HugeIcons.MessageAdd01,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                Text(
+                    text = "新建对话",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (workspace != null) {
+            Surface(
+                onClick = { onOpenDetail(workspace) },
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(HugeIcons.FolderOpen, null, modifier = Modifier.size(15.dp))
+                    Text("文件", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+            }
+            if (workspace.shellStatus == WorkspaceShellStatus.READY.name) {
+                Surface(
+                    onClick = { onOpenTerminal(workspace) },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                        Icon(
+                            HugeIcons.ComputerTerminal01,
+                            contentDescription = "终端",
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceDrawerConversationList(
+    current: Conversation,
+    conversations: List<Conversation>,
+    conversationJobs: Set<Uuid>,
+    header: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    onClick: (Conversation) -> Unit,
+    onNewChat: () -> Unit,
+    onPin: (Conversation) -> Unit,
+    onRename: (Conversation) -> Unit,
+    onDelete: (Conversation) -> Unit,
+) {
+    LazyColumn(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (header != null) {
+            item(key = "ws_drawer_header") {
+                header()
+            }
+        }
+        if (conversations.isEmpty()) {
+            item(key = "ws_empty") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = HugeIcons.FolderCode,
+                        contentDescription = null,
+                        modifier = Modifier.size(32.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    )
+                    Text(
+                        text = "当前项目还没有工坊对话",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FilledTonalButton(onClick = onNewChat) {
+                        Icon(HugeIcons.MessageAdd01, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("开始工坊对话")
+                    }
+                }
+            }
+        } else {
+            items(conversations, key = { it.id.toString() }) { conv ->
+                val isSelected = conv.id == current.id
+                val isRunning = conv.id in conversationJobs
+                var showMenu by remember(conv.id) { mutableStateOf(false) }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        Color.Transparent
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .combinedClickable(
+                            onClick = { onClick(conv) },
+                            onLongClick = { showMenu = true },
+                        ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (conv.isPinned) HugeIcons.Pin else HugeIcons.Message01,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = if (isSelected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                        Text(
+                            text = conv.title.ifBlank { stringResource(R.string.chat_page_new_chat) },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isRunning) {
+                            ContainedLoadingIndicator(modifier = Modifier.size(18.dp))
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showMenu = true },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = HugeIcons.MoreVertical,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showMenu,
+                                onDismissRequest = { showMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(if (conv.isPinned) "取消置顶" else "置顶") },
+                                    leadingIcon = {
+                                        Icon(if (conv.isPinned) HugeIcons.PinOff else HugeIcons.Pin, null)
+                                    },
+                                    onClick = {
+                                        showMenu = false
+                                        onPin(conv)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("重命名") },
+                                    leadingIcon = { Icon(HugeIcons.PencilEdit01, null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onRename(conv)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.delete)) },
+                                    leadingIcon = { Icon(HugeIcons.Delete01, null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onDelete(conv)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkshopPicker(
+    workspaces: List<WorkspaceEntity>,
+    currentWorkspace: WorkspaceEntity?,
+    onSelectWorkspace: (WorkspaceEntity) -> Unit,
+    onCreateWorkspace: () -> Unit,
+    onManageAll: () -> Unit,
+    onClickDetail: (WorkspaceEntity) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var showPicker by remember { mutableStateOf(false) }
+
+    NavigationDrawerItem(
+        icon = {
+            Icon(
+                imageVector = if (currentWorkspace?.isSsh() == true) HugeIcons.CloudServer else HugeIcons.FolderCode,
+                contentDescription = null,
+            )
+        },
+        label = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = currentWorkspace?.name ?: stringResource(R.string.home_page_tab_workshop),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (currentWorkspace != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        onClick = { onClickDetail(currentWorkspace) },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = HugeIcons.FolderOpen,
+                                contentDescription = "打开工坊文件与详情",
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        onClick = { showPicker = true },
+        modifier = modifier,
+        selected = false,
+    )
+
+    if (showPicker) {
+        val sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        )
+        ModalBottomSheet(
+            onDismissRequest = { showPicker = false },
+            sheetState = sheetState,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "切换工坊项目",
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            showPicker = false
+                            onCreateWorkspace()
+                        }
+                    ) {
+                        Icon(HugeIcons.Add01, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("新建")
+                    }
+                    TextButton(
+                        onClick = {
+                            showPicker = false
+                            onManageAll()
+                        }
+                    ) {
+                        Text("管理")
+                    }
+                }
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(workspaces, key = { it.id }) { ws ->
+                        val selected = ws.id == currentWorkspace?.id
+                        Surface(
+                            onClick = {
+                                showPicker = false
+                                onSelectWorkspace(ws)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerLow
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (ws.isSsh()) HugeIcons.CloudServer else HugeIcons.FolderCode,
+                                    contentDescription = null,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = ws.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (ws.isSsh()) "SSH 远程项目" else if (ws.shellStatus == WorkspaceShellStatus.READY.name) "本地项目 · 环境就绪" else "本地项目",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(HugeIcons.Tick01, null, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

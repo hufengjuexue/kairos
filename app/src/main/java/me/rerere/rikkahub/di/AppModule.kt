@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
@@ -108,6 +109,17 @@ val appModule = module {
     }
 
     single {
+        WorkspaceRpDataExporter(
+            workspaceRepository = get(),
+            workspaceManager = get(),
+            conversationRepository = get(),
+            memoryRepository = get(),
+            memoryGraphRepository = get(),
+            consolidationDAO = get(),
+        )
+    }
+
+    single {
         ChatToolFactory(
             context = get(),
             memoryRepository = get(),
@@ -118,6 +130,9 @@ val appModule = module {
             skillManager = get(),
             workspaceRepository = get(),
             backgroundShellManager = get(),
+            workspaceRpDataExporter = get(),
+            memoryConsolidationDAO = get(),
+            settingsStore = get(),
         )
     }
 
@@ -137,6 +152,7 @@ val appModule = module {
             memoryRepository = get(),
             templateTransformer = get(),
             workspaceRepository = get(),
+            workspaceRpDataExporter = get(),
         )
     }
 

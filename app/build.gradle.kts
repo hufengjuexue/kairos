@@ -26,8 +26,8 @@ android {
         applicationId = "me.kairos.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 224
-        versionName = "1.7.1"
+        versionCode = 225
+        versionName = "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -115,6 +115,8 @@ android {
     }
     androidResources {
         generateLocaleConfig = true
+        // 内置离线 Rootfs 压缩包已高度压缩，禁用 APK 二次压缩以加快打包与手机端离线解压
+        noCompress += listOf("xz", "gz", "tar")
         // 只保留 app 自己翻译过的语言，依赖库（AndroidX、GMS 等）带的其他语言资源不打包
         // 库的简体中文放在 values-zh-rCN，只写 zh 会被滤掉，TalkBack 就会读出英文的 Close sheet、Not selected 等
         localeFilters += listOf("en", "ar", "de", "ja", "ko", "ko-rKR", "ru", "th", "zh", "zh-rCN", "zh-rTW")

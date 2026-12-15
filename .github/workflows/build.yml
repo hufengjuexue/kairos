@@ -60,6 +60,21 @@ jobs:
         working-directory: web-ui
         run: pnpm install --frozen-lockfile
 
+      - name: Cache embedded Ubuntu arm64 Agent rootfs
+        id: rootfs-cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/workspace/rootfs-arm64.tar.xz
+          key: kairos-embedded-rootfs-arm64-${{ hashFiles('scripts/build-embedded-rootfs.sh') }}
+
+      - name: Build embedded Ubuntu arm64 Agent rootfs
+        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user-static binfmt-support xz-utils
+          chmod +x scripts/build-embedded-rootfs.sh
+          ./scripts/build-embedded-rootfs.sh
+
       - name: Run Unit Tests
         run: |
           chmod +x gradlew
@@ -111,8 +126,8 @@ jobs:
           lines.extend([
               "### APK Selection / 安装包选择指南",
               "",
-              f"- **`kairos-{v_num}-arm64-v8a.apk`** (~16.5 MB) — Recommended for most modern Android phones (ARM64) / **绝大多数安卓手机首选**",
-              f"- **`kairos-{v_num}-universal.apk`** (~19.2 MB) — Universal build (ARM64 + x86_64) for emulators or unknown CPU architectures / 全架构通用包（模拟器或不确定架构时选用）",
+              f"- **`kairos-{v_num}-arm64-v8a.apk`** (内置开箱即用 Ubuntu + Python3/rg/jq/sqlite3/git Agent 底座) — Recommended for most modern Android phones (ARM64) / **绝大多数安卓手机首选**",
+              f"- **`kairos-{v_num}-universal.apk`** — Universal build (ARM64 + x86_64) for emulators or unknown CPU architectures / 全架构通用包（模拟器或不确定架构时选用）",
           ])
           pathlib.Path("release-output/release_body.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY

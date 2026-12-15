@@ -9,7 +9,10 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
+import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.db.dao.MemoryConsolidationDAO
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -48,6 +51,9 @@ class ChatToolFactory(
     private val skillManager: SkillManager,
     private val workspaceRepository: WorkspaceRepository,
     private val backgroundShellManager: BackgroundShellManager,
+    private val workspaceRpDataExporter: WorkspaceRpDataExporter,
+    private val memoryConsolidationDAO: MemoryConsolidationDAO,
+    private val settingsStore: SettingsStore,
 ) {
     suspend fun createTools(
         settings: Settings,
@@ -55,11 +61,32 @@ class ChatToolFactory(
         model: Model,
         conversationId: Uuid,
         workspaceCwd: String? = null,
+        isWorkspaceChat: Boolean = false,
+        workspaceId: String? = null,
     ): List<Tool> {
-        val workspaceTools =
-            createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), workspaceCwd, conversationId)
+        val effectiveWorkspaceId = workspaceId ?: assistant.workspaceId?.toString()
+        val mountWorkspaceTools = isWorkspaceChat || assistant.enableWorkspaceToolsInChat
+        val workspaceTools = if (mountWorkspaceTools) {
+            createWorkspaceToolsIfReady(effectiveWorkspaceId, workspaceCwd, conversationId)
+        } else {
+            emptyList()
+        }
         val tools = buildList {
-            if (assistant.enableMemory) {
+            if (isWorkspaceChat && !effectiveWorkspaceId.isNullOrBlank()) {
+                addAll(
+                    createWorkspaceRpTools(
+                        workspaceId = effectiveWorkspaceId,
+                        settings = settings,
+                        settingsStore = settingsStore,
+                        exporter = workspaceRpDataExporter,
+                        memoryRepository = memoryRepository,
+                        memoryGraphRepository = memoryGraphRepository,
+                        conversationRepository = conversationRepository,
+                        consolidationDAO = memoryConsolidationDAO,
+                        sourceConversationId = conversationId.toString(),
+                    )
+                )
+            } else if (assistant.enableMemory) {
                 addAll(buildMemoryTools(memoryRepository, assistant.memoryId))
                 addAll(
                     buildMemoryGraphTools(
@@ -72,16 +99,25 @@ class ChatToolFactory(
             if (shouldUseExternalWebSearch(assistant, model)) {
                 addAll(createSearchTools(settings))
             }
-            addAll(localTools.getTools(assistant.localTools))
-            if (assistant.enableRecentChatsReference) {
-                addAll(createConversationTools(conversationRepository, assistant.id))
+            if (!isWorkspaceChat) {
+                addAll(localTools.getTools(assistant.localTools))
+                if (assistant.enableRecentChatsReference) {
+                    addAll(createConversationTools(conversationRepository, assistant.id))
+                }
             }
             addAll(workspaceTools)
-            if (assistant.enabledSkills.isNotEmpty()) {
+            val allSkills = skillManager.listSkills()
+            val skillNames = if (isWorkspaceChat) {
+                // 工坊对话默认全量可用所有内置与用户技能，无需重复勾选
+                allSkills.mapTo(LinkedHashSet()) { it.name }
+            } else {
+                assistant.enabledSkills
+            }
+            if (skillNames.isNotEmpty()) {
                 addAll(
                     createSkillTools(
-                        enabledSkills = assistant.enabledSkills,
-                        allSkills = skillManager.listSkills(),
+                        enabledSkills = skillNames,
+                        allSkills = allSkills,
                     )
                 )
             }
@@ -109,7 +145,7 @@ class ChatToolFactory(
         // 过长的输出存成文件让模型用 shell 按需读取；没有 shell 时模型读不到文件，只能原样返回。
         // 文件放在本机, 只有本地 Rootfs 挂载了 /tool_outputs, 远程工作区同样读不到
         val canReadToolOutputs = workspaceTools.isNotEmpty() &&
-            assistant.workspaceId?.let { workspaceRepository.getById(it.toString()) }?.capabilities()?.rootfs == true
+            effectiveWorkspaceId?.let { workspaceRepository.getById(it) }?.capabilities()?.rootfs == true
         return if (canReadToolOutputs) tools.map(::withOutputTruncation) else tools
     }
 

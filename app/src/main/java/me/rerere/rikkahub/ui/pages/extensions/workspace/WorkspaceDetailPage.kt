@@ -3,6 +3,7 @@ package me.rerere.rikkahub.ui.pages.extensions.workspace
 import android.content.Intent
 import android.os.Build
 import android.provider.OpenableColumns
+import android.text.format.DateUtils
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -22,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,16 +35,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingToolbarDefaults.ScreenOffset
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
@@ -50,6 +57,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -81,6 +89,7 @@ import coil3.request.ImageRequest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.Alert02
 import me.rerere.hugeicons.stroke.ArrowTurnBackward
 import me.rerere.hugeicons.stroke.Bash
@@ -98,19 +107,29 @@ import me.rerere.hugeicons.stroke.CloudServer
 import me.rerere.hugeicons.stroke.FingerPrint
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.FolderOpen
+import me.rerere.hugeicons.stroke.Message01
+import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.PencilEdit01
+import me.rerere.hugeicons.stroke.Pin
+import me.rerere.hugeicons.stroke.PinOff
 import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.Route01
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Share08
+import me.rerere.hugeicons.stroke.Sparkles
 import me.rerere.hugeicons.stroke.Tag01
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Wrench01
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.tools.WorkspaceFileWriteToolNames
 import me.rerere.rikkahub.data.ai.tools.resolveWorkspaceToolApproval
+import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpScope
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.WorkspaceStorageMount
+import me.rerere.rikkahub.data.repository.WorkspacePresetInfo
+import me.rerere.rikkahub.utils.base64Encode
+import kotlin.uuid.Uuid
 import androidx.compose.ui.res.stringResource
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.ai.ExtensionEmptyState
@@ -129,6 +148,7 @@ import me.rerere.rikkahub.ui.components.ui.switchItem
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.fileSizeToString
+import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.writeClipboardText
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.workspace.RootfsInstallProgress
@@ -156,14 +176,28 @@ fun WorkspaceDetailPage(id: String) {
     val navController = LocalNavController.current
     val vm: WorkspaceDetailVM = koinViewModel(parameters = { parametersOf(id) })
     val state by vm.state.collectAsStateWithLifecycle()
+    val rpScope by vm.rpScope.collectAsStateWithLifecycle()
+    val sharedRootfsProgress by vm.sharedRootfsProgress.collectAsStateWithLifecycle()
+    val syncMessage by vm.syncMessage.collectAsStateWithLifecycle()
+    val syncingRpData by vm.syncingRpData.collectAsStateWithLifecycle()
+    val presets by vm.presets.collectAsStateWithLifecycle()
+    val selectedPresetPath by vm.selectedPresetPath.collectAsStateWithLifecycle()
     val installProgress by vm.installProgress.collectAsStateWithLifecycle()
     val installError by vm.installError.collectAsStateWithLifecycle()
     val settingsError by vm.settingsError.collectAsStateWithLifecycle()
     val pagerState = rememberPagerState { WorkspaceDetailTab.entries.size }
     var deleteTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
+    var showCreatePresetDialog by remember { mutableStateOf(false) }
+    var newPresetName by remember { mutableStateOf("") }
     var showInstallDialog by remember { mutableStateOf(false) }
     var previewImageUri by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+
+    LaunchedEffect(syncMessage) {
+        val msg = syncMessage ?: return@LaunchedEffect
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        vm.dismissSyncMessage()
+    }
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -192,6 +226,7 @@ fun WorkspaceDetailPage(id: String) {
     }
 
     val onFilesTab = pagerState.currentPage == WorkspaceDetailTab.FILES.ordinal
+    val effectiveInstallProgress = installProgress ?: sharedRootfsProgress
 
     BackHandler(enabled = onFilesTab && state.path.isNotBlank()) {
         vm.goUp()
@@ -216,6 +251,18 @@ fun WorkspaceDetailPage(id: String) {
                                 contentDescription = stringResource(R.string.workspace_detail_import_file),
                             )
                         }
+                    }
+                    IconButton(
+                        onClick = {
+                            navigateToChatPage(
+                                navigator = navController,
+                                chatId = Uuid.random(),
+                                workspaceId = id,
+                                workspacePreset = selectedPresetPath,
+                            )
+                        }
+                    ) {
+                        Icon(HugeIcons.MessageAdd01, contentDescription = "打开工坊对话")
                     }
                     IconButton(onClick = { vm.refresh() }) {
                         Icon(HugeIcons.Refresh01, contentDescription = null)
@@ -253,7 +300,31 @@ fun WorkspaceDetailPage(id: String) {
                 when (WorkspaceDetailTab.entries[page]) {
                     WorkspaceDetailTab.BASIC -> WorkspaceBasicPage(
                         workspace = state.workspace,
-                        installProgress = installProgress,
+                        rpScope = rpScope,
+                        presets = presets,
+                        selectedPresetPath = selectedPresetPath,
+                        syncingRpData = syncingRpData,
+                        usesSharedRootfs = state.usesSharedRootfs,
+                        hasOwnRootfs = state.hasOwnRootfs,
+                        installProgress = effectiveInstallProgress,
+                        onSyncRpData = vm::syncRpDataNow,
+                        onEditAgentsMd = {
+                            vm.ensureAgentsFile {
+                                navController.navigate(
+                                    Screen.WorkspaceFileEditor(id, WorkspaceStorageArea.FILES.name, "AGENTS.md")
+                                )
+                            }
+                        },
+                        onSelectPreset = vm::selectPreset,
+                        onEditPreset = { preset ->
+                            navController.navigate(
+                                Screen.WorkspaceFileEditor(id, WorkspaceStorageArea.FILES.name, preset.relativePath)
+                            )
+                        },
+                        onCreatePreset = {
+                            newPresetName = ""
+                            showCreatePresetDialog = true
+                        },
                         onInstallRootfs = { showInstallDialog = true },
                         onToolApprovalChange = vm::setToolApproval,
                         onShellCompatibilityModeChange = vm::setShellCompatibilityMode,
@@ -408,18 +479,81 @@ fun WorkspaceDetailPage(id: String) {
             Text(stringResource(R.string.workspace_detail_will_delete, entry.path))
         }
     }
+
+    if (showCreatePresetDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreatePresetDialog = false },
+            title = { Text("新建白盒 Agent 预设") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "会在 /workspace/presets/ 生成对应 .md 文件，创建后可直接编辑，也支持随时在工坊对话顶栏切换。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = newPresetName,
+                        onValueChange = { newPresetName = it },
+                        label = { Text("预设名称（如：恋爱线审稿 / 战力裁判）") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newPresetName.isNotBlank(),
+                    onClick = {
+                        val name = newPresetName.trim()
+                        showCreatePresetDialog = false
+                        vm.createCustomPreset(name) { created ->
+                            navController.navigate(
+                                Screen.WorkspaceFileEditor(id, WorkspaceStorageArea.FILES.name, created.relativePath)
+                            )
+                        }
+                    },
+                ) {
+                    Text("创建并编辑")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreatePresetDialog = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
+    }
 }
 
 @Composable
 private fun WorkspaceBasicPage(
     workspace: WorkspaceEntity?,
+    rpScope: WorkspaceRpScope,
+    presets: List<WorkspacePresetInfo>,
+    selectedPresetPath: String,
+    syncingRpData: Boolean,
+    usesSharedRootfs: Boolean,
+    hasOwnRootfs: Boolean,
     installProgress: RootfsInstallProgress?,
+    onSyncRpData: () -> Unit,
+    onEditAgentsMd: () -> Unit,
+    onSelectPreset: (String) -> Unit,
+    onEditPreset: (WorkspacePresetInfo) -> Unit,
+    onCreatePreset: () -> Unit,
     onInstallRootfs: () -> Unit,
     onToolApprovalChange: (String, Boolean) -> Unit,
     onShellCompatibilityModeChange: (Boolean) -> Unit,
     onStorageMountsChange: (List<WorkspaceStorageMount>) -> Unit,
     onEditSsh: () -> Unit,
 ) {
+    val hasLocalFiles = workspace?.capabilities()?.localFiles ?: true
+    val scopeSummary = remember(rpScope) {
+        when {
+            rpScope.assistants.isEmpty() -> "当前暂无角色"
+            rpScope.isBoundSubset -> "关联角色：${rpScope.assistants.joinToString("、") { it.name.ifBlank { "未命名" } }}"
+            else -> "已打通全部角色（${rpScope.assistants.size} 个）"
+        }
+    }
     val shellStatus = workspace?.shellStatus
     // 加载完成前按本地工作区展示
     val hasRootfs = workspace?.capabilities()?.rootfs ?: true
@@ -427,6 +561,7 @@ private fun WorkspaceBasicPage(
     val rootfsReady = shellStatus == WorkspaceShellStatus.READY.name
     val installButtonText = when {
         installing -> stringResource(R.string.workspace_detail_installing)
+        rootfsReady && usesSharedRootfs -> "更新共享 Linux 底座"
         rootfsReady -> stringResource(R.string.workspace_detail_reinstall_rootfs)
         else -> stringResource(R.string.workspace_detail_install_rootfs)
     }
@@ -450,9 +585,75 @@ private fun WorkspaceBasicPage(
                 if (hasRootfs) {
                     item(
                         headlineContent = { Text(stringResource(R.string.workspace_detail_shell_status)) },
+                        supportingContent = {
+                            Text(
+                                when {
+                                    hasOwnRootfs -> "独立 Linux 底座（兼容保留）"
+                                    usesSharedRootfs -> "共享 Linux 底座（所有本地项目共用同一份，新建项目零额外空间）"
+                                    else -> "尚未初始化共享 Linux 底座"
+                                }
+                            )
+                        },
                         leadingContent = { CardGroupIcon(HugeIcons.ComputerTerminal01) },
                         trailingContent = { ShellStatusBadge(shellStatus) },
                     )
+                }
+            }
+        }
+
+        item {
+            CardGroup(
+                title = { Text("RP 数据与白盒规则") },
+            ) {
+                item(
+                    onClick = { if (!syncingRpData) onSyncRpData() },
+                    headlineContent = { Text(if (syncingRpData) "正在同步 RP 数据…" else "同步 RP 数据到工坊") },
+                    supportingContent = { Text(scopeSummary) },
+                    leadingContent = { CardGroupIcon(HugeIcons.Refresh01) },
+                )
+                if (hasLocalFiles) {
+                    item(
+                        onClick = onEditAgentsMd,
+                        headlineContent = { Text("编辑 AGENTS.md") },
+                        supportingContent = { Text("自定义当前工坊的全局规则、脚本规范与工作流") },
+                        leadingContent = { CardGroupIcon(HugeIcons.FileEdit) },
+                    )
+                    item(
+                        onClick = onCreatePreset,
+                        headlineContent = { Text("新建白盒 Agent 预设") },
+                        supportingContent = { Text("在 /workspace/presets/ 生成可编辑的 .md 预设") },
+                        leadingContent = { CardGroupIcon(HugeIcons.Add01) },
+                    )
+                    presets.forEach { preset ->
+                        val isSelected = preset.relativePath == selectedPresetPath
+                        item(
+                            onClick = { onSelectPreset(preset.relativePath) },
+                            headlineContent = { Text(preset.name) },
+                            supportingContent = {
+                                Text(preset.description.ifBlank { preset.relativePath })
+                            },
+                            leadingContent = { CardGroupIcon(HugeIcons.Sparkles) },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (isSelected) {
+                                        Icon(
+                                            HugeIcons.Tick01,
+                                            contentDescription = "当前默认预设",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    IconButton(onClick = { onEditPreset(preset) }) {
+                                        Icon(
+                                            HugeIcons.PencilEdit01,
+                                            contentDescription = "编辑预设",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -699,6 +900,19 @@ private fun InstallRootfsDialog(
                     label = { Text(stringResource(R.string.workspace_detail_download_url)) },
                     maxLines = 5,
                 )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AssistChip(
+                        onClick = { url = DEFAULT_ROOTFS_URL },
+                        label = { Text("Ubuntu 官方源") },
+                    )
+                    AssistChip(
+                        onClick = { url = TUNA_ROOTFS_URL },
+                        label = { Text("清华镜像源（国内加速）") },
+                    )
+                }
             }
         },
         confirmButton = {
@@ -1222,3 +1436,6 @@ internal fun String.toShellStatusLabel(): String = when (this) {
 
 private const val DEFAULT_ROOTFS_URL =
     "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.3-base-arm64.tar.gz"
+
+private const val TUNA_ROOTFS_URL =
+    "https://mirrors.tuna.tsinghua.edu.cn/ubuntu-cdimage/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.3-base-arm64.tar.gz"

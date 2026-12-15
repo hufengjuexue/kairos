@@ -220,4 +220,30 @@ class ConversationConfigTest {
         assertEquals(setOf(conversationInjection), bound.modeInjectionIds)
         assertEquals(setOf(lorebook), bound.lorebookIds)
     }
+
+    @Test
+    fun `workspace chat strips character persona and defaults to memory model`() {
+        val memoryModel = Model(modelId = "memory-model", displayName = "Memory Model")
+        val wsSettings = settings(assistant.copy(systemPrompt = "You are Lain", enableMemory = true)).copy(
+            memoryModelId = memoryModel.id,
+            providers = listOf(ProviderSetting.OpenAI(models = listOf(modelA, modelB, memoryModel))),
+        )
+        val wsConv = Conversation.ofId(
+            id = Uuid.random(),
+            assistantId = assistant.id,
+            workspaceId = workspace.toString(),
+        )
+
+        val resolvedAssistant = wsSettings.getAssistantOf(wsConv)
+        assertEquals("", resolvedAssistant.systemPrompt)
+        assertFalse(resolvedAssistant.enableMemory)
+        assertEquals(workspace, resolvedAssistant.workspaceId)
+        assertEquals(memoryModel, wsSettings.getChatModelOf(wsConv))
+
+        // 顶栏切换模型后固定在工坊会话本身
+        val bound = wsConv.bindConfig(wsSettings)
+        val switched = bound.withAssistantUpdate(resolvedAssistant.copy(chatModelId = modelB.id), wsSettings)
+        assertEquals(modelB.id, switched.config?.chatModelId)
+        assertEquals(modelB, wsSettings.getChatModelOf(switched))
+    }
 }

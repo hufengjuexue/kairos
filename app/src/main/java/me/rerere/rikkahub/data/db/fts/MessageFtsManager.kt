@@ -78,6 +78,11 @@ class MessageFtsManager(private val database: AppDatabase) {
      * 每次保存会话都会调用，长会话里大部分消息没变，不必整份删掉重新分词。
      */
     suspend fun indexConversation(conversation: Conversation) = database.withTransaction {
+        // 工作区/项目后台对话不进入前台 RP 消息全文检索
+        if (conversation.isWorkspaceChat) {
+            deleteConversation(conversation.id.toString())
+            return@withTransaction
+        }
         val conversationId = conversation.id.toString()
         val indexed = HashMap<String, IndexedMessage>()
         val stale = mutableListOf<Long>()
@@ -156,6 +161,7 @@ class MessageFtsManager(private val database: AppDatabase) {
             FROM message_fts
             JOIN conversationentity AS conversation ON conversation.id = message_fts.conversation_id
             WHERE message_fts.text MATCH ?
+            AND conversation.workspace_id = ''
             $assistantFilter
             ORDER BY ${sort.orderBy}
             LIMIT 50

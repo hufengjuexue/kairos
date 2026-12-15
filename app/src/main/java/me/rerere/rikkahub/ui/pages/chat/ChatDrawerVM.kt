@@ -21,12 +21,17 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
+import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
+import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Folder
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.data.repository.WorkspaceDefaults
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.service.ChatService
 import kotlin.uuid.Uuid
@@ -34,8 +39,10 @@ import kotlin.uuid.Uuid
 class ChatDrawerVM(
     private val context: Application,
     private val settingsStore: SettingsStore,
-    conversationRepo: ConversationRepository,
+    private val conversationRepo: ConversationRepository,
     private val folderRepo: FolderRepository,
+    private val workspaceRepo: WorkspaceRepository,
+    private val rpDataExporter: WorkspaceRpDataExporter,
     private val chatService: ChatService,
     private val memoryConsolidationScheduler: MemoryConsolidationScheduler,
     private val savedStateHandle: SavedStateHandle,
@@ -48,6 +55,34 @@ class ChatDrawerVM(
     private val sortOrderFlow = settingsStore.settingsFlow
         .map { it.displaySetting.conversationSortOrder }
         .distinctUntilChanged()
+
+    // 所有工坊/工作区列表（Room Flow，增删改自动刷新）
+    val workspaces: StateFlow<List<WorkspaceEntity>> = workspaceRepo.listFlow()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // 抽屉「工坊」侧当前选中的项目 ID；null 时自动回退到当前角色绑定的工作区或第一个本地工坊
+    private val _selectedWorkspaceId = MutableStateFlow<String?>(null)
+    val selectedWorkspaceId: StateFlow<String?> = _selectedWorkspaceId.asStateFlow()
+
+    val effectiveWorkspace: StateFlow<WorkspaceEntity?> =
+        combine(workspaces, _selectedWorkspaceId, settingsStore.settingsFlow) { list, manualId, settings ->
+            if (list.isEmpty()) return@combine null
+            val manual = manualId?.let { id -> list.firstOrNull { it.id == id } }
+            if (manual != null) return@combine manual
+            val boundId = settings.getCurrentAssistant().workspaceId?.toString()
+            val bound = boundId?.let { id -> list.firstOrNull { it.id == id } }
+            bound ?: list.firstOrNull { !it.isSsh() } ?: list.first()
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    // 当前选中的工坊项目下的专属对话列表（严格按项目隔离，绝不与角色混杂）
+    val workspaceConversations: StateFlow<List<Conversation>> = effectiveWorkspace
+        .map { it?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { wsId ->
+            if (wsId.isNullOrBlank()) flowOf(emptyList())
+            else conversationRepo.getConversationsOfWorkspace(wsId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // 当前选中的文件夹筛选，null 表示「未归类」视图
     private val _selectedFolderId = MutableStateFlow<Uuid?>(null)
@@ -143,6 +178,115 @@ class ChatDrawerVM(
         viewModelScope.launch {
             // 经 ChatService 移动：活跃会话会先同步内存态，避免后续整对象保存覆盖 folder_id
             chatService.moveConversationToFolder(conversationId, folderId)
+        }
+    }
+
+    private var lastCharacterChatId: Uuid? = null
+    private var lastWorkshopChatIds: MutableMap<String, Uuid> = mutableMapOf()
+
+    fun rememberCurrentChat(conversation: Conversation, workspaceChatId: String?) {
+        if (workspaceChatId != null) {
+            lastWorkshopChatIds[workspaceChatId] = conversation.id
+        } else {
+            lastCharacterChatId = conversation.id
+        }
+    }
+
+    suspend fun resolveWorkshopJumpTarget(): Pair<String, Uuid> {
+        val wsId = ensureTargetWorkspaceId()
+        val cached = lastWorkshopChatIds[wsId]
+        val existingList = conversationRepo.getConversationsOfWorkspace(wsId).first()
+        val targetChatId = when {
+            cached != null && existingList.any { it.id == cached } -> cached
+            existingList.isNotEmpty() -> existingList.first().id
+            else -> Uuid.random()
+        }
+        return wsId to targetChatId
+    }
+
+    suspend fun resolveCharacterJumpTarget(): Uuid {
+        val assistantId = assistantIdFlow.first()
+        val existingList = conversationRepo.getConversationsOfAssistant(assistantId).first()
+        val cached = lastCharacterChatId
+        return when {
+            cached != null && existingList.any { it.id == cached } -> cached
+            existingList.isNotEmpty() -> existingList.first().id
+            else -> Uuid.random()
+        }
+    }
+
+    fun selectWorkspace(workspaceId: String) {
+        _selectedWorkspaceId.value = workspaceId
+    }
+
+    suspend fun ensureTargetWorkspaceId(): String {
+        effectiveWorkspace.value?.id?.let { return it }
+        val ws = workspaceRepo.ensureDefaultWorkshop()
+        _selectedWorkspaceId.value = ws.id
+        return ws.id
+    }
+
+    fun createWorkspace(name: String, onCreated: (WorkspaceEntity) -> Unit = {}) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            val ws = workspaceRepo.create(trimmed)
+            _selectedWorkspaceId.value = ws.id
+            onCreated(ws)
+        }
+    }
+
+    fun togglePinWorkspaceConversation(conversation: Conversation) {
+        viewModelScope.launch {
+            conversationRepo.updateConversation(conversation.copy(isPinned = !conversation.isPinned))
+        }
+    }
+
+    fun renameWorkspaceConversation(conversation: Conversation, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            conversationRepo.updateConversation(conversation.copy(title = trimmed))
+        }
+    }
+
+    fun deleteWorkspaceConversation(conversation: Conversation) {
+        viewModelScope.launch {
+            conversationRepo.deleteConversation(conversation)
+        }
+    }
+
+    private val _syncingRpData = MutableStateFlow(false)
+    val syncingRpData: StateFlow<Boolean> = _syncingRpData.asStateFlow()
+
+    fun syncCurrentWorkspaceRpData(onResult: (String) -> Unit) {
+        if (_syncingRpData.value) return
+        viewModelScope.launch {
+            _syncingRpData.value = true
+            try {
+                val wsId = ensureTargetWorkspaceId()
+                val settings = settingsStore.awaitLoaded()
+                val summary = rpDataExporter.sync(wsId, settings)
+                val msg = summary.skippedReason
+                    ?: "已同步 ${summary.charactersSynced} 个角色数据（${summary.conversationFilesWritten} 份对话 / ${summary.memoryFilesCopied} 份记忆）"
+                onResult(msg)
+            } catch (e: Exception) {
+                onResult("同步失败：${e.message ?: "未知错误"}")
+            } finally {
+                _syncingRpData.value = false
+            }
+        }
+    }
+
+    fun ensureAgentsFile(workspaceId: String, onReady: () -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                val existing = runCatching { workspaceRepo.readText(workspaceId, "AGENTS.md") }.getOrNull()
+                if (existing == null) {
+                    workspaceRepo.writeText(workspaceId, "AGENTS.md", WorkspaceDefaults.DEFAULT_AGENTS_MD, overwrite = false)
+                }
+            }
+            onReady()
         }
     }
 }

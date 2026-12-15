@@ -18,6 +18,7 @@ object PersonaInjectionTransformer : InputMessageTransformer {
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> {
+        if (ctx.isWorkspaceChat) return messages
         val persona = ctx.settings.resolveActivePersona(ctx.assistant.id) ?: return messages
         val desc = persona.description.trim()
         if (desc.isEmpty() || persona.position == PersonaInjectionPosition.NONE) return messages

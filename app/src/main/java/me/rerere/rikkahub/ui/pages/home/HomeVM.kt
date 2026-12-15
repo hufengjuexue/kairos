@@ -14,12 +14,15 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.ui.pages.chat.ConversationListItem
 import me.rerere.rikkahub.ui.pages.chat.conversationDateLabel
 import me.rerere.rikkahub.ui.pages.chat.withConversationHeaders
+import me.rerere.workspace.RootfsInstallProgress
 import kotlin.uuid.Uuid
 
 class HomeVM(
@@ -27,7 +30,14 @@ class HomeVM(
     settingsStore: SettingsStore,
     conversationRepo: ConversationRepository,
     private val chatService: ChatService,
+    private val workspaceRepository: WorkspaceRepository,
 ) : ViewModel() {
+    val workspaces: StateFlow<List<WorkspaceEntity>> = workspaceRepository.listFlow()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val sharedRootfsProgress: StateFlow<RootfsInstallProgress?> = workspaceRepository.sharedRootfsProgress
+
+    suspend fun ensureDefaultWorkshopId(): String = workspaceRepository.ensureDefaultWorkshop().id
     // 全部会话，不按助手、不按文件夹拆分；按置顶和日期分组
     val conversations: Flow<PagingData<ConversationListItem>> = settingsStore.settingsFlow
         .map { it.displaySetting.conversationSortOrder }

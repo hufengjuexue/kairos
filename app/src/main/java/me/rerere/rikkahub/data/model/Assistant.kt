@@ -35,7 +35,7 @@ data class Assistant(
     val contextMessageLimit: Int = 0,
     val streamOutput: Boolean = true,
     val enableMemory: Boolean = false,
-    val useGlobalMemory: Boolean = false, // 使用全局共享记忆而非助手隔离记忆
+    val useGlobalMemory: Boolean = false, // 已废弃，仅保留以兼容旧配置反序列化
     val autoConsolidateMemory: Boolean = false, // 默认关闭后台自动做梦，优先由内置记忆整理技能当面可控执行
     val autoConsolidateTurnThreshold: Int = DEFAULT_AUTO_DREAM_TURN_THRESHOLD, // 自动做梦累计触发轮次（未满不偷跑）
     val autoConsolidateCharThreshold: Int = DEFAULT_AUTO_DREAM_CHAR_THRESHOLD, // 自动做梦累计触发字数（0 表示关闭按字数触发；与轮次满足任一即触发）
@@ -52,6 +52,8 @@ data class Assistant(
     val localTools: List<LocalToolOption> = emptyList(),
     val enableWebSearch: Boolean = false, // 网络搜索开关(每个助手独立)
     val workspaceId: Uuid? = null,
+    // 绑定工作区默认只表示数据关联；打开后才在 RP 主对话窗口里挂载工作区文件/Shell 工具（避免演戏误触和浪费 token）
+    val enableWorkspaceToolsInChat: Boolean = false,
     val background: String? = null, // 聊天页背景图地址(本地文件 URI 或网络 URL), 为 null 时无背景
     val backgroundOpacity: Float = 1.0f, // 背景图不透明度(0~1)
     val useGradientBackground: Boolean = false, // 开启后聊天页使用动态渐变背景

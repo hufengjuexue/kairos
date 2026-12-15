@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
+import me.rerere.rikkahub.data.datastore.DEFAULT_ASSISTANT_ID
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.getAssistantById
@@ -26,6 +27,8 @@ data class ConversationConfig(
     val mcpServers: Set<Uuid> = emptySet(),
     val workspaceId: Uuid? = null,
     val enabledSkills: Set<String> = emptySet(),
+    // 工作区后台对话使用的白盒预设相对路径（如 presets/01-rp-archivist.md），null 表示使用默认预设
+    val workspacePreset: String? = null,
 )
 
 // 内置搜索是模型的开关，不在助手上，由调用方另行填入
@@ -70,7 +73,8 @@ fun Conversation.withAssistantUpdate(updated: Assistant, settings: Settings): Co
                 } else {
                     // 内置搜索是模型自身的能力，换模型后跟随新模型的开关
                     settings.findModelById(updated.chatModelId)?.tools?.contains(BuiltInTools.Search) == true
-                }
+                },
+                workspacePreset = config.workspacePreset,
             ),
             modeInjectionIds = updated.modeInjectionIds,
             lorebookIds = updated.lorebookIds,
@@ -91,12 +95,52 @@ fun Assistant.withoutConversationFields(conversation: Conversation, stored: Assi
         )
     }
 
+/** 工作区/项目后台对话的默认模型：优先走记忆整理模型，未设时回退快速模型，再回退全局聊天模型 */
+fun Settings.getWorkspaceDefaultModel(): Model? =
+    findModelById(memoryModelId)
+        ?: findModelById(fastModelId)
+        ?: findModelById(chatModelId)
+
 /** 会话所属助手自身的设置，不含会话上固定的配置；助手被删除后退回当前助手。 */
 fun Settings.getStoredAssistantOf(conversation: Conversation): Assistant =
     getAssistantById(conversation.assistantId) ?: getCurrentAssistant()
 
+/**
+ * 工作区/项目后台对话的剥离人设视图：
+ * 不带任何角色卡提示词、正则、世界书或单角色记忆，纯粹以工作区 Agent 身份执行工程/RP 整理任务。
+ */
+fun Settings.buildWorkspaceAgentAssistant(conversation: Conversation): Assistant {
+    val config = conversation.config
+    val wsUuid = conversation.workspaceId?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+    val defaultModel = getWorkspaceDefaultModel()
+    return Assistant(
+        id = DEFAULT_ASSISTANT_ID,
+        name = "Kairos 工坊",
+        chatModelId = config?.chatModelId ?: defaultModel?.id,
+        reasoningLevel = config?.reasoningLevel ?: memoryModelReasoningLevel,
+        systemPrompt = "",
+        streamOutput = true,
+        enableMemory = false,
+        autoConsolidateMemory = false,
+        enableRecentChatsReference = false,
+        enableWebSearch = config?.enableWebSearch ?: false,
+        mcpServers = config?.mcpServers.orEmpty(),
+        workspaceId = wsUuid,
+        enableWorkspaceToolsInChat = true,
+        enabledSkills = emptySet(),
+        enableTimeReminder = false,
+        enableTransientPrune = true,
+    )
+}
+
 /** 会话所属的助手（会话视角）。 */
 fun Settings.getAssistantOf(conversation: Conversation): Assistant {
+    if (conversation.isWorkspaceChat) {
+        val agent = buildWorkspaceAgentAssistant(conversation)
+        return agent.copy(
+            mcpServers = agent.mcpServers.filterTo(mutableSetOf()) { id -> mcpServers.any { it.id == id } },
+        )
+    }
     val assistant = getStoredAssistantOf(conversation).withConversation(conversation)
     if (conversation.config == null) return assistant
     // 助手自身的失效引用在读取设置时已清理，会话上固定的这份在这里滤掉
@@ -110,6 +154,14 @@ fun Settings.getAssistantOf(conversation: Conversation): Assistant {
 
 /** 会话使用的聊天模型；会话开始后内置搜索以会话上固定的开关为准。 */
 fun Settings.getChatModelOf(conversation: Conversation): Model? {
+    if (conversation.isWorkspaceChat) {
+        val fallback = getWorkspaceDefaultModel()
+        val config = conversation.config ?: return fallback
+        val model = findModelById(config.chatModelId) ?: return fallback
+        return model.copy(
+            tools = if (config.builtInSearch) model.tools + BuiltInTools.Search else model.tools - BuiltInTools.Search
+        )
+    }
     val assistantModel = findModelById(getStoredAssistantOf(conversation).chatModelId ?: chatModelId)
     val config = conversation.config ?: return assistantModel
     // 固定的模型被删除后退回助手当前的模型，内置搜索也跟随该模型自身的开关
@@ -130,6 +182,19 @@ fun Conversation.bindConfig(settings: Settings): Conversation {
     if (config != null) {
         if (model == null || model.id == config.chatModelId) return this
         return copy(config = config.copy(chatModelId = model.id, builtInSearch = builtInSearch))
+    }
+    if (isWorkspaceChat) {
+        val wsUuid = workspaceId?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+        return copy(
+            config = ConversationConfig(
+                chatModelId = model?.id,
+                reasoningLevel = settings.memoryModelReasoningLevel,
+                builtInSearch = builtInSearch,
+                workspaceId = wsUuid,
+            ),
+            modeInjectionIds = emptySet(),
+            lorebookIds = emptySet(),
+        )
     }
     val assistant = settings.getAssistantOf(this)
     return copy(

@@ -17,8 +17,10 @@ fun navigateToChatPage(
     initFiles: List<Uri> = emptyList(),
     nodeId: Uuid? = null,
     assistantId: Uuid? = null,
+    workspaceId: String? = null,
+    workspacePreset: String? = null,
 ) {
-    Log.i(TAG, "navigateToChatPage: navigate to $chatId")
+    Log.i(TAG, "navigateToChatPage: navigate to $chatId (workspaceId=$workspaceId)")
     navigator.navigateToChat(
         Screen.Chat(
             id = chatId.toString(),
@@ -26,6 +28,8 @@ fun navigateToChatPage(
             files = initFiles.map { it.toString() },
             nodeId = nodeId?.toString(),
             assistantId = assistantId?.toString(),
+            workspaceId = workspaceId,
+            workspacePreset = workspacePreset,
         )
     )
 }

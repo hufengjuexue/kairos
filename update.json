@@ -1,18 +1,18 @@
 {
-  "version": "1.7.1",
-  "versionCode": 224,
-  "publishedAt": "2026-12-15T12:18:00Z",
-  "changelog": "Kairos v1.7.1（静默固化时间线时间戳 · 做梦全流式与一键停止 · 图谱节点名与会话累计显示修复）：\n\n1. 【静默固化时间线时间戳（0 破缓存 · 0 聚光灯）】彻底重写「时间提醒」为静默内联时间戳（如 `[2026-12-15 周二 20:15]` 直接轻贴在用户消息文本开头，不另起高权重消息、不写 `Current time:`、不污染助手回复防学舌、100% 字节级保护 Prompt Cache）；支持设为 `0` 分钟（新建角色默认）让每条用户消息都带均匀静默时间戳；设为正数时补齐「距上次打点累计满间隔 + 停顿超间隔 + 跨午夜换日」三触发，彻底修复连聊数小时不打点的旧 Bug；设置弹窗新增「每条消息 / 15 / 30 / 60 分钟」快捷选项。\n2. 【做梦 & 独立图谱同步全面改流式 + 实时进度 + 一键停止】后台/手动做梦与独立图谱同步统一改用 `stream = true` 流式通道，兼容抗截断 SSE 中转并激活 Google 首包秒切与 30 秒流中防卡死看门狗；运行中卡片实时显示 `[模型名] 第 N 步 · 调用工具/分析中…` 并提供一键「停止」按钮，报错同时标出实际调用的模型名。\n3. 【关系图谱画布节点称呼修复】修复节点文字碰撞检测误撞节点自身圆点导致未选中节点称呼消失的 Bug，节点名改为跳过自身圆点且保底必显示，关系边标签继续严格避让。\n4. 【用量面板「本会话累计」防截断】右侧总 Token 改用紧凑格式（如 `15.19M tok`）且左侧标题支持 2 行，完整展示累计回复次数不再被挤成省略号。",
+  "version": "2.0.0",
+  "versionCode": 225,
+  "publishedAt": "2026-12-15T15:35:00Z",
+  "changelog": "Kairos v2.0.0（RP 可编程 Agent 工坊大版本 · Kairos 双弧奇点相位跃迁 · 内置离线共享 Linux 底座）：\n\n1. 【内置开箱即用共享 Linux Agent 底座】ARM64 安装包直接内置 Ubuntu 24.04 + Python3/pip/pyyaml/rg/jq/sqlite3/git 离线环境，开机后台静默初始化并自动创建默认「Kairos 工坊」；全 App 共享同一份底座，新建项目零额外空间，老工作区独立环境无损兼容。\n2. 【Kairos 双弧奇点相位切换与全屏跃迁动画】紧贴角色头像正上方新增源自 Kairos 亲生 Logo 的黑金双弧奇点切换键，一键触发机械震感与全屏双弧闸门切镜跃迁动画，在「角色剧场 ⇄ Agent 工坊」间无缝瞬移并自动记忆两边最近对话；切入工坊后整条左侧抽屉与底部胶囊全面切换为 Agent 专属工作台（同步 RP 数据、编辑 AGENTS.md、项目/技能/MCP + 总设置）。\n3. 【前台演戏与后台工坊彻底隔离且全量数据打通】Room v37 物理隔离工坊对话（绝不混入 RP 列表或被做梦重复扫描），工坊默认走记忆整理模型且剥离角色人设；自动将全部角色（或绑定角色）的记忆、关系图谱、世界书、玩家人设与完整历史对话同步至 `/workspace/.kairos/rp/`，附带白盒 Python 底座 `kairos_rp.py`、3 套内置 RP 技能包及 `/workspace/presets/*.md` 白盒预设体系，原生写库工具自动维护向量与图谱索引。\n4. 【总设置双一级板块与全局交互精简】总设置一级菜单梳理为对称的「角色与前台」与「Agent 工坊」双板块；全站中文将面向用户的「助手」统一为「角色」；彻底移除易串台的「全局记忆」UI 开关；「立即整理记忆」直达工坊对话当面施工（保留后台静默备选）。",
   "downloads": [
     {
-      "name": "kairos-1.7.1-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.7.1/kairos-1.7.1-arm64-v8a.apk",
-      "size": "约 17.0 MB"
+      "name": "kairos-2.0.0-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.0.0/kairos-2.0.0-arm64-v8a.apk",
+      "size": "约 68 MB"
     },
     {
-      "name": "kairos-1.7.1-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.7.1/kairos-1.7.1-universal.apk",
-      "size": "约 19.7 MB"
+      "name": "kairos-2.0.0-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.0.0/kairos-2.0.0-universal.apk",
+      "size": "约 72 MB"
     }
   ]
 }

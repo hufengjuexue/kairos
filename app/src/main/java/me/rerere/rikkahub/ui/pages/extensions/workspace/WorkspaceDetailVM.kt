@@ -11,13 +11,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
+import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpScope
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
+import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.WorkspaceStorageMount
+import me.rerere.rikkahub.data.repository.ConversationRepository
+import me.rerere.rikkahub.data.repository.WorkspaceDefaults
+import me.rerere.rikkahub.data.repository.WorkspacePresetInfo
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.workspace.RootfsInstallProgress
@@ -32,11 +43,130 @@ import java.io.InputStream
 class WorkspaceDetailVM(
     private val id: String,
     private val repository: WorkspaceRepository,
+    private val conversationRepository: ConversationRepository,
+    private val settingsStore: SettingsStore,
+    private val rpDataExporter: WorkspaceRpDataExporter,
     private val terminalSessionManager: WorkspaceTerminalSessionManager,
     private val backgroundShellManager: BackgroundShellManager,
 ) : ViewModel() {
     private val _state = MutableStateFlow(WorkspaceDetailState())
     val state = _state.asStateFlow()
+
+    val conversations: StateFlow<List<Conversation>> = conversationRepository
+        .getConversationsOfWorkspace(id)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val rpScope: StateFlow<WorkspaceRpScope> = settingsStore.settingsFlow
+        .map { settings -> rpDataExporter.resolveScope(settings, id) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            WorkspaceRpScope(emptyList(), isBoundSubset = false),
+        )
+
+    val sharedRootfsProgress: StateFlow<RootfsInstallProgress?> = repository.sharedRootfsProgress
+
+    private val _syncMessage = MutableStateFlow<String?>(null)
+    val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
+
+    private val _syncingRpData = MutableStateFlow(false)
+    val syncingRpData: StateFlow<Boolean> = _syncingRpData.asStateFlow()
+
+    private val _presets = MutableStateFlow<List<WorkspacePresetInfo>>(emptyList())
+    val presets: StateFlow<List<WorkspacePresetInfo>> = _presets.asStateFlow()
+
+    private val _selectedPresetPath = MutableStateFlow(WorkspaceDefaults.DEFAULT_PRESET_PATH)
+    val selectedPresetPath: StateFlow<String> = _selectedPresetPath.asStateFlow()
+
+    fun selectPreset(relativePath: String) {
+        _selectedPresetPath.value = relativePath
+    }
+
+    fun loadPresets() {
+        viewModelScope.launch {
+            val loaded = runCatching { repository.listPresets(id) }.getOrDefault(emptyList())
+            _presets.value = loaded
+            if (loaded.isNotEmpty() && loaded.none { it.relativePath == _selectedPresetPath.value }) {
+                _selectedPresetPath.value = loaded.first().relativePath
+            }
+        }
+    }
+
+    fun createCustomPreset(name: String, onCreated: (WorkspacePresetInfo) -> Unit) {
+        viewModelScope.launch {
+            runCatching { repository.createCustomPreset(id, name) }
+                .onSuccess { created ->
+                    _selectedPresetPath.value = created.relativePath
+                    loadPresets()
+                    refresh()
+                    onCreated(created)
+                }
+                .onFailure { e ->
+                    _syncMessage.value = "创建预设失败：${e.message ?: "未知错误"}"
+                }
+        }
+    }
+
+    fun dismissSyncMessage() {
+        _syncMessage.value = null
+    }
+
+    fun syncRpDataNow() {
+        if (_syncingRpData.value) return
+        viewModelScope.launch {
+            _syncingRpData.value = true
+            try {
+                val settings = settingsStore.awaitLoaded()
+                val summary = rpDataExporter.sync(id, settings)
+                _syncMessage.value = if (summary.skippedReason != null) {
+                    summary.skippedReason
+                } else {
+                    val totalConvs = summary.characters.sumOf { it.conversationCount }
+                    val updated = summary.characters.sumOf { it.updatedConversations }
+                    "已同步 ${summary.characters.size} 个角色（共 $totalConvs 条对话，本次更新 $updated 条）至 /workspace/.kairos/rp/"
+                }
+                refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _syncMessage.value = "同步失败：${e.message ?: "未知错误"}"
+            } finally {
+                _syncingRpData.value = false
+            }
+        }
+    }
+
+    fun ensureAgentsFile(onReady: () -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                val existing = runCatching { repository.readText(id, "AGENTS.md") }.getOrNull()
+                if (existing == null) {
+                    repository.writeText(id, "AGENTS.md", WorkspaceDefaults.DEFAULT_AGENTS_MD, overwrite = false)
+                }
+            }
+            onReady()
+        }
+    }
+
+    fun deleteConversation(conversation: Conversation) {
+        viewModelScope.launch {
+            runCatching { conversationRepository.deleteConversation(conversation) }
+        }
+    }
+
+    fun togglePinConversation(conversation: Conversation) {
+        viewModelScope.launch {
+            runCatching { conversationRepository.updatePinStatus(conversation.id, !conversation.isPinned) }
+        }
+    }
+
+    fun renameConversation(conversation: Conversation, title: String) {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { conversationRepository.updateTitle(conversation.id, trimmed) }
+        }
+    }
 
     private var pendingExport: Pair<WorkspaceStorageArea, List<WorkspaceFileEntry>>? = null
 
@@ -130,6 +260,7 @@ class WorkspaceDetailVM(
 
     init {
         loadWorkspace()
+        loadPresets()
         refresh()
     }
 
@@ -386,7 +517,16 @@ class WorkspaceDetailVM(
         viewModelScope.launch {
             val workspace = repository.getById(id)
             val layout = repository.layout(id)
-            _state.update { it.copy(workspace = workspace, layout = layout) }
+            val usesShared = workspace?.let { repository.usesSharedRootfs(it) } ?: false
+            val hasOwn = workspace?.let { repository.hasOwnRootfs(it) } ?: false
+            _state.update {
+                it.copy(
+                    workspace = workspace,
+                    layout = layout,
+                    usesSharedRootfs = usesShared,
+                    hasOwnRootfs = hasOwn,
+                )
+            }
         }
     }
 }
@@ -394,6 +534,8 @@ class WorkspaceDetailVM(
 data class WorkspaceDetailState(
     val workspace: WorkspaceEntity? = null,
     val layout: WorkspaceLayout? = null,
+    val usesSharedRootfs: Boolean = false,
+    val hasOwnRootfs: Boolean = false,
     val area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
     val path: String = "",
     val entries: List<WorkspaceFileEntry> = emptyList(),
