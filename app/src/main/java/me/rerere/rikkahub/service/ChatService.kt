@@ -202,11 +202,7 @@ class ChatService(
             Conversation.ofId(id, assistantId = settingsStore.settingsFlow.value.getCurrentAssistant().id)
         },
         onGenerationFinished = ::onSessionGenerationFinished,
-        onSessionRemoved = { conversation ->
-            if (!conversation.isWorkspaceChat) {
-                memoryConsolidationScheduler.onConversationLeft(conversation)
-            }
-        },
+        onSessionRemoved = memoryConsolidationScheduler::onConversationLeft,
     )
 
     private val _errors = MutableStateFlow<List<ChatError>>(emptyList())

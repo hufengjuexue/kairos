@@ -59,7 +59,7 @@ object WorkspaceDefaults {
         return if (endIdx >= 0) lines.drop(endIdx + 2).joinToString("\n").trim() else content.trim()
     }
 
-    /** 开箱预置的 4 套白盒工坊 Agent 预设（放在 /workspace/presets/*.md，用户与 AI 均可随时修改或新增） */
+    // 开箱预置的 4 套白盒工坊 Agent 预设（放在 /workspace/presets/*.md，用户与 AI 均可随时修改或新增）
     val DEFAULT_PRESETS: Map<String, String> = linkedMapOf(
         "presets/01-rp-archivist.md" to """
             ---

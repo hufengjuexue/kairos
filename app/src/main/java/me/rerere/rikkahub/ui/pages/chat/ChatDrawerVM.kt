@@ -267,8 +267,10 @@ class ChatDrawerVM(
                 val wsId = ensureTargetWorkspaceId()
                 val settings = settingsStore.awaitLoaded()
                 val summary = rpDataExporter.sync(wsId, settings)
+                val totalConvs = summary.characters.sumOf { it.conversationCount }
+                val totalMems = summary.characters.sumOf { it.memoryFileCount }
                 val msg = summary.skippedReason
-                    ?: "已同步 ${summary.charactersSynced} 个角色数据（${summary.conversationFilesWritten} 份对话 / ${summary.memoryFilesCopied} 份记忆）"
+                    ?: "已同步 ${summary.characters.size} 个角色数据（$totalConvs 份对话 / $totalMems 份记忆）"
                 onResult(msg)
             } catch (e: Exception) {
                 onResult("同步失败：${e.message ?: "未知错误"}")
