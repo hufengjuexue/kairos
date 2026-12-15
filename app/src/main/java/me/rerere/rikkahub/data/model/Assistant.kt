@@ -58,8 +58,8 @@ data class Assistant(
     val modeInjectionIds: Set<Uuid> = emptySet(), // 关联的模式注入 ID
     val lorebookIds: Set<Uuid> = emptySet(), // 关联的 Lorebook ID
     val enabledSkills: Set<String> = setOf(BuiltinSkills.DEFAULT_MEMORY_SKILL_NAME), // 默认开启可控的记忆整理技能，可按助手自由开关
-    val enableTimeReminder: Boolean = false, // 时间间隔提醒注入
-    val timeReminderIntervalMinutes: Int = 60, // 时间提醒间隔（分钟，至少 1 分钟）
+    val enableTimeReminder: Boolean = false, // 时间线静默静态时间戳注入
+    val timeReminderIntervalMinutes: Int = 0, // 时间戳打点频率（分钟；0 = 每条用户消息均附带静默时间戳）
     val allowConversationSystemPrompt: Boolean = false, // 允许对话单独重写 system prompt
     val alternateGreetings: List<String> = emptyList(), // 角色卡备选开场白
     val cardDescription: String = "",

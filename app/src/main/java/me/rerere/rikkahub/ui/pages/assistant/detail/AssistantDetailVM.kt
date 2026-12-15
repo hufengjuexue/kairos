@@ -221,6 +221,11 @@ class AssistantDetailVM(
         memoryConsolidationScheduler.organize(memoryId)
     }
 
+    /** 主动取消正在进行的后台/手动做梦整理 */
+    fun cancelOrganizeMemory() {
+        memoryConsolidationScheduler.cancel(memoryId)
+    }
+
     /** 独立同步关系图谱（只读记忆库与近期对话，不修改任何 Markdown 记忆文件） */
     fun syncGraph() {
         memoryConsolidationScheduler.syncGraph(memoryId)

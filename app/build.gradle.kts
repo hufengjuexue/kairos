@@ -26,8 +26,8 @@ android {
         applicationId = "me.kairos.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 223
-        versionName = "1.7.0"
+        versionCode = 224
+        versionName = "1.7.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

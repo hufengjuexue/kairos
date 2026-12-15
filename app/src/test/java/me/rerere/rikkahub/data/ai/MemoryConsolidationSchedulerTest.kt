@@ -731,4 +731,21 @@ class MemoryConsolidationSchedulerTest {
         runCurrent()
         assertEquals(1, worker.calls.size)
     }
+
+    @Test
+    fun `cancel stops an active organize run immediately without marking it as failed`() = runTest {
+        val scheduler = scheduler()
+        worker.gate = CompletableDeferred()
+
+        scheduler.organize(memoryId)
+        runCurrent()
+        assertTrue(scheduler.statusOf(memoryId).first().running)
+
+        scheduler.cancel(memoryId)
+        runCurrent()
+        val after = scheduler.statusOf(memoryId).first()
+        assertFalse(after.running)
+        assertNull(after.progressText)
+        assertNull(after.lastRun?.error)
+    }
 }

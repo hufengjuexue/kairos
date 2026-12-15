@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -42,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -174,6 +176,7 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
                             assistant.enableMemory && assistant.autoConsolidateMemory && it > 0
                         },
                         onOrganizeMemory = { vm.organizeMemory() },
+                        onCancelOrganizeMemory = { vm.cancelOrganizeMemory() },
                         onOpenMemory = { path -> navController.navigate(Screen.MemoryFile(vm.memoryId, path)) },
                         onDeleteMemory = { vm.deleteMemory(it) },
                         onOpenSettings = {
@@ -368,20 +371,43 @@ private fun MemorySettingsTab(
     }
 
     if (showTimeReminderIntervalDialog) {
-        val interval = timeReminderIntervalInput.toIntOrNull()?.takeIf { it > 0 }
+        val interval = timeReminderIntervalInput.toIntOrNull()?.takeIf { it >= 0 }
         AlertDialog(
             onDismissRequest = { showTimeReminderIntervalDialog = false },
             title = { Text(stringResource(R.string.assistant_page_time_reminder_interval)) },
             text = {
-                TextField(
-                    value = timeReminderIntervalInput,
-                    onValueChange = { timeReminderIntervalInput = it },
-                    label = { Text(stringResource(R.string.assistant_page_time_reminder_interval_label)) },
-                    supportingText = { Text(stringResource(R.string.assistant_page_time_reminder_interval_hint)) },
-                    isError = interval == null,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextField(
+                        value = timeReminderIntervalInput,
+                        onValueChange = { timeReminderIntervalInput = it.filter(Char::isDigit) },
+                        label = { Text(stringResource(R.string.assistant_page_time_reminder_interval_label)) },
+                        supportingText = { Text(stringResource(R.string.assistant_page_time_reminder_interval_hint)) },
+                        isError = interval == null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(0, 15, 30, 60).forEach { preset ->
+                            FilterChip(
+                                selected = interval == preset,
+                                onClick = { timeReminderIntervalInput = preset.toString() },
+                                label = {
+                                    Text(
+                                        if (preset == 0) {
+                                            stringResource(R.string.assistant_page_time_reminder_every_message)
+                                        } else {
+                                            stringResource(R.string.assistant_page_time_reminder_interval_value, preset)
+                                        }
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
@@ -529,10 +555,14 @@ private fun MemorySettingsTab(
                     supportingContent = { Text(stringResource(R.string.assistant_page_time_reminder_interval_desc)) },
                     trailingContent = {
                         Text(
-                            text = stringResource(
-                                R.string.assistant_page_time_reminder_interval_value,
-                                assistant.timeReminderIntervalMinutes
-                            ),
+                            text = if (assistant.timeReminderIntervalMinutes <= 0) {
+                                stringResource(R.string.assistant_page_time_reminder_every_message)
+                            } else {
+                                stringResource(
+                                    R.string.assistant_page_time_reminder_interval_value,
+                                    assistant.timeReminderIntervalMinutes
+                                )
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -555,6 +585,7 @@ private fun MemoryFilesTab(
     autoDreamThreshold: Int?,
     autoDreamCharThreshold: Int?,
     onOrganizeMemory: () -> Unit,
+    onCancelOrganizeMemory: () -> Unit,
     onOpenMemory: (path: String) -> Unit,
     onDeleteMemory: (MemoryFile) -> Unit,
     onOpenSettings: () -> Unit,
@@ -576,6 +607,7 @@ private fun MemoryFilesTab(
                     autoDreamThreshold = autoDreamThreshold,
                     autoDreamCharThreshold = autoDreamCharThreshold,
                     onOrganize = onOrganizeMemory,
+                    onCancel = onCancelOrganizeMemory,
                 )
             }
             Box(modifier = Modifier.weight(1f)) {
@@ -610,6 +642,7 @@ private fun MemoryFilesTab(
                 autoDreamThreshold = autoDreamThreshold,
                 autoDreamCharThreshold = autoDreamCharThreshold,
                 onOrganize = onOrganizeMemory,
+                onCancel = onCancelOrganizeMemory,
             )
         }
 
@@ -691,6 +724,7 @@ private fun MemoryConsolidationSection(
     autoDreamThreshold: Int?,
     autoDreamCharThreshold: Int?,
     onOrganize: () -> Unit,
+    onCancel: () -> Unit,
 ) {
     val lastRun = status.lastRun
     CardGroup {
@@ -699,7 +733,15 @@ private fun MemoryConsolidationSection(
             supportingContent = { Text(memoryConsolidationSummary(status, autoDreamThreshold, autoDreamCharThreshold)) },
             trailingContent = {
                 if (status.running) {
-                    ContainedLoadingIndicator(modifier = Modifier.size(32.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ContainedLoadingIndicator(modifier = Modifier.size(28.dp))
+                        FilledTonalButton(onClick = onCancel) {
+                            Text(stringResource(R.string.assistant_page_memory_dream_stop))
+                        }
+                    }
                 } else {
                     FilledTonalButton(onClick = onOrganize) {
                         Text(
@@ -726,7 +768,8 @@ private fun memoryConsolidationSummary(
 ): String {
     val lastRun = status.lastRun
     return when {
-        status.running -> stringResource(R.string.memory_dreaming)
+        status.running -> status.progressText?.takeIf { it.isNotBlank() }
+            ?: stringResource(R.string.memory_dreaming)
         lastRun?.error != null -> lastRun.resultText()
         else -> listOfNotNull(
             status.pendingTurns.takeIf { it > 0 }?.let { pending ->

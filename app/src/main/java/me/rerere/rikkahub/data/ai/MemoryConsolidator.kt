@@ -149,9 +149,16 @@ class MemoryConsolidator(
         memoryId: String,
         conversationIds: Set<Uuid>,
         fullReview: Boolean,
+    ): MemoryConsolidationRun? = consolidate(memoryId, conversationIds, fullReview) {}
+
+    override suspend fun consolidate(
+        memoryId: String,
+        conversationIds: Set<Uuid>,
+        fullReview: Boolean,
+        onProgress: (String) -> Unit,
     ): MemoryConsolidationRun? = withContext(Dispatchers.IO) {
         try {
-            consolidateStore(memoryId, conversationIds, fullReview)
+            consolidateStore(memoryId, conversationIds, fullReview, onProgress)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -250,7 +257,7 @@ class MemoryConsolidator(
                     )
                 ),
                 tools = tools,
-                stream = false,
+                stream = true,
                 maxSteps = MAX_STEPS,
                 retry = settings.retryPolicy(),
             ),
@@ -344,6 +351,7 @@ class MemoryConsolidator(
         memoryId: String,
         conversationIds: Set<Uuid>,
         fullReview: Boolean,
+        onProgress: (String) -> Unit = {},
     ): MemoryConsolidationRun? {
         val settings = settingsStore.awaitLoaded()
         val assistants = settings.assistants.filter { it.enableMemory && it.memoryId == memoryId }
@@ -370,6 +378,7 @@ class MemoryConsolidator(
             batches = batches,
             fullReview = fullReview,
             sourceConversationId = batches.singleOrNull()?.conversation?.id?.toString(),
+            onProgress = onProgress,
         )
     }
 
@@ -380,6 +389,7 @@ class MemoryConsolidator(
         batches: List<Batch>,
         fullReview: Boolean,
         sourceConversationId: String? = null,
+        onProgress: (String) -> Unit = {},
     ): MemoryConsolidationRun? {
         val assistantIds = assistants.map { it.id }.toSet()
         val files = memoryRepository.getFiles(memoryId)
@@ -394,6 +404,9 @@ class MemoryConsolidator(
         )
             ?: error("No model available")
         val providerSetting = model.findProvider(settings.providers) ?: error("Provider not found")
+        val modelLabel = model.displayName.ifBlank { model.modelId }
+        onProgress("[$modelLabel] 准备记忆与对话…")
+
         // 自动整理只增改；删文件只在用户手动要求清理整个记忆库时才允许
         val tools = buildMemoryTools(memoryRepository, memoryId)
             .filter { fullReview || it.name != MemoryToolNames.DELETE } +
@@ -409,8 +422,11 @@ class MemoryConsolidator(
         )
         // 整次整理的每一步用同一个会话 ID，服务端才能命中前面几步的缓存
         val params = backgroundTextGenerationParams(model, Uuid.random(), reasoningLevel)
+        var stepIndex = 0
         val hooks = object : AgentHooks {
             override suspend fun prepareStep(messages: List<UIMessage>): StepRequest {
+                stepIndex++
+                onProgress("[$modelLabel] 第 $stepIndex 步 · 等待响应…")
                 val system = (listOf(systemPrompt) + tools.map { it.systemPrompt(model, messages) })
                     .filter { it.isNotBlank() }
                     .joinToString("\n")
@@ -418,31 +434,57 @@ class MemoryConsolidator(
             }
         }
 
-        val finished = runAgent(
-            request = AgentRequest(
-                provider = usageRecorder.wrap(
-                    providerManager.getProviderByType(providerSetting),
-                    UsageTag(UsageSource.MEMORY),
-                ),
-                providerSetting = providerSetting,
-                messages = listOf(
-                    UIMessage.user(
-                        buildMemoryConsolidationInput(
-                            files = files,
-                            conversations = batches.map { it.input },
-                            graphSnapshot = graphSnapshot,
-                            assistantName = assistants.first().name,
-                            userNickname = settings.displaySetting.userNickname,
+        val finished = try {
+            var finalEvent: AgentEvent.Finished? = null
+            runAgent(
+                request = AgentRequest(
+                    provider = usageRecorder.wrap(
+                        providerManager.getProviderByType(providerSetting),
+                        UsageTag(UsageSource.MEMORY),
+                    ),
+                    providerSetting = providerSetting,
+                    messages = listOf(
+                        UIMessage.user(
+                            buildMemoryConsolidationInput(
+                                files = files,
+                                conversations = batches.map { it.input },
+                                graphSnapshot = graphSnapshot,
+                                assistantName = assistants.first().name,
+                                userNickname = settings.displaySetting.userNickname,
+                            )
                         )
-                    )
+                    ),
+                    tools = tools,
+                    // 走流式通道：兼容抗截断 SSE 中转站，并激活 Google 首包秒切与流中防卡死看门狗
+                    stream = true,
+                    maxSteps = MAX_STEPS,
+                    retry = settings.retryPolicy(),
                 ),
-                tools = tools,
-                stream = false,
-                maxSteps = MAX_STEPS,
-                retry = settings.retryPolicy(),
-            ),
-            hooks = hooks,
-        ).filterIsInstance<AgentEvent.Finished>().single()
+                hooks = hooks,
+            ).collect { event ->
+                when (event) {
+                    is AgentEvent.Retrying -> onProgress("[$modelLabel] 网络重试中 (${event.attempt})…")
+                    is AgentEvent.MessageUpdated -> {
+                        val lastTool = event.message.getTools().lastOrNull()
+                        val stage = when {
+                            lastTool != null && !lastTool.isExecuted -> "调用 ${lastTool.toolName}…"
+                            lastTool != null && lastTool.isExecuted -> "已执行 ${lastTool.toolName}…"
+                            else -> "分析与整理中…"
+                        }
+                        onProgress("[$modelLabel] 第 ${stepIndex.coerceAtLeast(1)} 步 · $stage")
+                    }
+                    is AgentEvent.Finished -> finalEvent = event
+                    else -> Unit
+                }
+            }
+            finalEvent ?: error("Consolidation finished without final event")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val msg = e.message?.takeIf { it.isNotBlank() } ?: e.toString()
+            if (msg.startsWith("[$modelLabel]")) throw e
+            throw IllegalStateException("[$modelLabel] $msg", e)
+        }
         if (finished.reason == AgentFinishReason.StepLimitReached) {
             Logging.log(TAG, "consolidate $memoryId: stopped after $MAX_STEPS steps")
         }

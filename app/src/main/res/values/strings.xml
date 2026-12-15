@@ -136,8 +136,8 @@
   <string name="assistant_page_template_variable_time">Time</string>
   <string name="assistant_page_template_variables_label">Variables:</string>
   <string name="assistant_page_thinking_budget">Thinking Budget</string>
-  <string name="assistant_page_time_reminder">Time Reminder</string>
-  <string name="assistant_page_time_reminder_desc">Automatically inject time reminders before messages with large time gaps to help AI understand conversation intervals</string>
+  <string name="assistant_page_time_reminder">Timeline Timestamps</string>
+  <string name="assistant_page_time_reminder_desc">Silently attach static timestamps to outgoing user messages (100% Prompt-Cache safe, no spotlight bias)</string>
   <string name="assistant_page_title">Assistant Settings</string>
   <string name="assistant_page_top_p">Top P</string>
   <string name="assistant_page_top_p_value">Top P: %s</string>
@@ -1338,11 +1338,12 @@
   <string name="chat_page_queue_edit_title">Edit queued message</string>
   <string name="chat_page_queue_paused_count">Queue paused · %1$d</string>
   <string name="chat_page_queue_pending_count">Queued · %1$d</string>
-  <string name="assistant_page_time_reminder_interval">Time reminder interval</string>
-  <string name="assistant_page_time_reminder_interval_label">Interval (minutes)</string>
-  <string name="assistant_page_time_reminder_interval_hint">Enter a positive whole number. A reminder is inserted when the message gap exceeds this interval.</string>
-  <string name="assistant_page_time_reminder_interval_desc">Insert a reminder when the message gap exceeds this interval. Always remind before the first user message.</string>
+  <string name="assistant_page_time_reminder_interval">Timestamp interval</string>
+  <string name="assistant_page_time_reminder_interval_label">Interval (minutes, 0 = every message)</string>
+  <string name="assistant_page_time_reminder_interval_hint">Set 0 to stamp every user message; set a positive value to stamp periodically, on long gaps, or across midnight.</string>
+  <string name="assistant_page_time_reminder_interval_desc">0 stamps every user message; a positive value stamps periodically and across midnight.</string>
   <string name="assistant_page_time_reminder_interval_value">%1$d min</string>
+  <string name="assistant_page_time_reminder_every_message">Every message</string>
   <string name="imggen_page_delete_images_title">Delete images</string>
   <string name="imggen_page_delete_images_message">Delete the selected images (%1$d)? This cannot be undone.</string>
   <string name="imggen_page_delete_images_success">Images deleted: %1$d</string>
@@ -2174,4 +2175,5 @@
   <string name="chat_message_usage_vector_recall">Vector Recall</string>
   <string name="chat_message_usage_decision_rerank">Decision Rerank</string>
   <string name="chat_message_usage_model_ttft_wait">Model TTFT</string>
+  <string name="assistant_page_memory_dream_stop">Stop</string>
 </resources>

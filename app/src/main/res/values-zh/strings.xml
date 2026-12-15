@@ -136,8 +136,8 @@
   <string name="assistant_page_template_variable_time">时间</string>
   <string name="assistant_page_template_variables_label">变量:</string>
   <string name="assistant_page_thinking_budget">思考预算</string>
-  <string name="assistant_page_time_reminder">时间提醒</string>
-  <string name="assistant_page_time_reminder_desc">在间隔较大的消息前自动插入时间提醒，帮助 AI 理解对话间隔</string>
+  <string name="assistant_page_time_reminder">时间线时间戳</string>
+  <string name="assistant_page_time_reminder_desc">在发给模型的用户消息前静默固化静态时间戳（不破坏前缀缓存，也不诱导 AI 过度提时间）</string>
   <string name="assistant_page_title">助手设置</string>
   <string name="assistant_page_top_p">Top P</string>
   <string name="assistant_page_top_p_value">Top P: %s</string>
@@ -1333,11 +1333,12 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_page_voice_end">结束</string>
   <string name="chat_page_voice_configure_asr">请先在语音设置中配置 ASR</string>
   <string name="chat_page_voice_unsupported_asr">当前 ASR 不支持服务端断句，请使用 OpenAI Realtime、DashScope 或火山</string>
-  <string name="assistant_page_time_reminder_interval">时间提醒间隔</string>
-  <string name="assistant_page_time_reminder_interval_label">间隔（分钟）</string>
-  <string name="assistant_page_time_reminder_interval_hint">请输入正整数。当消息间隔超过该时间间隔时，将插入一条提醒。</string>
-  <string name="assistant_page_time_reminder_interval_desc">当消息间隔超过此设定值时插入提醒。始终在第一条用户消息之前提醒。</string>
+  <string name="assistant_page_time_reminder_interval">时间戳打点频率</string>
+  <string name="assistant_page_time_reminder_interval_label">间隔（分钟，0 = 每条消息）</string>
+  <string name="assistant_page_time_reminder_interval_hint">设为 0 则每条用户消息均附带静默时间戳；设为正数则距上次打点满该时长、停顿超时或跨午夜时自动补打。</string>
+  <string name="assistant_page_time_reminder_interval_desc">设为 0 时每条用户消息都带时间戳；设为正数则按固定周期与跨午夜静默补打。</string>
   <string name="assistant_page_time_reminder_interval_value">%1$d 分钟</string>
+  <string name="assistant_page_time_reminder_every_message">每条消息</string>
   <string name="imggen_page_delete_images_title">删除图片</string>
   <string name="imggen_page_delete_images_message">删除选定的图片（%1$d）？此操作无法撤销。</string>
   <string name="imggen_page_delete_images_success">已删除 %1$d 张图片</string>
@@ -2176,4 +2177,5 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_message_usage_vector_recall">向量检索</string>
   <string name="chat_message_usage_decision_rerank">决策精排</string>
   <string name="chat_message_usage_model_ttft_wait">主模型首字</string>
+  <string name="assistant_page_memory_dream_stop">停止</string>
 </resources>
