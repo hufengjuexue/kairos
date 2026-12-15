@@ -60,7 +60,7 @@ class UsageRecorder(
             source = tag.source.name,
             providerId = providerSetting.id.toString(),
             modelId = model.id.toString(),
-            modelName = model.displayName.ifBlank { model.modelId },
+            modelName = model.modelId,
             assistantId = tag.assistantId?.toString(),
             conversationId = tag.conversationId?.toString(),
             promptTokens = usage.promptTokens,
