@@ -19,10 +19,8 @@ val Migration_36_37 = object : Migration(36, 37) {
             if (!hasTableColumn(db, "ConversationEntity", "workspace_id")) {
                 db.execSQL("ALTER TABLE `ConversationEntity` ADD COLUMN `workspace_id` TEXT NOT NULL DEFAULT ''")
             }
-            db.execSQL(
-                "CREATE INDEX IF NOT EXISTS `index_ConversationEntity_workspace_id` " +
-                    "ON `ConversationEntity` (`workspace_id`)"
-            )
+            // ConversationEntity 未声明额外索引，确保表结构与 Room 预期 Schema 严格一致
+            db.execSQL("DROP INDEX IF EXISTS `index_ConversationEntity_workspace_id`")
             db.setTransactionSuccessful()
             Log.i(TAG, "migrate: migrate from 36 to 37 success")
         } finally {
