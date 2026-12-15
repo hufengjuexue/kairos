@@ -9,7 +9,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OUT_DIR="${REPO_ROOT}/app/src/main/assets/workspace"
 OUT_FILE="${1:-${OUT_DIR}/rootfs-arm64.tar.xz}"
 
-UBUNTU_BASE_URL="${UBUNTU_BASE_URL:-https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.3-base-arm64.tar.gz}"
+UBUNTU_BASE_URL="${UBUNTU_BASE_URL:-https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz}"
 WORK_DIR="$(mktemp -d)"
 cleanup() {
     if mountpoint -q "${WORK_DIR}/rootfs/proc" 2>/dev/null; then sudo umount "${WORK_DIR}/rootfs/proc" || true; fi
@@ -33,16 +33,28 @@ curl -fL --retry 3 --retry-delay 3 -o "${WORK_DIR}/ubuntu-base.tar.gz" "${UBUNTU
 echo "==> Extracting base rootfs..."
 sudo tar -xzf "${WORK_DIR}/ubuntu-base.tar.gz" -C "${WORK_DIR}/rootfs"
 
-# 在 x86_64 宿主机上通过 qemu-aarch64-static 进入 arm64 chroot 安装预置工具链
+# 在 x86_64 宿主机上支持两种 arm64 chroot 模式：
+# 1. 内核 binfmt_misc 已注册带 F (fix-binary) 标志的 qemu-aarch64（如 docker/setup-qemu-action 或 Ubuntu 26.04 qemu-user-binfmt），无需拷贝二进制
+# 2. 否则回退拷贝 qemu-aarch64-static 进 rootfs
 HOST_ARCH="$(uname -m)"
 QEMU_BIN=""
 if [ "${HOST_ARCH}" != "aarch64" ] && [ "${HOST_ARCH}" != "arm64" ]; then
-    QEMU_BIN="$(command -v qemu-aarch64-static || true)"
-    if [ -z "${QEMU_BIN}" ]; then
-        echo "ERROR: qemu-aarch64-static is required on ${HOST_ARCH} hosts. Install qemu-user-static first." >&2
-        exit 1
+    BINFMT_FIXED=0
+    for f in /proc/sys/fs/binfmt_misc/qemu-aarch64*; do
+        if [ -r "$f" ] && grep -q '^enabled' "$f" && grep -q '^flags:.*F' "$f"; then
+            BINFMT_FIXED=1
+            echo "==> Detected fixed-binary binfmt handler: $f"
+            break
+        fi
+    done
+    if [ "${BINFMT_FIXED}" != "1" ]; then
+        QEMU_BIN="$(command -v qemu-aarch64-static || true)"
+        if [ -z "${QEMU_BIN}" ]; then
+            echo "ERROR: Neither fixed-binary qemu-aarch64 binfmt nor qemu-aarch64-static found on ${HOST_ARCH}." >&2
+            exit 1
+        fi
+        sudo cp "${QEMU_BIN}" "${WORK_DIR}/rootfs/usr/bin/qemu-aarch64-static"
     fi
-    sudo cp "${QEMU_BIN}" "${WORK_DIR}/rootfs/usr/bin/qemu-aarch64-static"
 fi
 
 echo "==> Preparing chroot DNS & mounts..."
