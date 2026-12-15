@@ -183,9 +183,12 @@ class MemoryGraphRepository(
             summary: String = "",
             allowUpdateMetadata: Boolean = false,
         ): MemoryGraphNode? {
-            val cleanName = rawName.trim()
-            if (cleanName.isEmpty()) return null
+            val cleanName = MemoryGraphSnapshot.sanitizeEntityName(rawName)
+            if (MemoryGraphSnapshot.isDisallowedEntityName(cleanName)) return null
             val norm = MemoryGraphSnapshot.normalizeGraphName(cleanName)
+            val safeAliases = aliases
+                .map { MemoryGraphSnapshot.sanitizeEntityName(it) }
+                .filter { !MemoryGraphSnapshot.isDisallowedEntityName(it) }
 
             val found = existingNodes.firstOrNull { node ->
                 (preferredType == null || node.type == preferredType) &&
@@ -195,14 +198,18 @@ class MemoryGraphRepository(
             }
 
             if (found != null) {
-                if (!allowUpdateMetadata && aliases.isEmpty() && summary.isBlank()) {
+                if (!allowUpdateMetadata && safeAliases.isEmpty() && summary.isBlank()) {
                     return found
                 }
-                val mergedAliases = (found.aliases + aliases)
+                val mergedAliases = (found.aliases + safeAliases)
                     .map { it.trim() }
                     .filter { it.isNotEmpty() && MemoryGraphSnapshot.normalizeGraphName(it) != found.nameNormalized }
                     .distinctBy { MemoryGraphSnapshot.normalizeGraphName(it) }
-                val nextSummary = summary.trim().ifEmpty { found.summary }
+                val nextSummary = if (found.summaryLocked && found.summary.isNotBlank()) {
+                    found.summary
+                } else {
+                    summary.trim().ifEmpty { found.summary }
+                }
                 val changed = mergedAliases != found.aliases || nextSummary != found.summary
                 if (changed) {
                     val updated = found.copy(
@@ -226,9 +233,8 @@ class MemoryGraphRepository(
                 type = resolvedType,
                 name = cleanName,
                 nameNormalized = norm,
-                aliases = aliases
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() && MemoryGraphSnapshot.normalizeGraphName(it) != norm }
+                aliases = safeAliases
+                    .filter { MemoryGraphSnapshot.normalizeGraphName(it) != norm }
                     .distinctBy { MemoryGraphSnapshot.normalizeGraphName(it) },
                 summary = summary.trim(),
                 createdAt = now,
@@ -372,10 +378,18 @@ class MemoryGraphRepository(
 
     suspend fun updateNodeSummary(nodeId: String, summary: String) = writeLock.withLock {
         val existing = dao.getNodeById(nodeId) ?: return@withLock
-        dao.upsertNode(existing.copy(summary = summary.trim(), updatedAt = System.currentTimeMillis()))
+        val domain = existing.toDomain()
+        val trimmed = summary.trim()
+        dao.upsertNode(
+            domain.copy(
+                summary = trimmed,
+                summaryLocked = trimmed.isNotEmpty(),
+                updatedAt = System.currentTimeMillis(),
+            ).toEntity()
+        )
     }
 
-    /** 编辑实体名称、类型、别名与概述；若目标 (type, nameNormalized) 与同助手下其它实体冲突则保留原名称与类型以防破坏唯一索引 */
+    /** 编辑实体名称、类型、别名与概述；手工保存的非空概述自动加锁，防止后续 AI 整理覆写 */
     suspend fun updateNode(
         nodeId: String,
         name: String,
@@ -384,7 +398,7 @@ class MemoryGraphRepository(
         summary: String,
     ) = writeLock.withLock {
         val existing = dao.getNodeById(nodeId) ?: return@withLock
-        val cleanName = name.trim().ifEmpty { existing.name }
+        val cleanName = MemoryGraphSnapshot.sanitizeEntityName(name).ifEmpty { existing.name }
         val cleanNorm = MemoryGraphSnapshot.normalizeGraphName(cleanName).ifEmpty { existing.nameNormalized }
         val siblings = dao.getNodes(existing.assistantId)
         val conflicts = siblings.any {
@@ -392,21 +406,108 @@ class MemoryGraphRepository(
         }
         val finalName = if (conflicts) existing.name else cleanName
         val finalNorm = if (conflicts) existing.nameNormalized else cleanNorm
-        val finalType = if (conflicts) existing.nodeType else type.wireName
+        val finalType = if (conflicts) GraphNodeType.fromWire(existing.nodeType) else type
         val cleanAliases = aliases
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && MemoryGraphSnapshot.normalizeGraphName(it) != finalNorm }
+            .map { MemoryGraphSnapshot.sanitizeEntityName(it) }
+            .filter {
+                !MemoryGraphSnapshot.isDisallowedEntityName(it) &&
+                    MemoryGraphSnapshot.normalizeGraphName(it) != finalNorm
+            }
             .distinctBy { MemoryGraphSnapshot.normalizeGraphName(it) }
+        val trimmedSummary = summary.trim()
         dao.upsertNode(
-            existing.copy(
-                nodeType = finalType,
+            MemoryGraphNode(
+                id = existing.id,
+                assistantId = existing.assistantId,
+                type = finalType,
                 name = finalName,
                 nameNormalized = finalNorm,
-                aliasesJson = JsonArray(cleanAliases.map(::JsonPrimitive)).toString(),
-                summary = summary.trim(),
+                aliases = cleanAliases,
+                summary = trimmedSummary,
+                summaryLocked = trimmedSummary.isNotEmpty(),
+                createdAt = existing.createdAt,
                 updatedAt = System.currentTimeMillis(),
-            )
+            ).toEntity()
         )
+    }
+
+    /**
+     * 将重复节点 [sourceNodeId] 合并入目标节点 [targetNodeId]：
+     * - 源节点名称与别名并入目标节点别名；
+     * - 目标节点概述为空时承接源节点概述（并保留人工锁标记）；
+     * - 全部指向源节点的关系边重映射到目标节点，跳过自环并去重重复现行边；
+     * - 最后删除源节点。
+     */
+    suspend fun mergeNodes(
+        assistantId: String,
+        sourceNodeId: String,
+        targetNodeId: String,
+    ): Boolean = writeLock.withLock {
+        if (sourceNodeId == targetNodeId) return@withLock false
+        val sourceEntity = dao.getNodeById(sourceNodeId) ?: return@withLock false
+        val targetEntity = dao.getNodeById(targetNodeId) ?: return@withLock false
+        if (sourceEntity.assistantId != assistantId || targetEntity.assistantId != assistantId) {
+            return@withLock false
+        }
+
+        val now = System.currentTimeMillis()
+        val source = sourceEntity.toDomain()
+        val target = targetEntity.toDomain()
+
+        val mergedAliases = (target.aliases + source.name + source.aliases)
+            .map { MemoryGraphSnapshot.sanitizeEntityName(it) }
+            .filter {
+                !MemoryGraphSnapshot.isDisallowedEntityName(it) &&
+                    MemoryGraphSnapshot.normalizeGraphName(it) != target.nameNormalized
+            }
+            .distinctBy { MemoryGraphSnapshot.normalizeGraphName(it) }
+        val mergedSummary = target.summary.ifBlank { source.summary }
+        val mergedLocked = when {
+            target.summary.isNotBlank() -> target.summaryLocked
+            source.summary.isNotBlank() -> source.summaryLocked
+            else -> false
+        }
+
+        dao.upsertNode(
+            target.copy(
+                aliases = mergedAliases,
+                summary = mergedSummary,
+                summaryLocked = mergedLocked,
+                updatedAt = now,
+            ).toEntity()
+        )
+
+        val allEdges = dao.getEdges(assistantId).map { it.toDomain() }
+        val existingTargetCurrentKeys = allEdges
+            .filter { it.isCurrent && it.fromId != sourceNodeId && it.toId != sourceNodeId }
+            .mapTo(HashSet()) { edge ->
+                Triple(edge.fromId, edge.toId, MemoryGraphSnapshot.normalizeGraphName(edge.relation))
+            }
+
+        for (edge in allEdges) {
+            if (edge.fromId != sourceNodeId && edge.toId != sourceNodeId) continue
+            val newFrom = if (edge.fromId == sourceNodeId) targetNodeId else edge.fromId
+            val newTo = if (edge.toId == sourceNodeId) targetNodeId else edge.toId
+            if (newFrom == newTo) {
+                dao.deleteEdgeById(edge.id)
+                continue
+            }
+            val key = Triple(newFrom, newTo, MemoryGraphSnapshot.normalizeGraphName(edge.relation))
+            if (edge.isCurrent && !existingTargetCurrentKeys.add(key)) {
+                dao.deleteEdgeById(edge.id)
+                continue
+            }
+            dao.upsertEdge(
+                edge.copy(
+                    fromId = newFrom,
+                    toId = newTo,
+                    updatedAt = now,
+                ).toEntity()
+            )
+        }
+
+        dao.deleteNodeById(sourceNodeId)
+        true
     }
 
     /** 编辑已有关系边的关系名称与依据摘录 */
@@ -472,29 +573,45 @@ class MemoryGraphRepository(
     }
 }
 
-private fun MemoryGraphNodeEntity.toDomain(): MemoryGraphNode = MemoryGraphNode(
-    id = id,
-    assistantId = assistantId,
-    type = GraphNodeType.fromWire(nodeType),
-    name = name,
-    nameNormalized = nameNormalized,
-    aliases = parseAliasesJson(aliasesJson),
-    summary = summary,
-    createdAt = createdAt,
-    updatedAt = updatedAt,
-)
+private const val MANUAL_SUMMARY_LOCK_TOKEN = "\u0000__kairos_manual_summary__"
 
-private fun MemoryGraphNode.toEntity(): MemoryGraphNodeEntity = MemoryGraphNodeEntity(
-    id = id,
-    assistantId = assistantId,
-    nodeType = type.wireName,
-    name = name,
-    nameNormalized = nameNormalized,
-    aliasesJson = JsonArray(aliases.map(::JsonPrimitive)).toString(),
-    summary = summary,
-    createdAt = createdAt,
-    updatedAt = updatedAt,
-)
+private fun MemoryGraphNodeEntity.toDomain(): MemoryGraphNode {
+    val rawTokens = parseAliasesJson(aliasesJson)
+    val locked = MANUAL_SUMMARY_LOCK_TOKEN in rawTokens
+    val visibleAliases = rawTokens.filter { it != MANUAL_SUMMARY_LOCK_TOKEN }
+    return MemoryGraphNode(
+        id = id,
+        assistantId = assistantId,
+        type = GraphNodeType.fromWire(nodeType),
+        name = name,
+        nameNormalized = nameNormalized,
+        aliases = visibleAliases,
+        summary = summary,
+        summaryLocked = locked,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    )
+}
+
+private fun MemoryGraphNode.toEntity(): MemoryGraphNodeEntity {
+    val storedTokens = buildList {
+        addAll(aliases.filter { it != MANUAL_SUMMARY_LOCK_TOKEN })
+        if (summaryLocked && summary.isNotBlank()) {
+            add(MANUAL_SUMMARY_LOCK_TOKEN)
+        }
+    }
+    return MemoryGraphNodeEntity(
+        id = id,
+        assistantId = assistantId,
+        nodeType = type.wireName,
+        name = name,
+        nameNormalized = nameNormalized,
+        aliasesJson = JsonArray(storedTokens.map(::JsonPrimitive)).toString(),
+        summary = summary,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    )
+}
 
 private fun MemoryGraphEdgeEntity.toDomain(): MemoryGraphEdge = MemoryGraphEdge(
     id = id,

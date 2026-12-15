@@ -97,6 +97,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.tools.MemoryGraphToolNames
 import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.findArchivedModel
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.ui.components.message.MessagePartBlock
@@ -635,7 +636,9 @@ private fun ExportedChatMessage(
     if (parts.isEmptyUIMessage()) return
     val context = LocalContext.current
     val settings = LocalSettings.current
-    val model = message.modelId?.let { settings.findModelById(it) } ?: message.snapshotModel()
+    val model = message.modelId?.let { settings.findModelById(it) }
+        ?: message.snapshotModel()
+        ?: settings.findArchivedModel(message.modelId)
     // Always show model icon for assistant messages in exported images
     val showModelIcon = message.role == MessageRole.ASSISTANT && prevMessage?.role == MessageRole.USER
     val iconLabel = when {

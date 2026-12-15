@@ -14,6 +14,11 @@ import me.rerere.rikkahub.utils.SimpleCache
 import java.util.concurrent.TimeUnit
 import kotlin.uuid.Uuid
 
+const val DEFAULT_AUTO_DREAM_TURN_THRESHOLD = 50
+val AUTO_DREAM_TURN_PRESETS = listOf(0, 20, 50, 100, 200)
+const val DEFAULT_AUTO_DREAM_CHAR_THRESHOLD = 30_000
+val AUTO_DREAM_CHAR_PRESETS = listOf(0, 10_000, 30_000, 50_000, 100_000)
+
 @Serializable
 data class Assistant(
     val id: Uuid = Uuid.random(),
@@ -32,6 +37,8 @@ data class Assistant(
     val enableMemory: Boolean = false,
     val useGlobalMemory: Boolean = false, // 使用全局共享记忆而非助手隔离记忆
     val autoConsolidateMemory: Boolean = false, // 默认关闭后台自动做梦，优先由内置记忆整理技能当面可控执行
+    val autoConsolidateTurnThreshold: Int = DEFAULT_AUTO_DREAM_TURN_THRESHOLD, // 自动做梦累计触发轮次（未满不偷跑）
+    val autoConsolidateCharThreshold: Int = DEFAULT_AUTO_DREAM_CHAR_THRESHOLD, // 自动做梦累计触发字数（0 表示关闭按字数触发；与轮次满足任一即触发）
     val enableRecentChatsReference: Boolean = false,
     val messageTemplate: String = "{{ message }}",
     val presetMessages: List<UIMessage> = emptyList(),

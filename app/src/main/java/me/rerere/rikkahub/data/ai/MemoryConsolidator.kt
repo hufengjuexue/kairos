@@ -83,6 +83,7 @@ class MemoryConsolidator(
     private val conversationRepo: ConversationRepository,
     private val consolidationDao: MemoryConsolidationDAO,
     private val settingsStore: SettingsStore,
+    private val memorySkillProvider: () -> String? = { null },
 ) : MemoryConsolidationWorker {
 
     override suspend fun pendingOf(conversation: Conversation): PendingMemoryConversation? =
@@ -98,6 +99,10 @@ class MemoryConsolidator(
                     memoryId = assistant.memoryId,
                     turns = pending.totalTurns,
                     automatic = assistant.autoConsolidateMemory,
+                    minTurnsToAutoDream = assistant.autoConsolidateTurnThreshold.coerceAtLeast(0),
+                    chars = pending.totalChars,
+                    minCharsToAutoDream = assistant.autoConsolidateCharThreshold.coerceAtLeast(0),
+                    displayName = assistant.name,
                 )
             }
         }
@@ -239,6 +244,8 @@ class MemoryConsolidator(
                             files = files,
                             snapshot = beforeSnapshot,
                             conversations = recentConversations,
+                            assistantName = assistants.first().name,
+                            userNickname = settings.displaySetting.userNickname,
                         )
                     )
                 ),
@@ -343,12 +350,15 @@ class MemoryConsolidator(
         if (assistants.isEmpty()) return null
         val assistantIds = assistants.map { it.id }.toSet()
 
+        val assistantById = assistants.associateBy { it.id }
         val batches = conversationIds
             .mapNotNull { conversationRepo.getConversationById(it) }
             .filter { it.assistantId in assistantIds }
             .sortedByDescending { it.updateAt }
             .mapNotNull { conversation ->
-                val pending = loadPendingTurns(conversation)
+                val threshold = assistantById[conversation.assistantId]?.autoConsolidateTurnThreshold ?: MAX_TURNS_PER_CONVERSATION
+                val maxTurns = if (threshold > 0) maxOf(MAX_TURNS_PER_CONVERSATION, threshold) else 100
+                val pending = loadPendingTurns(conversation, maxTurns = maxTurns)
                 if (pending.turns.isEmpty()) null else Batch(conversation, conversation.dialogueMessages(), pending)
             }
             .withinTranscriptBudget()
@@ -373,7 +383,8 @@ class MemoryConsolidator(
     ): MemoryConsolidationRun? {
         val assistantIds = assistants.map { it.id }.toSet()
         val files = memoryRepository.getFiles(memoryId)
-        val hasGraphData = memoryGraphRepository.getSnapshot(memoryId).nodes.isNotEmpty()
+        val graphSnapshot = memoryGraphRepository.getSnapshot(memoryId)
+        val hasGraphData = graphSnapshot.nodes.isNotEmpty()
         // 没有新的轮次时，只有手动清理且记忆库或关系图谱里有东西才值得调用模型
         if (batches.isEmpty() && (!fullReview || (files.isEmpty() && !hasGraphData))) return null
 
@@ -392,7 +403,10 @@ class MemoryConsolidator(
                 sourceConversationId = sourceConversationId,
             ) +
             createMemoryConversationTools(conversationRepo, assistantIds)
-        val systemPrompt = buildMemoryConsolidationPrompt(fullReview)
+        val systemPrompt = buildMemoryConsolidationPrompt(
+            fullReview = fullReview,
+            skillPlaybook = runCatching { memorySkillProvider() }.getOrNull(),
+        )
         // 整次整理的每一步用同一个会话 ID，服务端才能命中前面几步的缓存
         val params = backgroundTextGenerationParams(model, Uuid.random(), reasoningLevel)
         val hooks = object : AgentHooks {
@@ -416,6 +430,9 @@ class MemoryConsolidator(
                         buildMemoryConsolidationInput(
                             files = files,
                             conversations = batches.map { it.input },
+                            graphSnapshot = graphSnapshot,
+                            assistantName = assistants.first().name,
+                            userNickname = settings.displaySetting.userNickname,
                         )
                     )
                 ),
@@ -435,6 +452,16 @@ class MemoryConsolidator(
             batch.pending.consolidatedThrough?.let { advance(batch.conversation.id, it) } == true
         }
 
+        val afterSnapshot = memoryGraphRepository.getSnapshot(memoryId)
+        val beforeNodeIds = graphSnapshot.nodes.map { it.id }.toSet()
+        val beforeEdgeMap = graphSnapshot.edges.associateBy { it.id }
+        val addedNodes = afterSnapshot.nodes.count { it.id !in beforeNodeIds }
+        val addedEdges = afterSnapshot.edges.count { it.id !in beforeEdgeMap }
+        val supersededEdges = afterSnapshot.edges.count { edge ->
+            val old = beforeEdgeMap[edge.id]
+            old != null && old.isCurrent && !edge.isCurrent
+        }
+
         val steps = finished.message.getTools()
         val remaining = memoryRepository.getFiles(memoryId).associateBy { it.path }
         val touched = steps.mapNotNull { it.memoryWritePath() }
@@ -451,11 +478,17 @@ class MemoryConsolidator(
             changedPaths = touched.filter { it in remaining },
             deletedPaths = touched.filterNot { it in remaining },
             titles = touched.mapNotNull { path -> remaining[path]?.let { path to it.title } }.toMap(),
+            addedNodes = addedNodes,
+            addedEdges = addedEdges,
+            supersededEdges = supersededEdges,
             advancedConversations = advanced.map { it.conversation.id }.toSet(),
         )
     }
 
-    private suspend fun loadPendingTurns(conversation: Conversation): PendingMemoryTurns {
+    private suspend fun loadPendingTurns(
+        conversation: Conversation,
+        maxTurns: Int = MAX_TURNS_PER_CONVERSATION,
+    ): PendingMemoryTurns {
         val messages = conversation.dialogueMessages()
         val consolidatedAt = consolidationDao.getConsolidatedAt(conversation.id.toString())
             // 第一次见到这个对话：定下从哪里开始整理并记下来，这之后的轮次一轮都不会被跳过
@@ -464,6 +497,7 @@ class MemoryConsolidator(
             messages = messages,
             updatedAt = conversation.updateAt.toEpochMilli(),
             consolidatedAt = consolidatedAt,
+            maxTurns = maxTurns,
         )
         // 没有新的轮次（比如只是重新生成了回复）也推进进度，免得每次扫描都把它读出来
         if (pending.turns.isEmpty()) pending.consolidatedThrough?.let { advance(conversation.id, it) }
@@ -591,6 +625,8 @@ internal class PendingMemoryTurns(
     val turns: List<MemoryTurn>,
     /** 还没整理的总轮数，不小于 [turns] 的数量 */
     val totalTurns: Int,
+    /** 还没整理的轮次累计正文总字数 */
+    val totalChars: Int = 0,
     /** 整理完 [turns] 后进度应推进到的时间，没有可推进的内容时为 null */
     val consolidatedThrough: Long?,
 )
@@ -662,9 +698,13 @@ internal fun pendingMemoryTurns(
         consolidatedThrough = maxOf(consolidatedThrough, batchEnd)
     }
 
+    val totalChars = pending.sumOf { turn ->
+        turn.messages.sumOf { it.value.toText().trim().length }
+    }
     return PendingMemoryTurns(
         turns = batch,
         totalTurns = pending.size,
+        totalChars = totalChars,
         consolidatedThrough = consolidatedThrough.takeIf { it > consolidatedAt },
     )
 }

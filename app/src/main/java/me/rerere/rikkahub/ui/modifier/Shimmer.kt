@@ -8,10 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
@@ -19,10 +16,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.unit.IntSize
 
 /**
  * 为 Composable 添加 Shimmer 加载效果的 Modifier.
@@ -47,8 +43,6 @@ fun Modifier.shimmer(
         // 如果不处于加载状态，则不应用任何效果
         this
     } else {
-        // 记住组件的尺寸，以便计算渐变
-        var size by remember { mutableStateOf(IntSize.Zero) }
         // 创建无限循环动画
         val transition = rememberInfiniteTransition(label = "ShimmerTransition")
         val translateAnimation = transition.animateFloat(
@@ -70,21 +64,18 @@ fun Modifier.shimmer(
                 backgroundColor  // 结束的背景色
             )
         }
-        // 应用绘制效果
+        // 应用绘制效果（使用 Offscreen 离屏合成与 DrawScope.size，消除首帧闪烁和偶发黑框）
         this
-            .onGloballyPositioned { layoutCoordinates ->
-                // 获取组件的实际尺寸
-                size = layoutCoordinates.size
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
             }
-            .graphicsLayer { alpha = 0.99f } // 开启混合
-            .drawWithContent { // 使用 drawWithContent 获取绘制上下文
-                if (size == IntSize.Zero) {
-                    // 如果尺寸未知，先绘制原始内容
+            .drawWithContent {
+                val width = size.width
+                val height = size.height
+                if (width <= 0f || height <= 0f) {
                     drawContent()
                     return@drawWithContent
                 }
-                val width = size.width.toFloat()
-                val height = size.height.toFloat()
                 // 计算渐变的实际宽度（像素）
                 // 我们需要考虑对角线长度，以确保倾斜时能完全覆盖
                 val diagonal = kotlin.math.sqrt(width * width + height * height)

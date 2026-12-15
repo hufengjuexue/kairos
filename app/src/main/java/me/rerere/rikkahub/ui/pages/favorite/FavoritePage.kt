@@ -99,6 +99,7 @@ fun FavoritePage(vm: FavoriteVM = koinViewModel()) {
                         scope.launch {
                             val entity = vm.getEntityByRefKey(item.refKey) ?: return@launch
                             vm.removeFavorite(item.refKey)
+                            snackbarHostState.currentSnackbarData?.dismiss()
                             val result = snackbarHostState.showSnackbar(
                                 message = favoriteRemovedText,
                                 actionLabel = undoText,

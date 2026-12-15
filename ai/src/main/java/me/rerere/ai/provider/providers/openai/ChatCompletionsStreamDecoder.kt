@@ -98,9 +98,7 @@ internal class ChatCompletionsStreamDecoder(
             ?: MessageRole.ASSISTANT
         val parsedContent = parseChatCompletionsContent(payload["content"])
         val content = parsedContent.text
-        val reasoning = payload["reasoning_content"]?.jsonPrimitiveOrNull?.contentOrNull
-            ?: payload["reasoning"]?.jsonPrimitiveOrNull?.contentOrNull
-            ?: parsedContent.reasoning
+        val reasoning = extractReasoningContent(payload, parsedContent.reasoning)
         val reasoningMetadata = accumulateReasoningDetails(payload["reasoning_details"]?.jsonArrayOrNull)
         val images = payload["images"] as? JsonArray ?: JsonArray(emptyList())
 
@@ -320,4 +318,20 @@ internal class ChatCompletionsStreamDecoder(
         const val RESPONSE_PREFIX_TAG = "response"
         val RESPONSE_PREFIX_REGEX = Regex("(?i)^response(?=\\s|:|$|[\\u4e00-\\u9fff\\u3040-\\u30ff])\\s*:?\\s*")
     }
+}
+
+/**
+ * 兼容 OpenAI 中转站多种推理字段别名：
+ * 优先取首个非空白候选，防止同一分片里空的 `reasoning_content`（或纯换行占位）吞掉 `reasoning` / `reasoningContent`；
+ * 当所有候选均为空白时，再退回首个非空字符串，保留合法的纯换行/缩进流式分片。
+ */
+internal fun extractReasoningContent(payload: JsonObject, fallbackReasoning: String?): String? {
+    val candidates = listOfNotNull(
+        payload["reasoning_content"]?.jsonPrimitiveOrNull?.contentOrNull,
+        payload["reasoning"]?.jsonPrimitiveOrNull?.contentOrNull,
+        payload["reasoningContent"]?.jsonPrimitiveOrNull?.contentOrNull,
+        fallbackReasoning,
+    )
+    return candidates.firstOrNull { it.isNotBlank() }
+        ?: candidates.firstOrNull { it.isNotEmpty() }
 }

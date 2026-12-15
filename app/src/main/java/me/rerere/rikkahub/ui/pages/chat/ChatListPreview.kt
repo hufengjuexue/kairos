@@ -65,6 +65,7 @@ import me.rerere.hugeicons.stroke.SearchRemove
 import me.rerere.hugeicons.stroke.Wrench01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.findArchivedModel
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
@@ -239,7 +240,11 @@ internal fun ChatListPreview(
                     round = round,
                     query = query,
                     assistant = assistant,
-                    model = reply?.let { it.modelId?.let(modelById::get) ?: it.snapshotModel() },
+                    model = reply?.let {
+                        it.modelId?.let(modelById::get)
+                            ?: it.snapshotModel()
+                            ?: settings.findArchivedModel(it.modelId)
+                    },
                     isCurrent = currentIndex in round.firstIndex..round.lastIndex,
                     onClick = { onJumpToMessage(round.firstIndex) },
                     modifier = Modifier.animateItem(),

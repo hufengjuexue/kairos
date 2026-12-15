@@ -33,6 +33,10 @@ data class UIMessage(
     val generationTimeMs: Long? = null,
     // 首内容 token 延迟 TTFT（各步从发出请求到收到首个真实内容 chunk 的累计毫秒数）
     val ttftMs: Long? = null,
+    // 前置向量召回耗时（毫秒），未启用或未触发时为 null
+    val embeddingTimeMs: Long? = null,
+    // 前置决策模型精排耗时（毫秒），未启用或未触发时为 null
+    val decisionTimeMs: Long? = null,
     // 最后一次请求自己的 usage；usage 是多步累计值，看上下文占用和缓存命中要用这个
     val lastUsage: TokenUsage? = null,
     // 这条消息累计请求了多少次模型（多轮工具调用共用同一条消息）

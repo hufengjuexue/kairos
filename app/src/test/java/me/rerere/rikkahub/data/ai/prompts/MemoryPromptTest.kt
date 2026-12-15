@@ -155,4 +155,39 @@ class MemoryPromptTest {
         assertTrue(input.contains("[past] 林知 —[旧状态]→ 旧城之约"))
         assertTrue(input.contains("(no recent conversations)"))
     }
+
+    @Test
+    fun `auto dream prompt and input include RP guidance participants and current graph snapshot`() {
+        val prompt = buildMemoryConsolidationPrompt(fullReview = false)
+        assertTrue(prompt.contains("roleplay (RP)"))
+        assertTrue(prompt.contains("<current_graph>"))
+        assertTrue(prompt.contains("<participants>"))
+        assertTrue(prompt.contains("supersede_edge_ids"))
+
+        val node = MemoryGraphNode(id = "n1", assistantId = "a1", type = GraphNodeType.CHARACTER, name = "温既白", nameNormalized = "温既白")
+        val input = buildMemoryConsolidationInput(
+            files = listOf(core),
+            conversations = emptyList(),
+            graphSnapshot = MemoryGraphSnapshot(nodes = listOf(node), edges = emptyList()),
+            assistantName = "温既白",
+            userNickname = "阿远",
+        )
+        assertTrue(input.contains("<participants>"))
+        assertTrue(input.contains("Assistant / character name: 温既白"))
+        assertTrue(input.contains("User nickname: 阿远"))
+        assertTrue(input.contains("<current_graph>"))
+        assertTrue(input.contains("[character] 温既白"))
+        assertTrue(input.endsWith("(no new conversation turns)"))
+    }
+
+    @Test
+    fun `auto dream embeds active memory skill playbook when provided`() {
+        val prompt = buildMemoryConsolidationPrompt(
+            fullReview = false,
+            skillPlaybook = "# 当前对话记忆总结\n## 单次事件的固化风险",
+        )
+        assertTrue(prompt.contains("<memory_skill_playbook>"))
+        assertTrue(prompt.contains("单次事件的固化风险"))
+        assertTrue(prompt.contains("</memory_skill_playbook>"))
+    }
 }

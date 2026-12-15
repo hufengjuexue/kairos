@@ -59,6 +59,24 @@ class SkillManager(
 
     fun findSkill(name: String): SkillMetadata? = listSkills().firstOrNull { it.name == name }
 
+    /**
+     * 读取指定技能的 SKILL.md 正文（自动剥离 YAML frontmatter；用户同名技能优先于内置技能）。
+     */
+    fun readSkillBody(name: String): String? {
+        val skill = findSkill(name) ?: return null
+        val raw = runCatching { skill.skillDir.resolve("SKILL.md").readText() }.getOrNull() ?: return null
+        return stripSkillFrontmatter(raw).trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun stripSkillFrontmatter(raw: String): String {
+        val trimmed = raw.trimStart('\uFEFF')
+        if (!trimmed.startsWith("---")) return trimmed
+        val lines = trimmed.lines()
+        val endIndex = lines.drop(1).indexOfFirst { it.trim() == "---" }
+        if (endIndex == -1) return trimmed
+        return lines.drop(endIndex + 2).joinToString("\n")
+    }
+
     private fun listBuiltinSkills(): List<SkillMetadata> {
         ensureBuiltinSkillsExtracted()
         return listSkillsIn(getBuiltinSkillsDir(), builtin = true)

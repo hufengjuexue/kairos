@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -81,5 +82,22 @@ class MemoryGraphTest {
         assertTrue("e2" in visitedEdgeIds)
         assertTrue("e3" in visitedEdgeIds)
         assertTrue("e1" !in visitedEdgeIds)
+    }
+
+    @Test
+    fun `entity name guard unwraps paired quotes blocks pronouns and dates and keeps RP honorifics`() {
+        assertEquals("温既白", MemoryGraphSnapshot.sanitizeEntityName("「温既白」"))
+        assertEquals("旧城之约", MemoryGraphSnapshot.sanitizeEntityName("《旧城之约》"))
+
+        assertTrue(MemoryGraphSnapshot.isDisallowedEntityName("我"))
+        assertTrue(MemoryGraphSnapshot.isDisallowedEntityName("对方"))
+        assertTrue(MemoryGraphSnapshot.isDisallowedEntityName("User"))
+        assertTrue(MemoryGraphSnapshot.isDisallowedEntityName("今天"))
+        assertTrue(MemoryGraphSnapshot.isDisallowedEntityName("2026-12-15"))
+        assertTrue(MemoryGraphSnapshot.isDisallowedEntityName("12月15日"))
+
+        assertFalse(MemoryGraphSnapshot.isDisallowedEntityName("温既白"))
+        assertFalse(MemoryGraphSnapshot.isDisallowedEntityName("主人"))
+        assertFalse(MemoryGraphSnapshot.isDisallowedEntityName("我爱我家"))
     }
 }

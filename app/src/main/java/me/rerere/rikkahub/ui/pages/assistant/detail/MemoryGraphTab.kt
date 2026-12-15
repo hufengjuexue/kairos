@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -47,7 +48,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -70,6 +74,7 @@ import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.ChartScatter
 import me.rerere.hugeicons.stroke.Clock01
 import me.rerere.hugeicons.stroke.Delete01
+import me.rerere.hugeicons.stroke.GitFork
 import me.rerere.hugeicons.stroke.PencilEdit01
 import me.rerere.hugeicons.stroke.Refresh03
 import me.rerere.hugeicons.stroke.Search01
@@ -93,6 +98,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -133,6 +139,7 @@ fun MemoryGraphTab(
     onRestoreEdge: (edgeId: String) -> Unit,
     onDeleteEdge: (edgeId: String) -> Unit,
     onDeleteNode: (nodeId: String) -> Unit,
+    onMergeNodes: (sourceNodeId: String, targetNodeId: String) -> Unit = { _, _ -> },
     onOpenSettings: () -> Unit,
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -142,6 +149,7 @@ fun MemoryGraphTab(
     var pendingDeleteNode by remember { mutableStateOf<MemoryGraphNode?>(null) }
     var pendingDeleteEdge by remember { mutableStateOf<MemoryGraphEdge?>(null) }
     var editingNode by remember { mutableStateOf<MemoryGraphNode?>(null) }
+    var mergingNode by remember { mutableStateOf<MemoryGraphNode?>(null) }
     var editingEdge by remember { mutableStateOf<MemoryGraphEdge?>(null) }
     var prefillFromNode by remember { mutableStateOf<MemoryGraphNode?>(null) }
 
@@ -356,6 +364,11 @@ fun MemoryGraphTab(
                 onToggleHistorical = { showHistoricalSection = !showHistoricalSection },
                 onAddRelationFromNode = { prefillFromNode = selectedNode },
                 onEditNode = { editingNode = selectedNode },
+                onMergeNode = if (snapshot.nodes.size >= 2) {
+                    { mergingNode = selectedNode }
+                } else {
+                    null
+                },
                 onEditEdge = { editingEdge = it },
                 onSupersedeEdge = onSupersedeEdge,
                 onRestoreEdge = onRestoreEdge,
@@ -363,6 +376,26 @@ fun MemoryGraphTab(
                 onDeleteNode = { pendingDeleteNode = selectedNode },
                 onSelectRelatedNode = { selectedNodeId = it },
             )
+        }
+
+        mergingNode?.let { source ->
+            val candidates = remember(snapshot.nodes, source.id) {
+                snapshot.nodes.filter { it.id != source.id }
+            }
+            if (candidates.isNotEmpty()) {
+                MergeGraphNodeDialog(
+                    sourceNode = source,
+                    candidates = candidates,
+                    onDismiss = { mergingNode = null },
+                    onConfirm = { target ->
+                        onMergeNodes(source.id, target.id)
+                        selectedNodeId = target.id
+                        mergingNode = null
+                    },
+                )
+            } else {
+                mergingNode = null
+            }
         }
 
         // 实体目录列表
@@ -540,7 +573,7 @@ private fun GraphNetworkCanvasCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(270.dp)
+                .height(320.dp)
                 .background(surfaceColor),
         ) {
             Canvas(
@@ -549,7 +582,7 @@ private fun GraphNetworkCanvasCard(
                     .onSizeChanged { canvasSize = it }
                     .pointerInput(positions) {
                         detectTransformGestures { _, pan, gestureZoom, _ ->
-                            val nextZoom = (zoom * gestureZoom).coerceIn(0.55f, 2.8f)
+                            val nextZoom = (zoom * gestureZoom).coerceIn(0.45f, 3.0f)
                             zoom = nextZoom
                             panOffset += pan
                         }
@@ -574,36 +607,132 @@ private fun GraphNetworkCanvasCard(
                 val center = Offset(size.width / 2f, size.height / 2f)
                 fun toScreen(world: Offset): Offset = center + panOffset + (world - center) * zoom
 
-                // 绘制当前生效的关系边与方向箭头
+                val occupiedRects = mutableListOf<Rect>()
+                val pillBg = surfaceColor.copy(alpha = 0.88f)
+                val pillCorner = CornerRadius(6f, 6f)
+
+                fun tryReserveRect(rect: Rect, padding: Float = 3f): Boolean {
+                    val inflated = Rect(
+                        left = rect.left - padding,
+                        top = rect.top - padding,
+                        right = rect.right + padding,
+                        bottom = rect.bottom + padding,
+                    )
+                    if (occupiedRects.any { it.overlaps(inflated) }) return false
+                    occupiedRects += inflated
+                    return true
+                }
+
+                // 预先把所有节点圆区域记为禁放区，防止标签压到圆点本体
+                val nodeScreenPos = HashMap<String, Offset>(nodes.size)
+                val nodeRadii = HashMap<String, Float>(nodes.size)
+                nodes.forEach { node ->
+                    val pos = positions[node.id]?.let(::toScreen) ?: return@forEach
+                    val isSelected = node.id == selectedNodeId
+                    val radius = if (isSelected) (22f * zoom).coerceIn(16f, 32f) else (16f * zoom).coerceIn(11f, 26f)
+                    nodeScreenPos[node.id] = pos
+                    nodeRadii[node.id] = radius
+                    occupiedRects += Rect(
+                        left = pos.x - radius - 2f,
+                        top = pos.y - radius - 2f,
+                        right = pos.x + radius + 2f,
+                        bottom = pos.y + radius + 2f,
+                    )
+                }
+
+                // 统计同对节点之间的并行边数量，用于法线错开避免重线和叠字
+                val pairCounts = HashMap<Pair<String, String>, Int>()
+                val pairSeen = HashMap<Pair<String, String>, Int>()
                 edges.forEach { edge ->
-                    val p1 = positions[edge.fromId]?.let(::toScreen) ?: return@forEach
-                    val p2 = positions[edge.toId]?.let(::toScreen) ?: return@forEach
+                    val key = if (edge.fromId <= edge.toId) edge.fromId to edge.toId else edge.toId to edge.fromId
+                    pairCounts[key] = (pairCounts[key] ?: 0) + 1
+                }
+
+                data class PendingEdgeLabel(
+                    val text: String,
+                    val anchor: Offset,
+                    val normal: Offset,
+                    val highlighted: Boolean,
+                )
+                val pendingEdgeLabels = mutableListOf<PendingEdgeLabel>()
+
+                // 1. 绘制当前生效的关系边与方向箭头（并行边自动法线错开）
+                edges.forEach { edge ->
+                    val p1 = nodeScreenPos[edge.fromId] ?: return@forEach
+                    val p2 = nodeScreenPos[edge.toId] ?: return@forEach
                     val isHighlighted = selectedNodeId == null ||
                         edge.fromId == selectedNodeId ||
                         edge.toId == selectedNodeId
-                    val edgeAlpha = if (isHighlighted) 0.72f else 0.16f
+                    val edgeAlpha = if (isHighlighted) 0.72f else 0.14f
                     val edgeColor = if (selectedNodeId != null && isHighlighted) {
                         primaryColor.copy(alpha = edgeAlpha)
                     } else {
                         onSurfaceColor.copy(alpha = edgeAlpha)
                     }
-                    drawLine(
-                        color = edgeColor,
-                        start = p1,
-                        end = p2,
-                        strokeWidth = if (selectedNodeId != null && isHighlighted) 3f else 2f,
-                    )
 
                     val dx = p2.x - p1.x
                     val dy = p2.y - p1.y
                     val dist = hypot(dx, dy)
+                    if (dist <= 8f) return@forEach
+
+                    val ux = dx / dist
+                    val uy = dy / dist
+                    val nx = -uy
+                    val ny = ux
+
+                    val pairKey = if (edge.fromId <= edge.toId) edge.fromId to edge.toId else edge.toId to edge.fromId
+                    val totalParallel = pairCounts[pairKey] ?: 1
+                    val parallelIndex = pairSeen[pairKey] ?: 0
+                    pairSeen[pairKey] = parallelIndex + 1
+                    val curveOffset = if (totalParallel > 1) {
+                        (parallelIndex - (totalParallel - 1) / 2f) * 26f * zoom.coerceIn(0.75f, 1.4f)
+                    } else {
+                        0f
+                    }
+                    val mid = Offset((p1.x + p2.x) / 2f, (p1.y + p2.y) / 2f)
+                    val control = Offset(mid.x + nx * curveOffset, mid.y + ny * curveOffset)
+                    val labelAnchor = Offset(mid.x + nx * (curveOffset * 0.5f), mid.y + ny * (curveOffset * 0.5f))
+
+                    val strokeWidth = if (selectedNodeId != null && isHighlighted) 3f else 2f
+                    if (curveOffset == 0f) {
+                        drawLine(
+                            color = edgeColor,
+                            start = p1,
+                            end = p2,
+                            strokeWidth = strokeWidth,
+                        )
+                    } else {
+                        val curvePath = Path().apply {
+                            moveTo(p1.x, p1.y)
+                            quadraticTo(control.x, control.y, p2.x, p2.y)
+                        }
+                        drawPath(
+                            path = curvePath,
+                            color = edgeColor,
+                            style = Stroke(width = strokeWidth),
+                        )
+                    }
+
                     if (dist > 36f) {
-                        val nodeRadius = (20f * zoom).coerceIn(14f, 30f)
-                        val ux = dx / dist
-                        val uy = dy / dist
-                        val tip = Offset(p2.x - ux * (nodeRadius + 4f), p2.y - uy * (nodeRadius + 4f))
-                        val angle = atan2(uy, ux)
-                        val arrowLen = 11f
+                        val targetRadius = nodeRadii[edge.toId] ?: 16f
+                        val tangentX = if (curveOffset == 0f) ux else {
+                            val tx = p2.x - control.x
+                            val ty = p2.y - control.y
+                            val td = max(1f, hypot(tx, ty))
+                            tx / td
+                        }
+                        val tangentY = if (curveOffset == 0f) uy else {
+                            val tx = p2.x - control.x
+                            val ty = p2.y - control.y
+                            val td = max(1f, hypot(tx, ty))
+                            ty / td
+                        }
+                        val tip = Offset(
+                            p2.x - tangentX * (targetRadius + 4f),
+                            p2.y - tangentY * (targetRadius + 4f),
+                        )
+                        val angle = atan2(tangentY, tangentX)
+                        val arrowLen = 10f
                         val wing1 = Offset(
                             tip.x - arrowLen * cos(angle - 0.45f),
                             tip.y - arrowLen * sin(angle - 0.45f),
@@ -620,27 +749,35 @@ private fun GraphNetworkCanvasCard(
                         }
                         drawPath(arrowPath, color = edgeColor)
 
-                        if (isHighlighted && edges.size <= 36) {
-                            val mid = Offset((p1.x + p2.x) / 2f, (p1.y + p2.y) / 2f)
-                            val measured = textMeasurer.measure(
+                        val showEdgeLabel = isHighlighted &&
+                            dist > 82f &&
+                            (selectedNodeId != null || edges.size <= 16)
+                        if (showEdgeLabel) {
+                            pendingEdgeLabels += PendingEdgeLabel(
                                 text = edge.relation.take(10),
-                                style = edgeLabelStyle,
-                                maxLines = 1,
-                            )
-                            drawText(
-                                textLayoutResult = measured,
-                                topLeft = Offset(
-                                    mid.x - measured.size.width / 2f,
-                                    mid.y - measured.size.height / 2f,
-                                ),
+                                anchor = labelAnchor,
+                                normal = Offset(nx, ny),
+                                highlighted = selectedNodeId != null && isHighlighted,
                             )
                         }
                     }
                 }
 
-                // 绘制节点与名称标签
+                // 2. 先画全部节点圆点，再按优先级避让绘制节点名称（选中/相连优先）
+                val orderedNodes = nodes.sortedByDescending { node ->
+                    when {
+                        node.id == selectedNodeId -> 2
+                        selectedNodeId != null && edges.any {
+                            (it.fromId == selectedNodeId && it.toId == node.id) ||
+                                (it.toId == selectedNodeId && it.fromId == node.id)
+                        } -> 1
+                        else -> 0
+                    }
+                }
+
                 nodes.forEach { node ->
-                    val pos = positions[node.id]?.let(::toScreen) ?: return@forEach
+                    val pos = nodeScreenPos[node.id] ?: return@forEach
+                    val radius = nodeRadii[node.id] ?: 16f
                     val baseColor = nodeTypeColor(node.type)
                     val isSelected = node.id == selectedNodeId
                     val isConnected = selectedNodeId == null || isSelected || edges.any {
@@ -648,7 +785,6 @@ private fun GraphNetworkCanvasCard(
                             (it.toId == selectedNodeId && it.fromId == node.id)
                     }
                     val alpha = if (isConnected) 1f else 0.35f
-                    val radius = if (isSelected) (24f * zoom).coerceIn(18f, 34f) else (18f * zoom).coerceIn(12f, 28f)
 
                     if (isSelected) {
                         drawCircle(
@@ -673,19 +809,104 @@ private fun GraphNetworkCanvasCard(
                         radius = radius - 2f,
                         center = pos,
                     )
+                }
 
+                orderedNodes.forEach { node ->
+                    val pos = nodeScreenPos[node.id] ?: return@forEach
+                    val radius = nodeRadii[node.id] ?: 16f
+                    val isSelected = node.id == selectedNodeId
+                    val isConnected = selectedNodeId == null || isSelected || edges.any {
+                        (it.fromId == selectedNodeId && it.toId == node.id) ||
+                            (it.toId == selectedNodeId && it.fromId == node.id)
+                    }
+                    val alpha = if (isConnected) 1f else 0.38f
                     val measured = textMeasurer.measure(
-                        text = node.name.take(12),
-                        style = labelStyle.copy(color = onSurfaceColor.copy(alpha = alpha)),
+                        text = node.name.take(10),
+                        style = labelStyle.copy(
+                            color = onSurfaceColor.copy(alpha = alpha),
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
                         maxLines = 1,
                     )
-                    drawText(
-                        textLayoutResult = measured,
-                        topLeft = Offset(
-                            pos.x - measured.size.width / 2f,
-                            pos.y + radius + 4f,
-                        ),
+                    val tw = measured.size.width.toFloat()
+                    val th = measured.size.height.toFloat()
+                    val padH = 5f
+                    val padV = 2f
+
+                    // 下 -> 上 -> 右 -> 左依次寻找不与其他节点/文字重叠的落位
+                    val candidateTopLefts = listOf(
+                        Offset(pos.x - tw / 2f, pos.y + radius + 5f),
+                        Offset(pos.x - tw / 2f, pos.y - radius - th - 5f),
+                        Offset(pos.x + radius + 6f, pos.y - th / 2f),
+                        Offset(pos.x - radius - tw - 6f, pos.y - th / 2f),
                     )
+                    var chosen: Offset? = null
+                    for (cand in candidateTopLefts) {
+                        val rect = Rect(
+                            left = cand.x - padH,
+                            top = cand.y - padV,
+                            right = cand.x + tw + padH,
+                            bottom = cand.y + th + padV,
+                        )
+                        if (tryReserveRect(rect, padding = 2f)) {
+                            chosen = cand
+                            break
+                        }
+                    }
+                    // 选中节点必显示；其余节点如果四周实在太挤则仅在缩放放大后展示，彻底消灭叠字
+                    val finalPos = chosen ?: if (isSelected) candidateTopLefts.first() else null
+                    if (finalPos != null) {
+                        drawRoundRect(
+                            color = pillBg,
+                            topLeft = Offset(finalPos.x - padH, finalPos.y - padV),
+                            size = Size(tw + padH * 2f, th + padV * 2f),
+                            cornerRadius = pillCorner,
+                        )
+                        drawText(
+                            textLayoutResult = measured,
+                            topLeft = finalPos,
+                        )
+                    }
+                }
+
+                // 3. 避让绘制关系边标签（绝不压盖节点名或其他边标签）
+                pendingEdgeLabels.forEach { label ->
+                    val measured = textMeasurer.measure(
+                        text = label.text,
+                        style = edgeLabelStyle.copy(
+                            color = if (label.highlighted) primaryColor else onSurfaceColor.copy(alpha = 0.78f),
+                        ),
+                        maxLines = 1,
+                    )
+                    val tw = measured.size.width.toFloat()
+                    val th = measured.size.height.toFloat()
+                    val padH = 4f
+                    val padV = 1.5f
+                    val shifts = listOf(0f, 14f, -14f, 26f, -26f)
+                    for (shift in shifts) {
+                        val cxLabel = label.anchor.x + label.normal.x * shift
+                        val cyLabel = label.anchor.y + label.normal.y * shift
+                        val tl = Offset(cxLabel - tw / 2f, cyLabel - th / 2f)
+                        val rect = Rect(
+                            left = tl.x - padH,
+                            top = tl.y - padV,
+                            right = tl.x + tw + padH,
+                            bottom = tl.y + th + padV,
+                        )
+                        if (tryReserveRect(rect, padding = 2f)) {
+                            drawRoundRect(
+                                color = pillBg,
+                                topLeft = Offset(tl.x - padH, tl.y - padV),
+                                size = Size(tw + padH * 2f, th + padV * 2f),
+                                cornerRadius = pillCorner,
+                            )
+                            drawText(
+                                textLayoutResult = measured,
+                                topLeft = tl,
+                            )
+                            break
+                        }
+                    }
                 }
             }
 
@@ -729,6 +950,7 @@ private fun SelectedNodeTimelineCard(
     onToggleHistorical: () -> Unit,
     onAddRelationFromNode: () -> Unit,
     onEditNode: () -> Unit,
+    onMergeNode: (() -> Unit)? = null,
     onEditEdge: (MemoryGraphEdge) -> Unit,
     onSupersedeEdge: (String) -> Unit,
     onRestoreEdge: (String) -> Unit,
@@ -801,6 +1023,14 @@ private fun SelectedNodeTimelineCard(
                             imageVector = HugeIcons.PencilEdit01,
                             contentDescription = stringResource(R.string.assistant_page_graph_edit_node),
                         )
+                    }
+                    if (onMergeNode != null) {
+                        IconButton(onClick = onMergeNode) {
+                            Icon(
+                                imageVector = HugeIcons.GitFork,
+                                contentDescription = stringResource(R.string.assistant_page_graph_merge_node),
+                            )
+                        }
                     }
                     IconButton(onClick = onAddRelationFromNode) {
                         Icon(
@@ -1294,10 +1524,18 @@ private fun computeGraphLayout(
     val cy = height / 2f
     if (nodes.size == 1) return mapOf(nodes.first().id to Offset(cx, cy))
 
-    val padX = 56f.coerceAtMost(width * 0.2f)
-    val padY = 48f.coerceAtMost(height * 0.2f)
-    val rx = (width - padX * 2f) * 0.36f
-    val ry = (height - padY * 2f) * 0.36f
+    // 节点多时自动按平方根舒展世界坐标，避免强行挤在有限画布里导致文字重叠
+    val spread = max(1f, sqrt(nodes.size / 6f))
+    val worldWidth = width * spread
+    val worldHeight = height * spread
+    val padX = 72f.coerceAtMost(width * 0.22f)
+    val padY = 58f.coerceAtMost(height * 0.22f)
+    val minX = cx - worldWidth / 2f + padX
+    val maxX = cx + worldWidth / 2f - padX
+    val minY = cy - worldHeight / 2f + padY
+    val maxY = cy + worldHeight / 2f - padY
+    val rx = (worldWidth - padX * 2f) * 0.40f
+    val ry = (worldHeight - padY * 2f) * 0.40f
 
     val posX = FloatArray(nodes.size)
     val posY = FloatArray(nodes.size)
@@ -1316,23 +1554,34 @@ private fun computeGraphLayout(
         if (a != b) a to b else null
     }
 
-    val idealLen = min(width, height) * 0.32f
+    val idealLen = max(140f, min(worldWidth, worldHeight) * 0.34f)
+    val minDx = 128f
+    val minDy = 84f
     val dispX = FloatArray(nodes.size)
     val dispY = FloatArray(nodes.size)
 
-    repeat(48) { step ->
+    repeat(64) { step ->
         dispX.fill(0f)
         dispY.fill(0f)
-        val temp = (1f - step / 48f) * 18f + 2f
+        val temp = (1f - step / 64f) * 22f + 2f
 
         for (i in nodes.indices) {
             for (j in i + 1 until nodes.size) {
                 val dx = posX[i] - posX[j]
                 val dy = posY[i] - posY[j]
                 val dist = max(12f, hypot(dx, dy))
-                val rep = (idealLen * idealLen) / (dist * 1.4f)
-                val fx = (dx / dist) * rep * 0.08f
-                val fy = (dy / dist) * rep * 0.08f
+                val rep = (idealLen * idealLen) / (dist * 1.15f)
+                var fx = (dx / dist) * rep * 0.10f
+                var fy = (dy / dist) * rep * 0.10f
+                // 节点矩形防重叠强斥力（预留水平名称胶囊宽度）
+                val adx = kotlin.math.abs(dx)
+                val ady = kotlin.math.abs(dy)
+                if (adx < minDx && ady < minDy) {
+                    val pushX = (minDx - adx) * 0.45f * if (dx >= 0f) 1f else -1f
+                    val pushY = (minDy - ady) * 0.45f * if (dy >= 0f) 1f else -1f
+                    fx += pushX
+                    fy += pushY
+                }
                 dispX[i] += fx
                 dispY[i] += fy
                 dispX[j] -= fx
@@ -1344,7 +1593,7 @@ private fun computeGraphLayout(
             val dx = posX[a] - posX[b]
             val dy = posY[a] - posY[b]
             val dist = max(12f, hypot(dx, dy))
-            val attr = (dist - idealLen) * 0.14f
+            val attr = (dist - idealLen) * 0.12f
             val fx = (dx / dist) * attr
             val fy = (dy / dist) * attr
             dispX[a] -= fx
@@ -1354,13 +1603,12 @@ private fun computeGraphLayout(
         }
 
         for (i in nodes.indices) {
-            // 轻微向中心拉力避免飘散
-            dispX[i] += (cx - posX[i]) * 0.03f
-            dispY[i] += (cy - posY[i]) * 0.03f
+            dispX[i] += (cx - posX[i]) * 0.02f
+            dispY[i] += (cy - posY[i]) * 0.02f
             val mag = max(1f, hypot(dispX[i], dispY[i]))
             val clamp = min(mag, temp)
-            posX[i] = (posX[i] + (dispX[i] / mag) * clamp).coerceIn(padX, width - padX)
-            posY[i] = (posY[i] + (dispY[i] / mag) * clamp).coerceIn(padY, height - padY)
+            posX[i] = (posX[i] + (dispX[i] / mag) * clamp).coerceIn(minX, maxX)
+            posY[i] = (posY[i] + (dispY[i] / mag) * clamp).coerceIn(minY, maxY)
         }
     }
 
@@ -1369,6 +1617,91 @@ private fun computeGraphLayout(
             put(node.id, Offset(posX[idx], posY[idx]))
         }
     }
+}
+
+@Composable
+private fun MergeGraphNodeDialog(
+    sourceNode: MemoryGraphNode,
+    candidates: List<MemoryGraphNode>,
+    onDismiss: () -> Unit,
+    onConfirm: (MemoryGraphNode) -> Unit,
+) {
+    var selectedTargetId by remember(candidates) { mutableStateOf(candidates.firstOrNull()?.id) }
+    val selectedTarget = candidates.firstOrNull { it.id == selectedTargetId }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.assistant_page_graph_merge_node_title, sourceNode.name)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.assistant_page_graph_merge_node_desc, sourceNode.name),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                candidates.forEach { candidate ->
+                    val isSelected = candidate.id == selectedTargetId
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { selectedTargetId = candidate.id },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(nodeTypeColor(candidate.type))
+                            )
+                            Text(
+                                text = candidate.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = nodeTypeLabel(candidate.type),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = selectedTarget != null,
+                onClick = { selectedTarget?.let(onConfirm) },
+            ) {
+                Text(stringResource(R.string.confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        },
+    )
 }
 
 /** 独立关系图谱手动同步卡片：与记忆页「整理记忆」样式一致，但仅读取记忆库/对话、绝不改写记忆文件 */

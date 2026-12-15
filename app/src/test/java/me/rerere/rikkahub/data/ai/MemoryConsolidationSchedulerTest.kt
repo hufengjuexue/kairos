@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -56,8 +57,23 @@ class MemoryConsolidationSchedulerTest {
         // 进度写不进去：整理完对话还是待整理
         var stuck = false
 
+        // 可选累计轮次/字数门槛（默认关闭保持兼容既有单测）
+        var minTurnsToAutoDream = 1
+        var minCharsToAutoDream = 0
+        val pendingChars = mutableMapOf<Uuid, Int>()
+        var displayName = ""
+
         private fun item(id: Uuid, turns: Int) =
-            PendingMemoryConversation(id, memoryIdOf[id] ?: memoryId, turns, automatic = id !in manual)
+            PendingMemoryConversation(
+                conversationId = id,
+                memoryId = memoryIdOf[id] ?: memoryId,
+                turns = turns,
+                automatic = id !in manual,
+                minTurnsToAutoDream = minTurnsToAutoDream,
+                chars = pendingChars[id] ?: 0,
+                minCharsToAutoDream = minCharsToAutoDream,
+                displayName = displayName,
+            )
 
         override suspend fun pendingOf(conversation: Conversation) =
             pending[conversation.id]?.let { item(conversation.id, it) }
@@ -632,5 +648,87 @@ class MemoryConsolidationSchedulerTest {
         scheduler.undoLastGraphSync(memoryId)
         runCurrent()
         assertEquals(1, worker.restoredSnapshots.size)
+    }
+
+    @Test
+    fun `threshold gate blocks premature idle leave and background triggers and emits foreground dream events once met`() = runTest {
+        worker.minTurnsToAutoDream = 15
+        worker.displayName = "温既白"
+        val scheduler = scheduler()
+        val events = mutableListOf<MemoryDreamEvent>()
+        val collectJob = backgroundScope.launch {
+            scheduler.dreamEvents.collect { events += it }
+        }
+        runCurrent()
+
+        // 未满 15 轮：无论停 2 分钟、离开对话还是切到后台，一律不偷跑
+        scheduler.finishTurn(chat, pendingTurns = 14)
+        advanceTimeBy(5.minutes)
+        scheduler.onConversationLeft(chat.id)
+        scheduler.onAppHidden()
+        runCurrent()
+        assertTrue(worker.calls.isEmpty())
+        assertTrue(events.isEmpty())
+        assertEquals(14, scheduler.statusOf(memoryId).first().pendingTurns)
+
+        // 累计满 15 轮：立刻自动启动并向前台广播开始与完成事件
+        scheduler.finishTurn(chat, pendingTurns = 15)
+        runCurrent()
+        assertEquals(1, worker.calls.size)
+        assertEquals(2, events.size)
+        val started = events[0] as MemoryDreamEvent.Started
+        assertEquals("温既白", started.displayName)
+        assertEquals(15, started.pendingTurns)
+        assertTrue(started.automatic)
+        val finished = events[1] as MemoryDreamEvent.Finished
+        assertEquals("温既白", finished.displayName)
+        assertTrue(finished.automatic)
+        assertTrue(finished.run.hasChanges)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `character threshold triggers auto dream for long-form RP even before turn threshold is reached`() = runTest {
+        worker.minTurnsToAutoDream = 50
+        worker.minCharsToAutoDream = 30_000
+        worker.displayName = "温既白"
+        val scheduler = scheduler()
+
+        // 10 轮但只有 25,000 字：双门槛均未达标，绝不偷跑
+        worker.pendingChars[chat.id] = 25_000
+        scheduler.finishTurn(chat, pendingTurns = 10)
+        advanceTimeBy(5.minutes)
+        scheduler.onAppHidden()
+        runCurrent()
+        assertTrue(worker.calls.isEmpty())
+        assertEquals(25_000, scheduler.statusOf(memoryId).first().pendingChars)
+
+        // 第 12 轮正文累计达到 31,000 字：字数达标，立刻触发自动做梦
+        worker.pendingChars[chat.id] = 31_000
+        scheduler.finishTurn(chat, pendingTurns = 12)
+        runCurrent()
+        assertEquals(1, worker.calls.size)
+    }
+
+    @Test
+    fun `char-only mode with turn threshold set to zero ignores turn count and triggers only on char count`() = runTest {
+        worker.minTurnsToAutoDream = 0
+        worker.minCharsToAutoDream = 30_000
+        val scheduler = scheduler()
+
+        // 哪怕聊满 80 轮，只要字数没到 30,000 就不触发
+        worker.pendingChars[chat.id] = 12_000
+        scheduler.finishTurn(chat, pendingTurns = 80)
+        advanceTimeBy(5.minutes)
+        scheduler.onAppHidden()
+        runCurrent()
+        assertTrue(worker.calls.isEmpty())
+
+        // 字数到达 30,000 立刻触发
+        worker.pendingChars[chat.id] = 30_000
+        scheduler.finishTurn(chat, pendingTurns = 81)
+        runCurrent()
+        assertEquals(1, worker.calls.size)
     }
 }

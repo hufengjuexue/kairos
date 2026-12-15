@@ -1,17 +1,17 @@
 {
-  "version": "1.6.0",
-  "versionCode": 220,
-  "publishedAt": "2026-12-12T13:12:00Z",
-  "changelog": "Kairos v1.6.0（RikkaHub 3.4.0 无广告同步 · 全链路抗截断 · 图谱 2-hop 召回与可控整理技能 · 角色专属音色）：\n\n1. 【全链路抗截断引擎】透传底层 finishReason 并在截断/断流/策略拦截消息底部展示状态胶囊；支持最后一条助手消息一键原地「续写（▶）」及编辑删尾后重续（不产生多余用户气泡、100% 保护前缀缓存）；内置后缀-前缀重叠去重拼接；撞 MAX_TOKENS 或中途断流（已输出 ≥40 字）自动保底检查点并无感接力续写，Google 流式通道新增 30 秒流中防卡死看门狗。\n2. 【时序关系图谱盘活 + 显式整理技能解绑】关系图谱接入尾部自动召回与 Decision 精排，支持实体/别名匹配、2-hop 活跃关联脉络、未解约定（VOW）优先排序以及「现行生效 / 历史已撤销」强隔离防精分；新增可自由开关且默认开启的内置技能 `current-conversation-memory`（同步维护冷热 Markdown 与图谱演变），并将新角色后台自动做梦默认关闭。\n3. 【角色专属 TTS 音色与朗读净化】助手详情页支持独立绑定专属 TTS 音色（留空跟随全局），切角色自动切声线；朗读自动剥离残留星号/波浪线/分割线。\n4. 【同步上游 RikkaHub 3.4.0（纯净去广告）】合入 IM 模式首页开关（并补齐 IM 模式下「查看提示词」与「玩家人设」入口）、用量详情底部 Sheet、Custom JS 大文本防卡死、TalkBack 中文无障碍修复；彻底剔除上游商业推广提供商；Room 数据库平滑升级至 v36 并对齐 RikkaHub 3.4.0（v35）双向备份兼容。",
+  "version": "1.7.0",
+  "versionCode": 223,
+  "publishedAt": "2026-12-15T10:00:00Z",
+  "changelog": "Kairos v1.7.0（三模型全链路耗时透明 · 消息操作栏自由定制 · 双星实用小工具箱 · 自动做梦与图谱进化 · 历史模型名永久归档）：\n\n1. 【三模型接力耗时彻底去黑盒】发消息后加载条实时切换显示「向量召回中… → 决策精排中… → 等待主模型响应…」；每轮实测的向量检索与决策精排耗时永久写入消息，「用量 → 耗时拆解」升级为「向量检索 / 决策精排 / 主模型首字 / 流式生成」四段彩色进度条与毫秒精度（吐字速度不受前置耗时干扰）。\n2. 【用量面板修复与会话累计】修复多步调用时底部 Sheet 撑满全屏、下滑卡顿抖动及字数副标题遮挡问题；新增「本会话累计」Token 消耗总览卡片。\n3. 【消息操作栏与三个点菜单自由编辑】点任意消息「三个点」→「自定义操作栏与菜单」，可将全部 12 项操作在「快捷操作栏（三个点前）↔ 三个点菜单内 ↔ 已隐藏」间自由移位、排序并实时预览，支持一键恢复默认，删除按钮外露自动弹二次确认防误触。\n4. 【左下角双星实用小工具箱】新增「上下文构成透视」（按系统设定 / 记忆与图谱 / 历史对话 / 工具与附件四块占比拆解，并展示 Prompt Cache 前缀稳定度）与「纯剧本阅读与导出」（一键剥离思考链与工具调用，支持切换角色名与用户发言、沉浸阅读及一键复制/分享），保留「查看发送的提示词」。\n5. 【自动做梦（Auto Dream）与关系图谱 RP 升级】自动做梦与 `current-conversation-memory` 技能规则对齐，同步整理冷热 Markdown 与关系图谱；支持「累计轮数 / 累计字数」双阈值单选或复选与自由输入（默认 50 轮 / 30,000 字），启动与完成前台 Toast 提醒；关系图谱新增手动摘要锁定保护、重复实体一键合并、防代词污染与画布文字防重叠排版。\n6. 【历史模型名永久归档 & 远古 Bug 根治】删除模型或提供商时自动归档名称快照（`archivedModels`），历史消息三个点、用量面板、导出与统计数据页彻底告别「未知模型」；根治收藏页左滑删除「撤销」失效的远古状态残留 Bug；新增思考深度「极高 / 最大」专属图标、长用户气泡自动折叠、Shimmer 离屏合成防黑框闪烁、思考摘要条防瞬闪过渡、OpenAI 中转流式推理别名容错及 TTS 括号按段隔离。",
   "downloads": [
     {
-      "name": "kairos-1.6.0-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.6.0/kairos-1.6.0-arm64-v8a.apk",
+      "name": "kairos-1.7.0-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.7.0/kairos-1.7.0-arm64-v8a.apk",
       "size": "约 16.9 MB"
     },
     {
-      "name": "kairos-1.6.0-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.6.0/kairos-1.6.0-universal.apk",
+      "name": "kairos-1.7.0-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v1.7.0/kairos-1.7.0-universal.apk",
       "size": "约 19.6 MB"
     }
   ]

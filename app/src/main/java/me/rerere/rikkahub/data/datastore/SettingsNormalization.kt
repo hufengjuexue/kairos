@@ -1,8 +1,10 @@
 package me.rerere.rikkahub.data.datastore
 
+import me.rerere.ai.ui.ModelSnapshot
+
 /** 读盘后和每次修改后都要过一遍，保证内存里的设置始终是规整的。 */
 internal fun Settings.normalized(): Settings =
-    withBuiltInDefaults().withoutInvalidReferences().withValuesInRange()
+    withBuiltInDefaults().withoutInvalidReferences().withValuesInRange().withArchivedModels()
 
 // 补齐缺失的内置提供商/助手/TTS，内置提供商和推荐提供商的描述信息始终以代码里的为准
 internal fun Settings.withBuiltInDefaults(): Settings {
@@ -108,3 +110,49 @@ private fun Settings.withValuesInRange(): Settings = copy(
 
 /** 自动压缩触发比例的可选范围，设置页的滑块也用它 */
 val AUTO_COMPRESS_THRESHOLD_RANGE = 0.5f..0.95f
+
+/**
+ * 将当前所有活跃模型快照沉淀到 [Settings.archivedModels]，只增/更新不删，
+ * 确保删除模型或提供商后，历史消息和统计页仍能显示原模型名。
+ */
+internal fun Settings.withArchivedModels(): Settings {
+    var updated: MutableMap<String, ModelSnapshot>? = null
+    providers.forEach { provider ->
+        provider.models.forEach { model ->
+            val key = model.id.toString()
+            val snapshot = ModelSnapshot(
+                modelId = model.modelId,
+                displayName = model.displayName,
+            )
+            val current = (updated ?: archivedModels)[key]
+            if (current != snapshot) {
+                if (updated == null) updated = archivedModels.toMutableMap()
+                updated!![key] = snapshot
+            }
+        }
+    }
+    return updated?.let { copy(archivedModels = it) } ?: this
+}
+
+/** 在 [SettingsStore.update] 中合并旧状态与新状态的模型快照，确保删除瞬间也能留住被删模型名称。 */
+internal fun Settings.withPreservedArchivedModels(previous: Settings): Settings {
+    if (previous.init) return this
+    var merged: MutableMap<String, ModelSnapshot>? = null
+    fun record(key: String, snapshot: ModelSnapshot) {
+        val existing = (merged ?: archivedModels)[key]
+        if (existing == null) {
+            if (merged == null) merged = archivedModels.toMutableMap()
+            merged!![key] = snapshot
+        }
+    }
+    previous.archivedModels.forEach { (key, snapshot) -> record(key, snapshot) }
+    previous.providers.forEach { provider ->
+        provider.models.forEach { model ->
+            record(
+                model.id.toString(),
+                ModelSnapshot(modelId = model.modelId, displayName = model.displayName),
+            )
+        }
+    }
+    return merged?.let { copy(archivedModels = it) } ?: this
+}
