@@ -5,8 +5,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -17,157 +20,156 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.Text
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.fastForEach
 import androidx.compose.ui.util.fastForEachIndexed
-import kotlinx.coroutines.delay
 import kotlinx.datetime.toJavaLocalDateTime
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.Copy01
-import me.rerere.hugeicons.stroke.Delete01
-import me.rerere.hugeicons.stroke.Edit01
-import me.rerere.hugeicons.stroke.FavouriteCircle
-import me.rerere.hugeicons.stroke.GitFork
 import me.rerere.hugeicons.stroke.MoreVertical
-import me.rerere.hugeicons.stroke.Play
-import me.rerere.hugeicons.stroke.Refresh03
-import me.rerere.hugeicons.stroke.Share04
+import me.rerere.hugeicons.stroke.SlidersHorizontal
 import me.rerere.hugeicons.stroke.StopCircle
-import me.rerere.hugeicons.stroke.TextSelection
-import me.rerere.hugeicons.stroke.Translate
 import me.rerere.hugeicons.stroke.VolumeHigh
-import me.rerere.hugeicons.stroke.WebDesign01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.model.MessageActionItem
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalTTSState
-import me.rerere.rikkahub.utils.copyMessageToClipboard
-import me.rerere.rikkahub.utils.extractQuotedContentAsText
-import me.rerere.rikkahub.utils.removeBracketedContent
 import me.rerere.rikkahub.utils.toLocalString
 import me.rerere.rikkahub.utils.toMessageTimeString
-import me.rerere.ui.components.RikkaConfirmDialog
-import java.util.Locale
+
+/**
+ * 统一封装单条消息的全部动作回调，让每个动作在「快捷操作栏」和「三个点更多菜单」之间自由挪动后都能无缝工作。
+ */
+internal class MessageActionCallbacks(
+    val onCopy: () -> Unit,
+    val onRequestRegenerate: () -> Unit,
+    val onContinue: (() -> Unit)?,
+    val onToggleTts: (shouldSpeak: Boolean) -> Unit,
+    val onRequestTranslate: (() -> Unit)?,
+    val onSelectAndCopy: () -> Unit,
+    val onWebViewPreview: () -> Unit,
+    val onEdit: () -> Unit,
+    val onShare: () -> Unit,
+    val onFork: () -> Unit,
+    val isFavorite: Boolean,
+    val onToggleFavorite: (() -> Unit)?,
+    val onDelete: () -> Unit,
+    val onRequestDeleteConfirm: () -> Unit,
+)
+
+internal fun isMessageActionAvailable(
+    item: MessageActionItem,
+    message: UIMessage,
+    callbacks: MessageActionCallbacks,
+    hasTextContent: Boolean,
+): Boolean = when (item) {
+    MessageActionItem.COPY,
+    MessageActionItem.REGENERATE,
+    MessageActionItem.SELECT_AND_COPY,
+    MessageActionItem.EDIT,
+    MessageActionItem.SHARE,
+    MessageActionItem.FORK,
+    MessageActionItem.DELETE -> true
+    MessageActionItem.CONTINUE -> message.role == MessageRole.ASSISTANT && callbacks.onContinue != null
+    MessageActionItem.TTS -> message.role == MessageRole.ASSISTANT
+    MessageActionItem.TRANSLATE -> message.role == MessageRole.ASSISTANT && callbacks.onRequestTranslate != null
+    MessageActionItem.WEBVIEW_PREVIEW -> hasTextContent
+    MessageActionItem.FAVORITE -> callbacks.onToggleFavorite != null
+}
 
 @Composable
-fun ColumnScope.ChatMessageActionButtons(
+internal fun ColumnScope.ChatMessageActionButtons(
     message: UIMessage,
     node: MessageNode,
     onUpdate: (MessageNode) -> Unit,
-    onRegenerate: () -> Unit,
-    onContinue: (() -> Unit)? = null,
+    callbacks: MessageActionCallbacks,
     onOpenActionSheet: () -> Unit,
-    onTranslate: ((UIMessage, Locale) -> Unit)? = null,
-    onClearTranslation: (UIMessage) -> Unit = {},
 ) {
-    val context = LocalContext.current
     val settings = LocalSettings.current
-    var isPendingDelete by remember { mutableStateOf(false) }
-    var showTranslateDialog by remember { mutableStateOf(false) }
-    var showRegenerateConfirm by remember { mutableStateOf(false) }
-
-    LaunchedEffect(isPendingDelete) {
-        if (isPendingDelete) {
-            delay(3000) // 3秒后自动取消
-            isPendingDelete = false
-        }
-    }
+    val config = settings.displaySetting.messageActionsConfig.normalized()
+    val hasTextContent = message.parts.filterIsInstance<UIMessagePart.Text>()
+        .any { it.text.isNotBlank() }
+    val tts = LocalTTSState.current
+    val isSpeaking by tts.isSpeaking.collectAsState()
+    val isTtsAvailable by tts.isAvailable.collectAsState()
 
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        ChatMessageActionButton(
-            icon = HugeIcons.Copy01,
-            contentDescription = stringResource(R.string.copy),
-            onClick = { context.copyMessageToClipboard(message) },
-        )
+        config.quickActions.fastForEach { item ->
+            if (!isMessageActionAvailable(item, message, callbacks, hasTextContent)) return@fastForEach
 
-        ChatMessageActionButton(
-            icon = HugeIcons.Refresh03,
-            contentDescription = stringResource(R.string.regenerate),
-            onClick = {
-                if (message.role == MessageRole.USER) {
-                    showRegenerateConfirm = true
-                } else {
-                    onRegenerate()
+            if (item == MessageActionItem.TTS) {
+                // 朗读中换成带底色的方角按钮
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+                    IconToggleButton(
+                        checked = isSpeaking,
+                        onCheckedChange = callbacks.onToggleTts,
+                        shapes = IconButtonDefaults.toggleableShapes(),
+                        modifier = Modifier.size(IconButtonDefaults.extraSmallContainerSize()),
+                        enabled = isTtsAvailable,
+                        colors = IconButtonDefaults.iconToggleButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = if (isSpeaking) HugeIcons.StopCircle else HugeIcons.VolumeHigh,
+                            contentDescription = stringResource(R.string.tts),
+                            modifier = Modifier.size(ActionIconSize),
+                        )
+                    }
                 }
-            },
-        )
-
-        if (message.role == MessageRole.ASSISTANT && onContinue != null) {
-            ChatMessageActionButton(
-                icon = HugeIcons.Play,
-                contentDescription = stringResource(R.string.chat_message_continue),
-                onClick = onContinue,
-            )
-        }
-
-        if (message.role == MessageRole.ASSISTANT) {
-            val tts = LocalTTSState.current
-            val isSpeaking by tts.isSpeaking.collectAsState()
-            val isAvailable by tts.isAvailable.collectAsState()
-            // 朗读中换成带底色的方角按钮
-            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
-                IconToggleButton(
-                    checked = isSpeaking,
-                    onCheckedChange = { speak ->
-                        if (speak) {
-                            val text = message.toText()
-                            var textToSpeak = text
-                            if (settings.displaySetting.ttsOnlyReadQuoted) {
-                                textToSpeak = textToSpeak.extractQuotedContentAsText() ?: textToSpeak
-                            }
-                            if (settings.displaySetting.ttsOnlyReadOutsideBrackets) {
-                                textToSpeak = textToSpeak.removeBracketedContent() ?: textToSpeak
-                            }
-                            tts.speak(textToSpeak)
-                        } else {
-                            tts.stop()
+            } else {
+                val contentColor = when {
+                    item == MessageActionItem.DELETE -> MaterialTheme.colorScheme.error
+                    item == MessageActionItem.FAVORITE && callbacks.isFavorite -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                ChatMessageActionButton(
+                    icon = item.iconVector(),
+                    contentDescription = item.displayLabel(
+                        isFavorite = callbacks.isFavorite,
+                        isSpeaking = isSpeaking,
+                    ),
+                    contentColor = contentColor,
+                    onClick = {
+                        when (item) {
+                            MessageActionItem.COPY -> callbacks.onCopy()
+                            MessageActionItem.REGENERATE -> callbacks.onRequestRegenerate()
+                            MessageActionItem.CONTINUE -> callbacks.onContinue?.invoke()
+                            MessageActionItem.TRANSLATE -> callbacks.onRequestTranslate?.invoke()
+                            MessageActionItem.SELECT_AND_COPY -> callbacks.onSelectAndCopy()
+                            MessageActionItem.WEBVIEW_PREVIEW -> callbacks.onWebViewPreview()
+                            MessageActionItem.EDIT -> callbacks.onEdit()
+                            MessageActionItem.SHARE -> callbacks.onShare()
+                            MessageActionItem.FORK -> callbacks.onFork()
+                            MessageActionItem.FAVORITE -> callbacks.onToggleFavorite?.invoke()
+                            // 删除外露到快捷栏时弹确认，防止手滑误删
+                            MessageActionItem.DELETE -> callbacks.onRequestDeleteConfirm()
+                            MessageActionItem.TTS -> Unit
                         }
                     },
-                    shapes = IconButtonDefaults.toggleableShapes(),
-                    modifier = Modifier.size(IconButtonDefaults.extraSmallContainerSize()),
-                    enabled = isAvailable,
-                    colors = IconButtonDefaults.iconToggleButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    ),
-                ) {
-                    Icon(
-                        imageVector = if (isSpeaking) HugeIcons.StopCircle else HugeIcons.VolumeHigh,
-                        contentDescription = stringResource(R.string.tts),
-                        modifier = Modifier.size(ActionIconSize),
-                    )
-                }
-            }
-
-            // Translation button
-            if (onTranslate != null) {
-                ChatMessageActionButton(
-                    icon = HugeIcons.Translate,
-                    contentDescription = stringResource(R.string.translate),
-                    onClick = { showTranslateDialog = true },
                 )
             }
         }
@@ -198,37 +200,6 @@ fun ColumnScope.ChatMessageActionButtons(
             )
         }
     }
-
-    // Translation dialog
-    if (showTranslateDialog && onTranslate != null) {
-        LanguageSelectionDialog(
-            onLanguageSelected = { language ->
-                showTranslateDialog = false
-                onTranslate(message, language)
-            },
-            onClearTranslation = {
-                showTranslateDialog = false
-                onClearTranslation(message)
-            },
-            onDismissRequest = {
-                showTranslateDialog = false
-            },
-        )
-    }
-
-    // Regenerate confirmation dialog
-    RikkaConfirmDialog(
-        show = showRegenerateConfirm,
-        title = stringResource(R.string.regenerate),
-        confirmText = stringResource(R.string.confirm),
-        dismissText = stringResource(R.string.cancel),
-        onConfirm = {
-            showRegenerateConfirm = false
-            onRegenerate()
-        },
-        onDismiss = { showRegenerateConfirm = false },
-        text = { Text(stringResource(R.string.regenerate_confirm_message)) }
-    )
 }
 
 private val ActionIconSize = 18.dp
@@ -241,6 +212,7 @@ internal fun ChatMessageActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     // 按钮排得密，不让 48dp 的最小触控尺寸把间距撑开
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
@@ -250,7 +222,7 @@ internal fun ChatMessageActionButton(
             modifier = modifier.size(IconButtonDefaults.extraSmallContainerSize()),
             enabled = enabled,
             colors = IconButtonDefaults.iconButtonColors(
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                contentColor = contentColor,
             ),
         ) {
             Icon(
@@ -266,93 +238,134 @@ private class MessageSheetAction(
     val icon: ImageVector,
     val label: String,
     val destructive: Boolean = false,
+    val enabled: Boolean = true,
     val onClick: () -> Unit,
 )
 
 @Composable
-fun ChatMessageActionsSheet(
+internal fun ChatMessageActionsSheet(
     message: UIMessage,
     model: Model?,
-    onContinue: (() -> Unit)? = null,
-    onDelete: () -> Unit,
-    onEdit: () -> Unit,
-    onShare: () -> Unit,
-    onFork: () -> Unit,
-    onSelectAndCopy: () -> Unit,
-    isFavorite: Boolean = false,
-    onToggleFavorite: (() -> Unit)? = null,
-    onWebViewPreview: () -> Unit,
-    onDismissRequest: () -> Unit
+    callbacks: MessageActionCallbacks,
+    onCustomizeActions: () -> Unit,
+    onDismissRequest: () -> Unit,
 ) {
+    val settings = LocalSettings.current
+    val config = settings.displaySetting.messageActionsConfig.normalized()
+    val tts = LocalTTSState.current
+    val isSpeaking by tts.isSpeaking.collectAsState()
+    val isTtsAvailable by tts.isAvailable.collectAsState()
+    val maxSheetHeight = (LocalWindowInfo.current.containerDpSize.height * 0.80f).coerceAtLeast(360.dp)
+    val scrollState = rememberScrollState()
+    val scrollGuard = rememberSheetScrollGuard(scrollState)
+
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)),
+        sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+        ),
     ) {
-        // WebView Preview (only show if message has text content)
         val hasTextContent = message.parts.filterIsInstance<UIMessagePart.Text>()
             .any { it.text.isNotBlank() }
-        val actions = buildList {
-            if (message.role == MessageRole.ASSISTANT && onContinue != null) {
-                add(MessageSheetAction(HugeIcons.Play, stringResource(R.string.chat_message_continue), onClick = onContinue))
+
+        val actions = config.menuActions.mapNotNull { item ->
+            if (!isMessageActionAvailable(item, message, callbacks, hasTextContent)) return@mapNotNull null
+            val icon = if (item == MessageActionItem.TTS && isSpeaking) {
+                HugeIcons.StopCircle
+            } else {
+                item.iconVector()
             }
-            add(MessageSheetAction(HugeIcons.TextSelection, stringResource(R.string.select_and_copy), onClick = onSelectAndCopy))
-            if (hasTextContent) {
-                add(MessageSheetAction(HugeIcons.WebDesign01, stringResource(R.string.render_with_webview), onClick = onWebViewPreview))
-            }
-            add(MessageSheetAction(HugeIcons.Edit01, stringResource(R.string.edit), onClick = onEdit))
-            add(MessageSheetAction(HugeIcons.Share04, stringResource(R.string.share), onClick = onShare))
-            add(MessageSheetAction(HugeIcons.GitFork, stringResource(R.string.create_fork), onClick = onFork))
-            if (onToggleFavorite != null) {
-                add(
-                    MessageSheetAction(
-                        icon = HugeIcons.FavouriteCircle,
-                        label = stringResource(
-                            if (isFavorite) R.string.chat_message_remove_favorite
-                            else R.string.chat_message_add_favorite
-                        ),
-                        onClick = onToggleFavorite,
-                    )
-                )
-            }
-            add(MessageSheetAction(HugeIcons.Delete01, stringResource(R.string.delete), destructive = true, onClick = onDelete))
+            val label = item.displayLabel(
+                isFavorite = callbacks.isFavorite,
+                isSpeaking = isSpeaking,
+            )
+            MessageSheetAction(
+                icon = icon,
+                label = label,
+                destructive = item == MessageActionItem.DELETE,
+                enabled = item != MessageActionItem.TTS || isTtsAvailable,
+                onClick = {
+                    when (item) {
+                        MessageActionItem.COPY -> callbacks.onCopy()
+                        MessageActionItem.REGENERATE -> callbacks.onRequestRegenerate()
+                        MessageActionItem.CONTINUE -> callbacks.onContinue?.invoke()
+                        MessageActionItem.TTS -> callbacks.onToggleTts(!isSpeaking)
+                        MessageActionItem.TRANSLATE -> callbacks.onRequestTranslate?.invoke()
+                        MessageActionItem.SELECT_AND_COPY -> callbacks.onSelectAndCopy()
+                        MessageActionItem.WEBVIEW_PREVIEW -> callbacks.onWebViewPreview()
+                        MessageActionItem.EDIT -> callbacks.onEdit()
+                        MessageActionItem.SHARE -> callbacks.onShare()
+                        MessageActionItem.FORK -> callbacks.onFork()
+                        MessageActionItem.FAVORITE -> callbacks.onToggleFavorite?.invoke()
+                        MessageActionItem.DELETE -> callbacks.onDelete()
+                    }
+                },
+            )
         }
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = maxSheetHeight)
+                .nestedScroll(scrollGuard)
+                .verticalScroll(scrollState)
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-            ) {
-                actions.fastForEachIndexed { index, action ->
-                    SegmentedListItem(
-                        onClick = {
-                            onDismissRequest()
-                            action.onClick()
-                        },
-                        shapes = ListItemDefaults.segmentedShapes(index = index, count = actions.size),
-                        colors = if (action.destructive) {
-                            ListItemDefaults.segmentedColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                leadingContentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            )
-                        } else {
-                            ListItemDefaults.segmentedColors()
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = action.icon,
-                                contentDescription = null,
-                            )
-                        },
-                    ) {
-                        Text(action.label)
+            if (actions.isNotEmpty()) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+                ) {
+                    actions.fastForEachIndexed { index, action ->
+                        SegmentedListItem(
+                            onClick = {
+                                if (action.enabled) {
+                                    onDismissRequest()
+                                    action.onClick()
+                                }
+                            },
+                            enabled = action.enabled,
+                            shapes = ListItemDefaults.segmentedShapes(index = index, count = actions.size),
+                            colors = if (action.destructive) {
+                                ListItemDefaults.segmentedColors(
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    leadingContentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            } else {
+                                ListItemDefaults.segmentedColors()
+                            },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = action.icon,
+                                    contentDescription = null,
+                                )
+                            },
+                        ) {
+                            Text(action.label)
+                        }
                     }
                 }
+            }
+
+            // 固定保留在菜单底部：自由编辑快捷操作栏与菜单布局
+            SegmentedListItem(
+                onClick = {
+                    onDismissRequest()
+                    onCustomizeActions()
+                },
+                shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                colors = ListItemDefaults.segmentedColors(),
+                leadingContent = {
+                    Icon(
+                        imageVector = HugeIcons.SlidersHorizontal,
+                        contentDescription = null,
+                    )
+                },
+            ) {
+                Text(stringResource(R.string.chat_message_actions_customize))
             }
 
             // Message Info
@@ -364,8 +377,12 @@ fun ChatMessageActionsSheet(
                         message.createdAt
                     }
                     Text(displayTime.toJavaLocalDateTime().toLocalString())
-                    if (model != null) {
-                        Text(model.displayName)
+                    val modelLabel = model?.displayName?.takeIf { it.isNotBlank() }
+                        ?: model?.modelId?.takeIf { it.isNotBlank() }
+                        ?: message.modelSnapshot?.displayName?.takeIf { it.isNotBlank() }
+                        ?: message.modelSnapshot?.modelId?.takeIf { it.isNotBlank() }
+                    if (modelLabel != null) {
+                        Text(modelLabel)
                     }
                 }
             }

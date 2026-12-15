@@ -54,6 +54,7 @@ import me.rerere.rikkahub.data.ai.prompts.buildCompressPrompt
 import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
 import me.rerere.rikkahub.data.ai.transformers.PlaceholderTransformer
+import me.rerere.rikkahub.data.ai.transformers.MemoryVectorTailTransformer
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
@@ -1081,6 +1082,8 @@ class ChatService(
             try {
                 while (true) {
                     var emittedContent = false
+                    var turnRecallTiming: MemoryVectorTailTransformer.TurnRecallTiming? = null
+                    MemoryVectorTailTransformer.clearTurnTiming(conversationId)
                     val replyNodeId = target.nodeId
                     val freshReply = afterCompression
                     val (request, hooks) = requestFactory.createAgent(
@@ -1108,19 +1111,28 @@ class ChatService(
                                 is AgentEvent.MessageUpdated -> {
                                     // 生成过程中只有网络重试的提示会留着，收到新内容说明重试已经成功
                                     session.processingStatus.value = null
-                                    if (event.message.toText().isNotEmpty() || event.message.getTools().isNotEmpty()) {
+                                    if (turnRecallTiming == null) {
+                                        turnRecallTiming = MemoryVectorTailTransformer.consumeTurnTiming(conversationId)
+                                    }
+                                    val enrichedMessage = turnRecallTiming?.let { timing ->
+                                        event.message.copy(
+                                            embeddingTimeMs = timing.embeddingTimeMs ?: event.message.embeddingTimeMs,
+                                            decisionTimeMs = timing.decisionTimeMs ?: event.message.decisionTimeMs,
+                                        )
+                                    } ?: event.message
+                                    if (enrichedMessage.toText().isNotEmpty() || enrichedMessage.getTools().isNotEmpty()) {
                                         emittedContent = true
                                     }
-                                    session.update { it.upsertMessage(replyNodeId, event.message) }
-                                    session.replyMessageId.value = event.message.id
+                                    session.update { it.upsertMessage(replyNodeId, enrichedMessage) }
+                                    session.replyMessageId.value = enrichedMessage.id
                                     // 通知等边缘副作用由 ChatNotificationManager 消费；
                                     // tryEmit 不挂起，事件丢失只影响单次通知更新，不能反压生成链
                                     appEventBus.tryEmit(
-                                        AppEvent.ChatGenerationUpdate(conversationId, event.message, senderName)
+                                        AppEvent.ChatGenerationUpdate(conversationId, enrichedMessage, senderName)
                                     )
                                     // 平时等这一轮结束才落库，中途进程崩溃或被杀时整轮的操作都没了 (#2377)。
                                     // 工具执行完是完整的一步，只在这里存，不会把生成到一半的内容写进库
-                                    if (event.message.endsWithExecutedTool() &&
+                                    if (enrichedMessage.endsWithExecutedTool() &&
                                         lastCheckpoint.elapsedNow() >= TurnCheckpointInterval
                                     ) {
                                         lastCheckpoint = TimeSource.Monotonic.markNow()

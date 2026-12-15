@@ -34,6 +34,35 @@ fun List<ProviderSetting>.findModelById(uuid: Uuid): Model? {
 }
 
 /**
+ * 从历史归档 [Settings.archivedModels] 里按 ID 还原展示用 [Model]（仅用于显示名称与图标）。
+ */
+fun Settings.findArchivedModel(uuid: Uuid?): Model? {
+    val id = uuid ?: return null
+    val snapshot = archivedModels[id.toString()] ?: return null
+    return Model(
+        modelId = snapshot.modelId,
+        displayName = snapshot.displayName,
+        id = id,
+    )
+}
+
+/**
+ * 解析用于统计/消息展示的模型名称：活跃配置 → 历史归档快照 → 流水快照回退。
+ */
+fun Settings.resolveModelDisplayName(modelId: String?, fallbackName: String? = null): String? {
+    val uuid = modelId?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+    val active = uuid?.let { findModelById(it) }
+    if (active != null) {
+        return active.displayName.ifBlank { active.modelId }.ifBlank { fallbackName }
+    }
+    val archived = modelId?.let { archivedModels[it] }
+    if (archived != null) {
+        return archived.displayName.ifBlank { archived.modelId }.ifBlank { fallbackName }
+    }
+    return fallbackName?.takeIf { it.isNotBlank() }
+}
+
+/**
  * 当前助手的聊天模型，助手没有单独指定时用全局聊天模型。
  *
  * 已持久化的会话有自己的配置快照，应改用 [me.rerere.rikkahub.data.model.getChatModelOf]。

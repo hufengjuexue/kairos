@@ -289,6 +289,16 @@ class AssistantDetailVM(
         }
     }
 
+    fun mergeGraphNodes(sourceNodeId: String, targetNodeId: String) {
+        viewModelScope.launch {
+            memoryGraphRepository.mergeNodes(
+                assistantId = memoryIdOf(assistant.value),
+                sourceNodeId = sourceNodeId,
+                targetNodeId = targetNodeId,
+            )
+        }
+    }
+
     fun updateGraphNodeSummary(nodeId: String, summary: String) {
         viewModelScope.launch {
             memoryGraphRepository.updateNodeSummary(nodeId, summary)

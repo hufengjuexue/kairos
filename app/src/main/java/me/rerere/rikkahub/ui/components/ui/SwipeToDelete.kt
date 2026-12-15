@@ -13,7 +13,10 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
@@ -39,10 +42,21 @@ fun SwipeToDelete(
 ) {
     val dismissState = rememberSwipeToDismissBoxState(initialValue = SwipeToDismissBoxValue.Settled)
     val currentOnDelete by rememberUpdatedState(onDelete)
+    // 非 saveable 门卫：防止 LazyColumn 撤销恢复同 key item 时，SaveableStateHolder 还原旧的 EndToStart 瞬间再次触发删除
+    var ready by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (dismissState.currentValue != SwipeToDismissBoxValue.Settled ||
+            dismissState.settledValue != SwipeToDismissBoxValue.Settled
+        ) {
+            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
+        }
+        ready = true
+    }
 
     // 用 settledValue 而不是 currentValue，后者在动画途中就会变，会把这个 effect 提前取消
-    LaunchedEffect(dismissState.settledValue) {
-        if (dismissState.settledValue == SwipeToDismissBoxValue.EndToStart) {
+    LaunchedEffect(ready, dismissState.settledValue) {
+        if (ready && dismissState.settledValue == SwipeToDismissBoxValue.EndToStart) {
             currentOnDelete()
         }
     }

@@ -835,9 +835,7 @@ class ChatCompletionsAPI(
         // 也许支持其他模态的输出content?
         val parsedContent = parseChatCompletionsContent(jsonObject["content"])
         val content = parsedContent.text
-        val reasoning = jsonObject["reasoning_content"]?.jsonPrimitiveOrNull?.contentOrNull
-            ?: jsonObject["reasoning"]?.jsonPrimitiveOrNull?.contentOrNull
-            ?: parsedContent.reasoning
+        val reasoning = extractReasoningContent(jsonObject, parsedContent.reasoning)
         val reasoningMetadata = jsonObject["reasoning_details"]?.jsonArrayOrNull?.let {
             OpenRouterReasoningMetadata(reasoningDetails = it).toMetadata()
         }

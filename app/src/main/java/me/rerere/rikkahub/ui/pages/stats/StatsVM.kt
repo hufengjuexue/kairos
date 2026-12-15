@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.datastore.SettingsStore
-import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.datastore.resolveModelDisplayName
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
 import me.rerere.rikkahub.data.db.dao.SourceUsage
@@ -142,11 +142,8 @@ class StatsVM(
             val points = if (byMonth) monthlyPoints(buckets, today) else dailyPoints(buckets, startDate!!, today)
             val settings = settingsStore.awaitLoaded()
             val models = usageRecordDAO.getTotalsByModel(since).map { usage ->
-                val model = usage.modelId
-                    ?.let { runCatching { Uuid.parse(it) }.getOrNull() }
-                    ?.let { settings.findModelById(it) }
                 ModelUsageItem(
-                    name = model?.displayName?.ifBlank { null } ?: model?.modelId ?: usage.modelName,
+                    name = settings.resolveModelDisplayName(usage.modelId, usage.modelName),
                     totalTokens = usage.promptTokens + usage.completionTokens,
                 )
             }

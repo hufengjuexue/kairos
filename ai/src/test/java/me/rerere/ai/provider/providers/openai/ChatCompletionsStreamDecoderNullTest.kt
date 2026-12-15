@@ -108,4 +108,25 @@ class ChatCompletionsStreamDecoderNullTest {
             chunks.filterIsInstance<StreamChunk.TextDelta>().joinToString("") { it.text },
         )
     }
+
+    @Test
+    fun `reasoning alias fallback prefers non-blank content and preserves newline deltas`() {
+        val decoder = ChatCompletionsStreamDecoder()
+        val lines = listOf(
+            """{"id":"r6","choices":[{"index":0,"delta":{"reasoning_content":"","reasoning":"Plan A"}}]}""",
+            """{"id":"r6","choices":[{"index":0,"delta":{"reasoning_content":"\n","reasoning":"","reasoningContent":""}}]}""",
+            """{"id":"r6","choices":[{"index":0,"delta":{"reasoning_content":"\n","reasoning":" ","reasoningContent":"Plan B"}}]}""",
+            """{"id":"r6","choices":[{"index":0,"delta":{"content":"Reply"}}]}""",
+        )
+
+        val chunks = lines.flatMap { decoder.accept(SseEvent(data = it)).chunks } + decoder.onClosed()
+        assertEquals(
+            "Plan A\nPlan B",
+            chunks.filterIsInstance<StreamChunk.ReasoningDelta>().joinToString("") { it.text },
+        )
+        assertEquals(
+            "Reply",
+            chunks.filterIsInstance<StreamChunk.TextDelta>().joinToString("") { it.text },
+        )
+    }
 }

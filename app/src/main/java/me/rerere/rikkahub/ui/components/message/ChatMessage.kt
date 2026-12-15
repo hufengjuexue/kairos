@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,13 +36,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -81,6 +86,7 @@ import me.rerere.hugeicons.stroke.Play
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
+import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
@@ -94,17 +100,23 @@ import me.rerere.rikkahub.ui.components.ui.ChainOfThought
 import me.rerere.rikkahub.ui.components.ui.Favicon
 import me.rerere.rikkahub.ui.components.ui.FaviconRow
 import me.rerere.rikkahub.ui.context.LocalNavController
-import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.ui.context.LocalSettings
+import me.rerere.rikkahub.ui.context.LocalTTSState
 import me.rerere.rikkahub.ui.context.LocalWorkspaceId
+import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.ui.theme.LocalChatFontFamily
 import me.rerere.rikkahub.ui.theme.rememberChatFontFamily
 import me.rerere.rikkahub.utils.JsonInstant
+import me.rerere.rikkahub.utils.copyMessageToClipboard
+import me.rerere.rikkahub.utils.extractQuotedContentAsText
 import me.rerere.rikkahub.utils.openUrl
+import me.rerere.rikkahub.utils.removeBracketedContent
 import me.rerere.rikkahub.utils.urlDecode
 import me.rerere.ui.charts.ChartCard
 import me.rerere.ui.charts.ChartSpec
+import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.ui.webview.WebViewContentCache
+import org.koin.compose.koinInject
 import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -129,6 +141,7 @@ fun ChatMessage(
     onClearTranslation: (UIMessage) -> Unit = {},
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    conversationUsage: ConversationTokenUsage? = null,
 ) {
     val message = node.messages[node.selectIndex]
     if (message.isContextCheckpoint) {
@@ -159,10 +172,68 @@ fun ChatMessage(
         fontFamily = chatFontFamily
     )
     var showActionsSheet by remember { mutableStateOf(false) }
+    var showActionsEditor by remember { mutableStateOf(false) }
     var showSelectCopySheet by remember { mutableStateOf(false) }
+    var showTranslateDialog by remember { mutableStateOf(false) }
+    var showRegenerateConfirm by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     val navController = LocalNavController.current
     val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
+    val tts = LocalTTSState.current
+    val actionCallbacks = MessageActionCallbacks(
+        onCopy = { context.copyMessageToClipboard(message) },
+        onRequestRegenerate = {
+            if (message.role == MessageRole.USER) {
+                showRegenerateConfirm = true
+            } else {
+                onRegenerate()
+            }
+        },
+        onContinue = onContinue,
+        onToggleTts = { speak ->
+            if (speak) {
+                var textToSpeak = message.toText()
+                if (settings.ttsOnlyReadQuoted) {
+                    textToSpeak = textToSpeak.extractQuotedContentAsText() ?: textToSpeak
+                }
+                if (settings.ttsOnlyReadOutsideBrackets) {
+                    textToSpeak = textToSpeak.removeBracketedContent() ?: textToSpeak
+                }
+                tts.speak(textToSpeak)
+            } else {
+                tts.stop()
+            }
+        },
+        onRequestTranslate = if (onTranslate != null) {
+            { showTranslateDialog = true }
+        } else {
+            null
+        },
+        onSelectAndCopy = { showSelectCopySheet = true },
+        onWebViewPreview = {
+            val textContent = message.parts
+                .filterIsInstance<UIMessagePart.Text>()
+                .joinToString("\n\n") { it.text }
+                .trim()
+            if (textContent.isNotBlank()) {
+                val htmlContent = buildMarkdownPreviewHtml(
+                    context = context,
+                    markdown = textContent,
+                    colorScheme = colorScheme
+                )
+                val contentId = WebViewContentCache.store(context.cacheDir, htmlContent)
+                navController.navigate(Screen.WebView(contentId = contentId))
+            }
+        },
+        onEdit = onEdit,
+        onShare = onShare,
+        onFork = onFork,
+        isFavorite = isFavorite,
+        onToggleFavorite = onToggleFavorite,
+        onDelete = onDelete,
+        onRequestDeleteConfirm = { showDeleteConfirm = true },
+    )
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = if (message.role == MessageRole.USER) Alignment.End else Alignment.Start,
@@ -241,15 +312,12 @@ fun ChatMessage(
             ) {
                 ChatMessageActionButtons(
                     message = message,
-                    onRegenerate = onRegenerate,
-                    onContinue = onContinue,
                     node = node,
                     onUpdate = onUpdate,
+                    callbacks = actionCallbacks,
                     onOpenActionSheet = {
                         showActionsSheet = true
                     },
-                    onTranslate = onTranslate,
-                    onClearTranslation = onClearTranslation
                 )
             }
         }
@@ -260,44 +328,90 @@ fun ChatMessage(
         )
 
         ProvideTextStyle(textStyle) {
-            ChatMessageNerdLine(message = message)
+            ChatMessageNerdLine(
+                message = message,
+                conversationUsage = conversationUsage,
+            )
         }
 
     }
     if (showActionsSheet) {
         ChatMessageActionsSheet(
             message = message,
-            onContinue = onContinue,
-            onEdit = onEdit,
-            onDelete = onDelete,
-            onShare = onShare,
-            onFork = onFork,
             model = model,
-            onSelectAndCopy = {
-                showSelectCopySheet = true
-            },
-            isFavorite = isFavorite,
-            onToggleFavorite = onToggleFavorite,
-            onWebViewPreview = {
-                val textContent = message.parts
-                    .filterIsInstance<UIMessagePart.Text>()
-                    .joinToString("\n\n") { it.text }
-                    .trim()
-                if (textContent.isNotBlank()) {
-                    val htmlContent = buildMarkdownPreviewHtml(
-                        context = context,
-                        markdown = textContent,
-                        colorScheme = colorScheme
-                    )
-                    val contentId = WebViewContentCache.store(context.cacheDir, htmlContent)
-                    navController.navigate(Screen.WebView(contentId = contentId))
-                }
+            callbacks = actionCallbacks,
+            onCustomizeActions = {
+                showActionsEditor = true
             },
             onDismissRequest = {
                 showActionsSheet = false
             }
         )
     }
+
+    if (showActionsEditor) {
+        val settingsStore = koinInject<SettingsStore>()
+        val scope = rememberCoroutineScope()
+        MessageActionsEditorSheet(
+            config = settings.messageActionsConfig,
+            onConfigChange = { updatedConfig ->
+                scope.launch {
+                    settingsStore.update { current ->
+                        current.copy(
+                            displaySetting = current.displaySetting.copy(
+                                messageActionsConfig = updatedConfig.normalized(),
+                            )
+                        )
+                    }
+                }
+            },
+            onDismissRequest = {
+                showActionsEditor = false
+            },
+        )
+    }
+
+    if (showTranslateDialog && onTranslate != null) {
+        LanguageSelectionDialog(
+            onLanguageSelected = { language ->
+                showTranslateDialog = false
+                onTranslate(message, language)
+            },
+            onClearTranslation = {
+                showTranslateDialog = false
+                onClearTranslation(message)
+            },
+            onDismissRequest = {
+                showTranslateDialog = false
+            },
+        )
+    }
+
+    RikkaConfirmDialog(
+        show = showRegenerateConfirm,
+        title = stringResource(R.string.regenerate),
+        confirmText = stringResource(R.string.confirm),
+        dismissText = stringResource(R.string.cancel),
+        onConfirm = {
+            showRegenerateConfirm = false
+            onRegenerate()
+        },
+        onDismiss = { showRegenerateConfirm = false },
+        text = { Text(stringResource(R.string.regenerate_confirm_message)) }
+    )
+
+    RikkaConfirmDialog(
+        show = showDeleteConfirm,
+        title = stringResource(R.string.delete),
+        confirmText = stringResource(R.string.confirm),
+        dismissText = stringResource(R.string.cancel),
+        onConfirm = {
+            showDeleteConfirm = false
+            onDelete()
+        },
+        onDismiss = { showDeleteConfirm = false },
+        text = { Text(stringResource(R.string.chat_message_delete_confirm_message)) }
+    )
 
     if (showSelectCopySheet) {
         ChatMessageCopySheet(
@@ -494,23 +608,81 @@ private fun MessagePartsBlock(
                         val streamingText = loading && block.index == parts.lastIndex
                         val textContent = @Composable {
                             if (role == MessageRole.USER) {
+                                val bubbleColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = settings.displaySetting.bubbleOpacity)
+                                val renderedUserText = part.text.replaceRegexes(
+                                    assistant = assistant,
+                                    scope = AssistantAffectScope.USER,
+                                    visual = true,
+                                )
+                                val isLongUserMessage = remember(renderedUserText) {
+                                    renderedUserText.length > 360 || renderedUserText.count { it == '\n' } >= 8
+                                }
+                                var userExpanded by remember(renderedUserText) { mutableStateOf(false) }
                                 ChatMessageBubble(
                                     role = role,
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = settings.displaySetting.bubbleOpacity),
+                                    color = bubbleColor,
                                     onClick = { onUserMessageClick?.invoke() },
                                     // 用户气泡不占满整行，和助手的回复错开
                                     modifier = Modifier
                                         .padding(start = 24.dp)
                                         .animateContentSize(),
                                 ) {
-                                    MarkdownBlock(
-                                        content = part.text.replaceRegexes(
-                                            assistant = assistant,
-                                            scope = AssistantAffectScope.USER,
-                                            visual = true,
-                                        ),
-                                        onClickCitation = handleClickCitation
-                                    )
+                                    if (!isLongUserMessage) {
+                                        MarkdownBlock(
+                                            content = renderedUserText,
+                                            onClickCitation = handleClickCitation
+                                        )
+                                    } else {
+                                        Column {
+                                            Box(
+                                                modifier = if (!userExpanded) {
+                                                    Modifier
+                                                        .heightIn(max = 200.dp)
+                                                        .clipToBounds()
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ) {
+                                                MarkdownBlock(
+                                                    content = renderedUserText,
+                                                    onClickCitation = handleClickCitation
+                                                )
+                                                if (!userExpanded) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomCenter)
+                                                            .fillMaxWidth()
+                                                            .height(44.dp)
+                                                            .background(
+                                                                Brush.verticalGradient(
+                                                                    colors = listOf(Color.Transparent, bubbleColor)
+                                                                )
+                                                            )
+                                                    )
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { userExpanded = !userExpanded }
+                                                    .padding(top = 6.dp, bottom = 2.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = stringResource(
+                                                        if (userExpanded) {
+                                                            R.string.chat_message_user_collapse
+                                                        } else {
+                                                            R.string.chat_message_user_expand
+                                                        }
+                                                    ),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = LocalContentColor.current.copy(alpha = 0.8f),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             } else {
                                 if (settings.displaySetting.showAssistantBubble) {

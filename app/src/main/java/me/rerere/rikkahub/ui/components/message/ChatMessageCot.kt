@@ -2,6 +2,9 @@ package me.rerere.rikkahub.ui.components.message
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -13,13 +16,19 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEachIndexed
 import kotlinx.serialization.json.JsonObject
@@ -60,12 +69,18 @@ sealed interface ThinkingStep {
     ) : ThinkingStep
 }
 
+private const val MIN_STEP_DISPLAY_MS = 280L
+
 /**
  * 文本样式下思考链折叠后的一行摘要。
  *
  * 生成中显示正在进行的步骤，带加载动画：思考时显示思考标题和实时计时（没有标题时为"思考了 N 秒"），
  * 运行工具时显示工具标题；
  * 否则汇总思考时长和工具调用次数，例如"思考了 5.2 秒 · 调用了 3 个工具"。
+ *
+ * 防瞬闪策略：
+ * 1) 整个消息仍在 loading 且没有等待审批的工具时，步骤间空档期继续保持上一个活动步骤，避免思考刚完闪跳成"已完成"；
+ * 2) 快速连续步骤之间保留最小停留时长，避免极速多步工具调用时文字疯狂跳切；loading 结束则立刻收尾。
  */
 @Composable
 fun ThinkingStepsSummary(
@@ -73,25 +88,67 @@ fun ThinkingStepsSummary(
     loading: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val activeStep = steps.lastOrNull()?.takeIf { loading && it.isRunning() }
+    val hasPendingApproval = steps.any { it is ThinkingStep.ToolStep && it.tool.isPending }
+    val rawActiveStep = when {
+        !loading || hasPendingApproval -> null
+        else -> steps.lastOrNull()?.takeIf { it.isRunning() }
+            // 仍在生成但处于思考->工具/正文空档期：暂留最后一步，防止摘要条瞬闪成已完成
+            ?: steps.lastOrNull { it !is ThinkingStep.NoticeStep }
+    }
+
+    var displayedStep by remember { mutableStateOf(rawActiveStep) }
+    var lastStepChangeAt by remember { mutableLongStateOf(0L) }
+    val targetKey = rawActiveStep.summaryStageKey()
+
+    LaunchedEffect(targetKey, loading) {
+        val currentKey = displayedStep.summaryStageKey()
+        if (!loading || rawActiveStep == null) {
+            displayedStep = rawActiveStep
+            lastStepChangeAt = System.currentTimeMillis()
+        } else if (currentKey == targetKey) {
+            // 同一步骤内刷新（如计时或流式参数更新），直接同步不延迟
+            displayedStep = rawActiveStep
+        } else {
+            val now = System.currentTimeMillis()
+            val remaining = MIN_STEP_DISPLAY_MS - (now - lastStepChangeAt)
+            if (lastStepChangeAt > 0L && remaining > 0L) {
+                delay(remaining)
+            }
+            displayedStep = rawActiveStep
+            lastStepChangeAt = System.currentTimeMillis()
+        }
+    }
+
+    // 同一阶段内若对象内容已更新（例如 reasoning 文本增长），同步最新快照
+    val effectiveStep = if (displayedStep.summaryStageKey() == targetKey) rawActiveStep else displayedStep
+
     // 只在阶段变化时（换了思考标题、换了工具、进入汇总）播放切换动画；
     // 同一阶段内的更新（计时、流式参数）直接刷新，不触发动画
     AnimatedContent(
-        targetState = activeStep,
-        contentKey = { step ->
-            when (step) {
-                is ThinkingStep.ReasoningStep ->
-                    "reasoning:${step.reasoning.createdAt}:${step.reasoning.reasoning.extractThinkingTitle()}"
-
-                is ThinkingStep.ToolStep -> "tool:${step.tool.toolCallId}"
-                is ThinkingStep.ServerToolStep -> "server_tool:${step.tool.toolCallId}"
-                else -> "finished"
-            }
-        },
+        targetState = effectiveStep,
+        contentKey = { it.summaryStageKey() },
         transitionSpec = {
-            (slideInVertically { height -> height } + fadeIn())
-                .togetherWith(slideOutVertically { height -> -height } + fadeOut())
-                .using(SizeTransform(clip = true))
+            (slideInVertically(
+                animationSpec = tween(durationMillis = 200),
+                initialOffsetY = { height -> height / 2 },
+            ) + fadeIn(animationSpec = tween(durationMillis = 180)))
+                .togetherWith(
+                    slideOutVertically(
+                        animationSpec = tween(durationMillis = 160),
+                        targetOffsetY = { height -> -height / 2 },
+                    ) + fadeOut(animationSpec = tween(durationMillis = 140))
+                )
+                .using(
+                    SizeTransform(
+                        clip = true,
+                        sizeAnimationSpec = { _, _ ->
+                            spring<IntSize>(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = 420f,
+                            )
+                        },
+                    )
+                )
         },
         modifier = modifier,
     ) { step ->
@@ -118,6 +175,14 @@ fun ThinkingStepsSummary(
     }
 }
 
+private fun ThinkingStep?.summaryStageKey(): String = when (this) {
+    is ThinkingStep.ReasoningStep ->
+        "reasoning:${reasoning.createdAt}:${reasoning.reasoning.extractThinkingTitle()}"
+    is ThinkingStep.ToolStep -> "tool:${tool.toolCallId}"
+    is ThinkingStep.ServerToolStep -> "server_tool:${tool.toolCallId}"
+    else -> "finished"
+}
+
 @Composable
 private fun SummaryText(text: String, loading: Boolean) {
     Text(
@@ -136,7 +201,14 @@ private fun ActiveReasoningSummary(
     reasoning: UIMessagePart.Reasoning,
     modifier: Modifier = Modifier,
 ) {
-    val duration by produceState(Clock.System.now() - reasoning.createdAt, reasoning.createdAt) {
+    val initialDuration = reasoning.finishedAt?.let { it - reasoning.createdAt }
+        ?: (Clock.System.now() - reasoning.createdAt)
+    val duration by produceState(initialDuration, reasoning.createdAt, reasoning.finishedAt) {
+        val finished = reasoning.finishedAt
+        if (finished != null) {
+            value = finished - reasoning.createdAt
+            return@produceState
+        }
         while (true) {
             value = Clock.System.now() - reasoning.createdAt
             delay(100)

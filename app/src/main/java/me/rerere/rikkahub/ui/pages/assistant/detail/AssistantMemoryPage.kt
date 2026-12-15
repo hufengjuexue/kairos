@@ -11,6 +11,8 @@ import me.rerere.hugeicons.stroke.Settings03
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
@@ -51,6 +54,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.MemoryConsolidationStatus
+import me.rerere.rikkahub.data.model.AUTO_DREAM_CHAR_PRESETS
+import me.rerere.rikkahub.data.model.AUTO_DREAM_TURN_PRESETS
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.model.groupByDirectory
@@ -67,6 +72,7 @@ import me.rerere.rikkahub.ui.components.ui.switchItem
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.pages.memory.resultText
 import me.rerere.rikkahub.ui.theme.CustomColors
+import me.rerere.rikkahub.utils.formatNumber
 import me.rerere.ui.components.RikkaConfirmDialog
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
@@ -161,6 +167,12 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
                     MemoryTab.FILES -> MemoryFilesTab(
                         memories = memories,
                         consolidation = consolidation.takeIf { assistant.enableMemory },
+                        autoDreamThreshold = assistant.autoConsolidateTurnThreshold.takeIf {
+                            assistant.enableMemory && assistant.autoConsolidateMemory && it > 0
+                        },
+                        autoDreamCharThreshold = assistant.autoConsolidateCharThreshold.takeIf {
+                            assistant.enableMemory && assistant.autoConsolidateMemory && it > 0
+                        },
                         onOrganizeMemory = { vm.organizeMemory() },
                         onOpenMemory = { path -> navController.navigate(Screen.MemoryFile(vm.memoryId, path)) },
                         onDeleteMemory = { vm.deleteMemory(it) },
@@ -185,6 +197,7 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
                         onRestoreEdge = vm::restoreGraphEdge,
                         onDeleteEdge = vm::deleteGraphEdge,
                         onDeleteNode = vm::deleteGraphNode,
+                        onMergeNodes = vm::mergeGraphNodes,
                         onOpenSettings = {
                             scope.launch { pagerState.animateScrollToPage(MemoryTab.SETTINGS.ordinal) }
                         },
@@ -207,6 +220,152 @@ private fun MemorySettingsTab(
 ) {
     var showTimeReminderIntervalDialog by remember(assistant.id) { mutableStateOf(false) }
     var timeReminderIntervalInput by remember(assistant.id) { mutableStateOf("") }
+    var showAutoDreamTurnsDialog by remember(assistant.id) { mutableStateOf(false) }
+    var autoDreamTurnsInput by remember(assistant.id) { mutableStateOf("") }
+    var showAutoDreamCharsDialog by remember(assistant.id) { mutableStateOf(false) }
+    var autoDreamCharsInput by remember(assistant.id) { mutableStateOf("") }
+
+    if (showAutoDreamCharsDialog) {
+        val canDisableChars = assistant.autoConsolidateTurnThreshold > 0
+        val chars = autoDreamCharsInput.toIntOrNull()?.takeIf { it > 0 || (it == 0 && canDisableChars) }
+        AlertDialog(
+            onDismissRequest = { showAutoDreamCharsDialog = false },
+            title = { Text(stringResource(R.string.assistant_page_memory_auto_dream_chars_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextField(
+                        value = autoDreamCharsInput,
+                        onValueChange = { autoDreamCharsInput = it.filter(Char::isDigit) },
+                        label = { Text(stringResource(R.string.assistant_page_memory_auto_dream_chars_label)) },
+                        supportingText = {
+                            Text(
+                                stringResource(
+                                    if (canDisableChars) {
+                                        R.string.assistant_page_memory_auto_dream_chars_hint
+                                    } else {
+                                        R.string.assistant_page_memory_auto_dream_at_least_one_hint
+                                    }
+                                )
+                            )
+                        },
+                        isError = chars == null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AUTO_DREAM_CHAR_PRESETS.filter { it > 0 || canDisableChars }.forEach { preset ->
+                            FilterChip(
+                                selected = chars == preset,
+                                onClick = { autoDreamCharsInput = preset.toString() },
+                                label = {
+                                    Text(
+                                        if (preset == 0) {
+                                            stringResource(R.string.assistant_page_memory_auto_dream_chars_off)
+                                        } else {
+                                            stringResource(R.string.assistant_page_memory_auto_dream_chars_option, preset.formatNumber())
+                                        }
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = chars != null,
+                    onClick = {
+                        chars?.let {
+                            onUpdateAssistant(assistant.copy(autoConsolidateCharThreshold = it))
+                        }
+                        showAutoDreamCharsDialog = false
+                    },
+                ) {
+                    Text(stringResource(R.string.assistant_page_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAutoDreamCharsDialog = false }) {
+                    Text(stringResource(R.string.assistant_page_cancel))
+                }
+            },
+        )
+    }
+
+    if (showAutoDreamTurnsDialog) {
+        val canDisableTurns = assistant.autoConsolidateCharThreshold > 0
+        val turns = autoDreamTurnsInput.toIntOrNull()?.takeIf { it > 0 || (it == 0 && canDisableTurns) }
+        AlertDialog(
+            onDismissRequest = { showAutoDreamTurnsDialog = false },
+            title = { Text(stringResource(R.string.assistant_page_memory_auto_dream_turns_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TextField(
+                        value = autoDreamTurnsInput,
+                        onValueChange = { autoDreamTurnsInput = it.filter(Char::isDigit) },
+                        label = { Text(stringResource(R.string.assistant_page_memory_auto_dream_turns_label)) },
+                        supportingText = {
+                            Text(
+                                stringResource(
+                                    if (canDisableTurns) {
+                                        R.string.assistant_page_memory_auto_dream_turns_hint
+                                    } else {
+                                        R.string.assistant_page_memory_auto_dream_at_least_one_hint
+                                    }
+                                )
+                            )
+                        },
+                        isError = turns == null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AUTO_DREAM_TURN_PRESETS.filter { it > 0 || canDisableTurns }.forEach { preset ->
+                            FilterChip(
+                                selected = turns == preset,
+                                onClick = { autoDreamTurnsInput = preset.toString() },
+                                label = {
+                                    Text(
+                                        if (preset == 0) {
+                                            stringResource(R.string.assistant_page_memory_auto_dream_chars_off)
+                                        } else {
+                                            stringResource(R.string.assistant_page_memory_auto_dream_turns_option, preset)
+                                        }
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = turns != null,
+                    onClick = {
+                        turns?.let {
+                            onUpdateAssistant(assistant.copy(autoConsolidateTurnThreshold = it))
+                        }
+                        showAutoDreamTurnsDialog = false
+                    },
+                ) {
+                    Text(stringResource(R.string.assistant_page_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAutoDreamTurnsDialog = false }) {
+                    Text(stringResource(R.string.assistant_page_cancel))
+                }
+            },
+        )
+    }
 
     if (showTimeReminderIntervalDialog) {
         val interval = timeReminderIntervalInput.toIntOrNull()?.takeIf { it > 0 }
@@ -291,6 +450,52 @@ private fun MemorySettingsTab(
                 supportingContent = { Text(stringResource(R.string.assistant_page_memory_auto_dream_desc)) },
                 headlineContent = { Text(stringResource(R.string.assistant_page_memory_auto_dream)) },
             )
+            if (assistant.enableMemory && assistant.autoConsolidateMemory) {
+                item(
+                    headlineContent = { Text(stringResource(R.string.assistant_page_memory_auto_dream_turns_title)) },
+                    supportingContent = { Text(stringResource(R.string.assistant_page_memory_auto_dream_turns_desc)) },
+                    trailingContent = {
+                        Text(
+                            text = if (assistant.autoConsolidateTurnThreshold <= 0) {
+                                stringResource(R.string.assistant_page_memory_auto_dream_chars_off)
+                            } else {
+                                stringResource(
+                                    R.string.assistant_page_memory_auto_dream_turns_option,
+                                    assistant.autoConsolidateTurnThreshold,
+                                )
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                    onClick = {
+                        autoDreamTurnsInput = assistant.autoConsolidateTurnThreshold.toString()
+                        showAutoDreamTurnsDialog = true
+                    },
+                )
+                item(
+                    headlineContent = { Text(stringResource(R.string.assistant_page_memory_auto_dream_chars_title)) },
+                    supportingContent = { Text(stringResource(R.string.assistant_page_memory_auto_dream_chars_desc)) },
+                    trailingContent = {
+                        Text(
+                            text = if (assistant.autoConsolidateCharThreshold <= 0) {
+                                stringResource(R.string.assistant_page_memory_auto_dream_chars_off)
+                            } else {
+                                stringResource(
+                                    R.string.assistant_page_memory_auto_dream_chars_option,
+                                    assistant.autoConsolidateCharThreshold.formatNumber(),
+                                )
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    },
+                    onClick = {
+                        autoDreamCharsInput = assistant.autoConsolidateCharThreshold.toString()
+                        showAutoDreamCharsDialog = true
+                    },
+                )
+            }
             switchItem(
                 checked = assistant.enableRecentChatsReference,
                 onCheckedChange = {
@@ -347,6 +552,8 @@ private fun MemoryFilesTab(
     memories: List<MemoryFile>,
     // 为 null 时不显示整理入口
     consolidation: MemoryConsolidationStatus?,
+    autoDreamThreshold: Int?,
+    autoDreamCharThreshold: Int?,
     onOrganizeMemory: () -> Unit,
     onOpenMemory: (path: String) -> Unit,
     onDeleteMemory: (MemoryFile) -> Unit,
@@ -366,6 +573,8 @@ private fun MemoryFilesTab(
             if (consolidation != null) {
                 MemoryConsolidationSection(
                     status = consolidation,
+                    autoDreamThreshold = autoDreamThreshold,
+                    autoDreamCharThreshold = autoDreamCharThreshold,
                     onOrganize = onOrganizeMemory,
                 )
             }
@@ -398,6 +607,8 @@ private fun MemoryFilesTab(
         if (consolidation != null) {
             MemoryConsolidationSection(
                 status = consolidation,
+                autoDreamThreshold = autoDreamThreshold,
+                autoDreamCharThreshold = autoDreamCharThreshold,
                 onOrganize = onOrganizeMemory,
             )
         }
@@ -477,13 +688,15 @@ private fun MemoryFilesTab(
 @Composable
 private fun MemoryConsolidationSection(
     status: MemoryConsolidationStatus,
+    autoDreamThreshold: Int?,
+    autoDreamCharThreshold: Int?,
     onOrganize: () -> Unit,
 ) {
     val lastRun = status.lastRun
     CardGroup {
         item(
             headlineContent = { Text(stringResource(R.string.memory_dream_title)) },
-            supportingContent = { Text(memoryConsolidationSummary(status)) },
+            supportingContent = { Text(memoryConsolidationSummary(status, autoDreamThreshold, autoDreamCharThreshold)) },
             trailingContent = {
                 if (status.running) {
                     ContainedLoadingIndicator(modifier = Modifier.size(32.dp))
@@ -506,14 +719,27 @@ private fun MemoryConsolidationSection(
 }
 
 @Composable
-private fun memoryConsolidationSummary(status: MemoryConsolidationStatus): String {
+private fun memoryConsolidationSummary(
+    status: MemoryConsolidationStatus,
+    autoDreamThreshold: Int?,
+    autoDreamCharThreshold: Int?,
+): String {
     val lastRun = status.lastRun
     return when {
         status.running -> stringResource(R.string.memory_dreaming)
         lastRun?.error != null -> lastRun.resultText()
         else -> listOfNotNull(
-            status.pendingTurns.takeIf { it > 0 }?.let {
-                stringResource(R.string.assistant_page_memory_dream_pending, it)
+            status.pendingTurns.takeIf { it > 0 }?.let { pending ->
+                val turnPart = if (autoDreamThreshold != null && autoDreamThreshold > 1) {
+                    stringResource(R.string.assistant_page_memory_dream_pending_progress, pending, autoDreamThreshold)
+                } else {
+                    stringResource(R.string.assistant_page_memory_dream_pending, pending)
+                }
+                if (autoDreamCharThreshold != null && autoDreamCharThreshold > 0 && status.pendingChars > 0) {
+                    "$turnPart · ${stringResource(R.string.assistant_page_memory_dream_pending_chars_progress, status.pendingChars.formatNumber(), autoDreamCharThreshold.formatNumber())}"
+                } else {
+                    turnPart
+                }
             },
             lastRun?.let { "${relativeTimeOf(it.finishedAt)}: ${it.resultText()} (${durationTextOf(it.duration)})" },
         ).joinToString("\n").ifEmpty { stringResource(R.string.assistant_page_memory_dream_hint) }

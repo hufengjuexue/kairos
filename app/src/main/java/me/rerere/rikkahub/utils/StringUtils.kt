@@ -156,12 +156,14 @@ fun String.extractQuotedContentAsText(separator: String = "\n"): String? {
 }
 
 /**
- * 移除字符串中所有括号内的内容
+ * 移除字符串中所有括号内的内容（按段落隔离，避免单段漏写右括号吞掉后续段落）
  * 支持英文括号 (...) 和中文括号（...）
  * @return 移除括号内容后的字符串，如果全被移除则返回 null
  */
 fun String.removeBracketedContent(): String? {
-    val pattern = """\([^)]*?\)|（[^）]*?）""".toRegex()
-    val result = pattern.replace(this, "").trim()
+    val pattern = """\([^)\r\n]*?\)|（[^）\r\n]*?）""".toRegex()
+    val result = split("\n")
+        .joinToString("\n") { line -> pattern.replace(line, "") }
+        .trim()
     return result.ifBlank { null }
 }

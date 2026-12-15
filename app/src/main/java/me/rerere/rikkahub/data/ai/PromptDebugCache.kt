@@ -12,6 +12,12 @@ import kotlin.uuid.Uuid
  * 内存 LRU 缓存，进程被杀即失效。
  */
 object PromptDebugCache {
+    data class DebugSnapshot(
+        val current: List<UIMessage>,
+        val previous: List<UIMessage>?,
+        val commonPrefixCount: Int,
+    )
+
     private data class DebugEntry(
         val current: List<UIMessage>,
         val previous: List<UIMessage>?,
@@ -71,6 +77,16 @@ object PromptDebugCache {
     fun get(conversationId: Uuid?): String? {
         val entry = synchronized(cache) { cache[conversationId?.toString() ?: ""] } ?: return null
         return buildHtml(entry.current, entry.previous)
+    }
+
+    fun getSnapshot(conversationId: Uuid?): DebugSnapshot? {
+        val entry = synchronized(cache) { cache[conversationId?.toString() ?: ""] } ?: return null
+        val prefix = entry.previous?.let { prev -> commonPrefixCount(prev, entry.current) } ?: 0
+        return DebugSnapshot(
+            current = entry.current,
+            previous = entry.previous,
+            commonPrefixCount = prefix,
+        )
     }
 
     private fun estimateTokens(messages: List<UIMessage>): Int {

@@ -16,6 +16,7 @@ import me.rerere.ai.provider.ProviderManager
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.UsageSource
 import me.rerere.rikkahub.data.ai.UsageTag
@@ -31,6 +32,7 @@ import me.rerere.rikkahub.data.repository.memoryId
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.time.TimeSource
 import kotlin.uuid.Uuid
 
 private const val TAG = "MemoryVectorTail"
@@ -60,6 +62,13 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         val embedText: String get() = "[$path ($title)]\n$text"
     }
 
+    data class TurnRecallTiming(
+        val embeddingTimeMs: Long? = null,
+        val decisionTimeMs: Long? = null,
+    ) {
+        val hasAny: Boolean get() = embeddingTimeMs != null || decisionTimeMs != null
+    }
+
     private data class FrozenMemoryRecall(
         val lastUserMsgId: String,
         val stateHash: Int,
@@ -67,6 +76,16 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
     )
 
     private val frozenTurnRecall = ConcurrentHashMap<String, FrozenMemoryRecall>()
+    private val lastTurnTimings = ConcurrentHashMap<String, TurnRecallTiming>()
+
+    fun clearTurnTiming(conversationId: Uuid?) {
+        conversationId?.toString()?.let { lastTurnTimings.remove(it) }
+    }
+
+    fun consumeTurnTiming(conversationId: Uuid?): TurnRecallTiming? {
+        val key = conversationId?.toString() ?: return null
+        return lastTurnTimings.remove(key)
+    }
     private const val MAX_FROZEN_TURNS = 64
     private const val EMBED_BATCH_SIZE = 64
     private const val EMBED_FAILURE_TTL_MS = 60_000L
@@ -212,75 +231,111 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 ?.takeIf { System.currentTimeMillis() >= decisionFailureUntil }
             val embeddingModel = settings.resolveEmbeddingModel()
 
-            val scoredEmbed = if (chunks.isNotEmpty() && embeddingModel != null && System.currentTimeMillis() >= embedFailureUntil) {
-                scoreByEmbedding(
-                    context = context,
-                    providerSetting = embeddingModel.first,
-                    model = embeddingModel.second,
-                    query = query,
-                    chunks = chunks,
-                )
-            } else {
-                null
-            }
+            var embeddingTimeMs: Long? = null
+            var decisionTimeMs: Long? = null
+            var didUpdateStatus = false
 
-            val baseFallbackHits = if (scoredEmbed != null) {
-                scoredEmbed
-                    .asSequence()
-                    .filter { it.second >= settings.vectorStorageThreshold }
-                    .sortedByDescending { it.second }
-                    .take(MAX_RECALLED_CHUNKS)
-                    .map { it.first }
-                    .toList()
-            } else {
-                recallByLexical(query, chunks)
-            }
-            val fallbackHits = (graphChunks.take(MAX_FALLBACK_GRAPH_CHUNKS) + baseFallbackHits)
-                .distinctBy { "${it.namespace}\n${it.path}\n${it.order}" }
-                .take(MAX_RECALLED_CHUNKS)
-                .sortedWith(compareBy({ it.path }, { it.order }))
-
-            val hits = if (decisionModel != null) {
-                val coarsePool = buildCoarseCandidatePool(
-                    query = query,
-                    chunks = chunks,
-                    scoredEmbed = scoredEmbed,
-                    threshold = settings.vectorStorageThreshold,
-                    priorityChunks = graphChunks,
-                )
-                if (coarsePool.isEmpty()) {
-                    emptyList()
-                } else {
-                    val decisionContext = formatDecisionContext(
-                        recentMessages = recentMessages,
-                        assistantName = ctx.assistant.name.ifBlank { "角色" },
+            try {
+                val scoredEmbed = if (chunks.isNotEmpty() && embeddingModel != null && System.currentTimeMillis() >= embedFailureUntil) {
+                    ctx.processingStatus.value = context.getString(R.string.chat_processing_vector_recall)
+                    didUpdateStatus = true
+                    val embedMark = TimeSource.Monotonic.markNow()
+                    val result = scoreByEmbedding(
+                        context = context,
+                        providerSetting = embeddingModel.first,
+                        model = embeddingModel.second,
+                        query = query,
+                        chunks = chunks,
                     )
-                    rerankWithDecisionModel(
-                        ctx = ctx,
-                        providerSetting = decisionModel.first,
-                        model = decisionModel.second,
-                        decisionContext = decisionContext,
-                        candidates = coarsePool,
-                    ) ?: fallbackHits
+                    embeddingTimeMs = embedMark.elapsedNow().inWholeMilliseconds.coerceAtLeast(1L)
+                    result
+                } else {
+                    null
                 }
-            } else {
-                fallbackHits
-            }
 
-            if (hits.isEmpty()) return@runCatching ""
-            Log.d(TAG, "recalled ${hits.size} chunks from ${hits.map { it.path }.distinct()}")
+                val baseFallbackHits = if (scoredEmbed != null) {
+                    scoredEmbed
+                        .asSequence()
+                        .filter { it.second >= settings.vectorStorageThreshold }
+                        .sortedByDescending { it.second }
+                        .take(MAX_RECALLED_CHUNKS)
+                        .map { it.first }
+                        .toList()
+                } else {
+                    recallByLexical(query, chunks)
+                }
+                val fallbackHits = (graphChunks.take(MAX_FALLBACK_GRAPH_CHUNKS) + baseFallbackHits)
+                    .distinctBy { "${it.namespace}\n${it.path}\n${it.order}" }
+                    .take(MAX_RECALLED_CHUNKS)
+                    .sortedWith(compareBy({ it.path }, { it.order }))
 
-            buildString {
-                appendLine("<recalled_memory>")
-                appendLine("[Historical continuity reference recalled for this turn; do not override <core>, <state>, or the immediate scene tone if unrelated.]")
-                hits.groupBy { it.path to it.title }.forEach { (meta, groupedChunks) ->
-                    appendLine("[${meta.first} | ${meta.second}]")
-                    groupedChunks.forEach { chunk ->
-                        appendLine(chunk.text.trim())
+                val hits = if (decisionModel != null) {
+                    val coarsePool = buildCoarseCandidatePool(
+                        query = query,
+                        chunks = chunks,
+                        scoredEmbed = scoredEmbed,
+                        threshold = settings.vectorStorageThreshold,
+                        priorityChunks = graphChunks,
+                    )
+                    if (coarsePool.isEmpty()) {
+                        emptyList()
+                    } else {
+                        ctx.processingStatus.value = context.getString(R.string.chat_processing_decision_rerank)
+                        didUpdateStatus = true
+                        val decisionContext = formatDecisionContext(
+                            recentMessages = recentMessages,
+                            assistantName = ctx.assistant.name.ifBlank { "角色" },
+                        )
+                        val decisionMark = TimeSource.Monotonic.markNow()
+                        val reranked = rerankWithDecisionModel(
+                            ctx = ctx,
+                            providerSetting = decisionModel.first,
+                            model = decisionModel.second,
+                            decisionContext = decisionContext,
+                            candidates = coarsePool,
+                        )
+                        decisionTimeMs = decisionMark.elapsedNow().inWholeMilliseconds.coerceAtLeast(1L)
+                        reranked ?: fallbackHits
                     }
-                    appendLine()
+                } else {
+                    fallbackHits
                 }
-                append("</recalled_memory>")
+
+                // 即使最终未命中任何片段，也要记录前置耗时，避免黑盒
+                val timing = TurnRecallTiming(
+                    embeddingTimeMs = embeddingTimeMs,
+                    decisionTimeMs = decisionTimeMs,
+                )
+                if (timing.hasAny) {
+                    ctx.conversationId?.toString()?.let { convKey ->
+                        if (lastTurnTimings.size >= MAX_FROZEN_TURNS) lastTurnTimings.clear()
+                        lastTurnTimings[convKey] = timing
+                    }
+                }
+
+                if (hits.isEmpty()) return@runCatching ""
+                Log.d(
+                    TAG,
+                    "recalled ${hits.size} chunks from ${hits.map { it.path }.distinct()} " +
+                        "(embed=${embeddingTimeMs ?: 0}ms, decision=${decisionTimeMs ?: 0}ms)"
+                )
+
+                buildString {
+                    appendLine("<recalled_memory>")
+                    appendLine("[Historical continuity reference recalled for this turn; do not override <core>, <state>, or the immediate scene tone if unrelated.]")
+                    hits.groupBy { it.path to it.title }.forEach { (meta, groupedChunks) ->
+                        appendLine("[${meta.first} | ${meta.second}]")
+                        groupedChunks.forEach { chunk ->
+                            appendLine(chunk.text.trim())
+                        }
+                        appendLine()
+                    }
+                    append("</recalled_memory>")
+                }
+            } finally {
+                if (didUpdateStatus) {
+                    ctx.processingStatus.value = context.getString(R.string.chat_processing_waiting_model)
+                }
             }
         }.getOrDefault("")
     }

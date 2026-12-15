@@ -66,10 +66,13 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import coil3.svg.SvgDecoder
 import kotlinx.coroutines.delay
+import me.rerere.ui.toast.ToastType
 import me.rerere.ui.toast.Toaster
 import me.rerere.ui.toast.rememberToasterState
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
+import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
+import me.rerere.rikkahub.data.ai.MemoryDreamEvent
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.DatabaseMigrationTracker
 import me.rerere.rikkahub.data.db.MigrationState
@@ -309,6 +312,8 @@ class RouteActivity : ComponentActivity() {
         val tts = rememberCustomTtsState()
         val asr = rememberCustomAsrState()
         val eventBus = koinInject<AppEventBus>()
+        val memoryScheduler = koinInject<MemoryConsolidationScheduler>()
+        val context = LocalContext.current
         LaunchedEffect(tts) {
             eventBus.events.collect { event ->
                 when (event) {
@@ -319,12 +324,78 @@ class RouteActivity : ComponentActivity() {
                 }
             }
         }
+        LaunchedEffect(memoryScheduler) {
+            memoryScheduler.dreamEvents.collect { event ->
+                if (!event.automatic) return@collect
+                val label = event.displayName.ifBlank { context.getString(R.string.memory_dream_title) }
+                when (event) {
+                    is MemoryDreamEvent.Started -> {
+                        toastState.show(
+                            message = context.getString(
+                                R.string.memory_dream_toast_started,
+                                label,
+                                event.pendingTurns,
+                            ),
+                            type = ToastType.Info,
+                        )
+                    }
+
+                    is MemoryDreamEvent.Finished -> {
+                        val run = event.run
+                        when {
+                            run.error != null -> toastState.show(
+                                message = context.getString(
+                                    R.string.memory_dream_toast_failed,
+                                    label,
+                                    run.error,
+                                ),
+                                type = ToastType.Error,
+                            )
+
+                            !run.hasChanges -> toastState.show(
+                                message = context.getString(
+                                    R.string.memory_dream_toast_no_changes,
+                                    label,
+                                ),
+                                type = ToastType.Info,
+                            )
+
+                            else -> {
+                                val fileCount = run.changedPaths.size + run.deletedPaths.size
+                                val detail = buildList {
+                                    if (fileCount > 0) {
+                                        add(context.getString(R.string.memory_dream_toast_files_delta, fileCount))
+                                    }
+                                    if (run.hasGraphChanges) {
+                                        add(
+                                            context.getString(
+                                                R.string.assistant_page_memory_dream_graph_delta,
+                                                run.addedNodes,
+                                                run.addedEdges,
+                                                run.supersededEdges,
+                                            )
+                                        )
+                                    }
+                                }.joinToString(" · ")
+                                toastState.show(
+                                    message = context.getString(
+                                        R.string.memory_dream_toast_finished,
+                                        label,
+                                        detail,
+                                    ),
+                                    type = ToastType.Success,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         val migrationState by DatabaseMigrationTracker.state.collectAsStateWithLifecycle()
         val launchCount by settingsStore.launchCountFlow.collectAsStateWithLifecycle(0)
         var onboardingCompleted by rememberSharedPreferenceBoolean("onboarding_completed_v1", false)
         var starPromptDismissed by rememberSharedPreferenceBoolean("github_star_prompt_v1", false)
         var splashVisible by rememberSaveable { mutableStateOf(true) }
-        val context = LocalContext.current
 
         // IM 模式开关放在 SharedPreferences 里：启动时 Settings 可能还没读完，栈底要同步决定
         val startScreen = if (readBooleanPreference(IM_MODE_PREFERENCE, false)) {

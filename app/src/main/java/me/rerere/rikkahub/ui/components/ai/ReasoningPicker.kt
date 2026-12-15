@@ -45,7 +45,9 @@ import me.rerere.rikkahub.R
 import me.rerere.ui.components.ToggleSurface
 import me.rerere.ui.icons.ReasoningHigh
 import me.rerere.ui.icons.ReasoningLow
+import me.rerere.ui.icons.ReasoningMax
 import me.rerere.ui.icons.ReasoningMedium
+import me.rerere.ui.icons.ReasoningXHigh
 import kotlin.math.roundToInt
 
 private val levels = ReasoningLevel.entries
@@ -189,8 +191,8 @@ private fun ReasoningLevel.icon(): ImageVector = when (this) {
     ReasoningLevel.LOW -> ReasoningLow
     ReasoningLevel.MEDIUM -> ReasoningMedium
     ReasoningLevel.HIGH -> ReasoningHigh
-    ReasoningLevel.XHIGH -> ReasoningHigh
-    ReasoningLevel.MAX -> ReasoningHigh
+    ReasoningLevel.XHIGH -> ReasoningXHigh
+    ReasoningLevel.MAX -> ReasoningMax
 }
 
 private fun ReasoningLevel.shape(): RoundedPolygon = when (this) {

@@ -59,12 +59,14 @@ import kotlinx.coroutines.launch
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.findArchivedModel
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.withConversation
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.ui.components.message.ChatMessage
+import me.rerere.rikkahub.ui.components.message.computeConversationTokenUsage
 import me.rerere.rikkahub.ui.components.ui.ErrorCardsDisplay
 import me.rerere.rikkahub.ui.hooks.ImeLazyListAutoScroller
 import me.rerere.rikkahub.ui.theme.ChatFontProvider
@@ -319,6 +321,9 @@ private fun ChatListNormal(
             .flatMap { it.models }
             .associateBy { it.id }
     }
+    val conversationUsage = remember(conversation.messageNodes) {
+        computeConversationTokenUsage(conversation.messageNodes)
+    }
     val lastMessageIndex = conversation.messageNodes.lastIndex
 
     Box(
@@ -380,7 +385,8 @@ private fun ChatListNormal(
                         ChatMessage(
                             node = node,
                             model = node.currentMessage.modelId?.let(modelById::get)
-                                ?: node.currentMessage.snapshotModel(),
+                                ?: node.currentMessage.snapshotModel()
+                                ?: settings.findArchivedModel(node.currentMessage.modelId),
                             assistant = assistant,
                             loading = loading && !compressing && isGeneratingNode,
                             onRegenerate = {
@@ -422,6 +428,7 @@ private fun ChatListNormal(
                             onClearTranslation = onClearTranslation,
                             onToolApproval = onToolApproval,
                             onToolAnswer = onToolAnswer,
+                            conversationUsage = conversationUsage,
                             lastMessage = index == lastMessageIndex,
                         )
                     }

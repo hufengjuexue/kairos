@@ -1,5 +1,10 @@
 package me.rerere.rikkahub.ui.components.message
 
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.core.TokenUsage
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.model.MessageNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -63,5 +68,54 @@ class ChatMessageNerdLineTest {
                 wallDurationMs = 1500L,
             )
         )
+    }
+
+    @Test
+    fun `conversation token usage aggregates all replies including regenerated branches and falls back when totalTokens is zero`() {
+        val userNode = MessageNode.of(
+            UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("hi")))
+        )
+        val assistantMultiBranchNode = MessageNode(
+            messages = listOf(
+                UIMessage(
+                    role = MessageRole.ASSISTANT,
+                    parts = listOf(UIMessagePart.Text("first draft")),
+                    usage = TokenUsage(promptTokens = 10_000, completionTokens = 200, cachedTokens = 4_000, totalTokens = 10_200),
+                    stepCount = 1,
+                ),
+                UIMessage(
+                    role = MessageRole.ASSISTANT,
+                    parts = listOf(UIMessagePart.Text("regenerated")),
+                    usage = TokenUsage(promptTokens = 12_000, completionTokens = 300, cachedTokens = 9_000, totalTokens = 0),
+                    stepCount = 3,
+                ),
+            ),
+            selectIndex = 1,
+        )
+
+        val summary = computeConversationTokenUsage(listOf(userNode, assistantMultiBranchNode))
+
+        assertNotNull(summary)
+        assertEquals(22_000L, summary!!.promptTokens)
+        assertEquals(13_000L, summary.cachedTokens)
+        assertEquals(500L, summary.completionTokens)
+        assertEquals(22_500L, summary.totalTokens)
+        assertEquals(2, summary.replyCount)
+        assertEquals(4, summary.totalSteps)
+    }
+
+    @Test
+    fun `conversation token usage returns null when no messages have usage`() {
+        val userNode = MessageNode.of(
+            UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text("hello")))
+        )
+        assertNull(computeConversationTokenUsage(listOf(userNode)))
+    }
+
+    @Test
+    fun `formatCompactOrExact preserves exact below one million and compacts millions`() {
+        assertTrue(96_659L.formatCompactOrExact().contains("96"))
+        assertEquals("1.25M", 1_250_000L.formatCompactOrExact())
+        assertEquals("2.50B", 2_500_000_000L.formatCompactOrExact())
     }
 }

@@ -57,8 +57,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Book01
 import me.rerere.hugeicons.stroke.ChartColumn
 import me.rerere.hugeicons.stroke.Code
+import me.rerere.hugeicons.stroke.Layers01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.FolderAdd
@@ -78,6 +80,8 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.getAssistantById
+import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Folder
@@ -167,6 +171,8 @@ fun ChatDrawerContent(
 
     // Menu popup 状态
     var showMenuPopup by remember { mutableStateOf(false) }
+    var showContextBreakdownSheet by remember { mutableStateOf(false) }
+    var showStoryScriptSheet by remember { mutableStateOf(false) }
 
     val updateCheckDisabledUntil = settings.displaySetting.updateCheckDisabledUntilEpochMillis
     var updateChecksEnabled by remember(updateCheckDisabledUntil) {
@@ -435,6 +441,22 @@ fun ChatDrawerContent(
                         onDismissRequest = { showMenuPopup = false }
                     ) {
                         DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_toolbox_context_breakdown)) },
+                            leadingIcon = { Icon(HugeIcons.Layers01, null) },
+                            onClick = {
+                                showMenuPopup = false
+                                showContextBreakdownSheet = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.chat_toolbox_story_title)) },
+                            leadingIcon = { Icon(HugeIcons.Book01, null) },
+                            onClick = {
+                                showMenuPopup = false
+                                showStoryScriptSheet = true
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text(stringResource(R.string.chat_page_menu_view_prompt)) },
                             leadingIcon = { Icon(HugeIcons.Code, null) },
                             onClick = {
@@ -482,6 +504,27 @@ fun ChatDrawerContent(
                 )
             }
         }
+    }
+
+    if (showContextBreakdownSheet) {
+        val activeAssistant = settings.getAssistantById(current.assistantId)
+            ?: settings.getCurrentAssistant()
+        ContextBreakdownSheet(
+            conversation = current,
+            assistant = activeAssistant,
+            onDismissRequest = { showContextBreakdownSheet = false },
+        )
+    }
+
+    if (showStoryScriptSheet) {
+        val activeAssistant = settings.getAssistantById(current.assistantId)
+            ?: settings.getCurrentAssistant()
+        StoryScriptSheet(
+            conversation = current,
+            assistantName = activeAssistant.name,
+            userNickname = settings.displaySetting.userNickname,
+            onDismissRequest = { showStoryScriptSheet = false },
+        )
     }
 
     // 昵称编辑对话框

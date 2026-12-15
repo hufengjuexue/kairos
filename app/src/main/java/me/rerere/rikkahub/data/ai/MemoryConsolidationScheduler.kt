@@ -7,7 +7,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -32,6 +35,14 @@ data class PendingMemoryConversation(
      * 是记下时的设置，改了开关要等下次查到这个对话才更新
      */
     val automatic: Boolean = true,
+    /** 累计达到该轮次后才触发自动做梦；<= 1 且字数门槛关闭时退回兼容的空闲/切屏触发模式 */
+    val minTurnsToAutoDream: Int = 1,
+    /** 待整理对话累计正文总字数 */
+    val chars: Int = 0,
+    /** 累计达到该字数后也触发自动做梦（与轮次满足任一即可）；<= 0 表示关闭按字数触发 */
+    val minCharsToAutoDream: Int = 0,
+    /** 展示给用户的助手/记忆库名称（用于前台做梦提醒） */
+    val displayName: String = "",
 )
 
 /** 一次整理的结果 */
@@ -44,13 +55,39 @@ data class MemoryConsolidationRun(
     val deletedPaths: List<String> = emptyList(),
     /** [changedPaths] 里各个文件在界面上显示的标题 */
     val titles: Map<String, String> = emptyMap(),
+    /** 本次整理同步带来的时序关系图谱变更统计 */
+    val addedNodes: Int = 0,
+    val addedEdges: Int = 0,
+    val supersededEdges: Int = 0,
     /** 整理进度推进了的对话；为空说明这次没有推进任何对话 */
     val advancedConversations: Set<Uuid> = emptySet(),
     /** 这次整理花了多久，由调度器填 */
     val duration: Duration = Duration.ZERO,
     val error: String? = null,
 ) {
-    val hasChanges: Boolean get() = changedPaths.isNotEmpty() || deletedPaths.isNotEmpty()
+    val hasGraphChanges: Boolean get() = addedNodes > 0 || addedEdges > 0 || supersededEdges > 0
+    val hasChanges: Boolean get() = changedPaths.isNotEmpty() || deletedPaths.isNotEmpty() || hasGraphChanges
+}
+
+/** 前台做梦事件：供界面在自动做梦开始与完成时弹出明确提醒，彻底消除黑盒静默修改 */
+sealed interface MemoryDreamEvent {
+    val memoryId: String
+    val displayName: String
+
+    data class Started(
+        override val memoryId: String,
+        override val displayName: String,
+        val pendingTurns: Int,
+        val pendingChars: Int = 0,
+        val automatic: Boolean,
+    ) : MemoryDreamEvent
+
+    data class Finished(
+        override val memoryId: String,
+        override val displayName: String,
+        val run: MemoryConsolidationRun,
+        val automatic: Boolean,
+    ) : MemoryDreamEvent
 }
 
 /** 手动整理分了几批时合成一次结果：后一批的改动覆盖前一批，失败时保留失败信息 */
@@ -61,6 +98,9 @@ internal operator fun MemoryConsolidationRun.plus(next: MemoryConsolidationRun):
         changedPaths = (changedPaths + next.changedPaths).distinct() - next.deletedPaths.toSet(),
         deletedPaths = deleted,
         titles = (titles + next.titles) - deleted.toSet(),
+        addedNodes = addedNodes + next.addedNodes,
+        addedEdges = addedEdges + next.addedEdges,
+        supersededEdges = supersededEdges + next.supersededEdges,
         advancedConversations = advancedConversations + next.advancedConversations,
         duration = duration + next.duration,
     )
@@ -68,6 +108,7 @@ internal operator fun MemoryConsolidationRun.plus(next: MemoryConsolidationRun):
 
 data class MemoryConsolidationStatus(
     val pendingTurns: Int = 0,
+    val pendingChars: Int = 0,
     val running: Boolean = false,
     val lastRun: MemoryConsolidationRun? = null,
 )
@@ -161,6 +202,8 @@ class MemoryConsolidationScheduler(
 
     private val status = MutableStateFlow<Map<String, MemoryConsolidationStatus>>(emptyMap())
     private val graphStatus = MutableStateFlow<Map<String, GraphSyncStatus>>(emptyMap())
+    private val _dreamEvents = MutableSharedFlow<MemoryDreamEvent>(extraBufferCapacity = 16)
+    val dreamEvents: SharedFlow<MemoryDreamEvent> = _dreamEvents.asSharedFlow()
 
     fun statusOf(memoryId: String): Flow<MemoryConsolidationStatus> =
         status.map { it[memoryId] ?: MemoryConsolidationStatus() }.distinctUntilChanged()
@@ -168,7 +211,7 @@ class MemoryConsolidationScheduler(
     fun graphSyncStatusOf(memoryId: String): Flow<GraphSyncStatus> =
         graphStatus.map { it[memoryId] ?: GraphSyncStatus() }.distinctUntilChanged()
 
-    /** 一轮对话结束：空闲一段时间后整理，攒够轮数就不再等 */
+    /** 一轮对话结束：配置了累计轮次门槛时，未满不偷跑；攒够设定轮次后自动启动后台做梦 */
     fun onTurnFinished(conversation: Conversation) {
         // 应用不在前台时，聊天生成的前台服务一释放进程就可能被冻结，空闲计时走不完。
         // 所以趁它还在先把保活占住，一直占到这次整理结束
@@ -179,7 +222,14 @@ class MemoryConsolidationScheduler(
                 val item = worker.pendingOf(conversation) ?: return@launch
                 markPending(item)
                 if (!item.automatic) return@launch
-                if (item.turns >= maxPendingTurns) {
+                val bucket = synchronized(lock) { pending[item.memoryId].orEmpty() }
+                if (bucket.usesThresholdGate()) {
+                    if (bucket.hasReachedAutoThreshold()) {
+                        runAutomatically(item.memoryId)
+                    } else {
+                        cancelTimer(item.memoryId)
+                    }
+                } else if (item.turns >= maxPendingTurns) {
                     runAutomatically(item.memoryId)
                 } else {
                     restartTimer(item.memoryId, hold)
@@ -196,24 +246,30 @@ class MemoryConsolidationScheduler(
         worker.markConsolidated(fork)
     }
 
-    /** 应用被切到后台：之后空闲计时不一定还能走完，有待整理的就现在开始 */
+    /** 应用被切到后台：仅对已达自动触发门槛（或未设轮次门槛）的记忆库立即启动，绝不因 1~2 轮偷跑 */
     fun onAppHidden() {
-        synchronized(lock) { pending.filterValues { it.hasAutomatic() }.keys.toList() }.forEach(::launchRun)
+        synchronized(lock) {
+            pending.filterValues { it.isAutoTriggerEligible() }.keys.toList()
+        }.forEach(::launchRun)
     }
 
-    /** 用户离开了对话，不会马上再有新消息，不用等到空闲 */
+    /** 用户离开了对话：仅当所属记忆库满足自动触发门槛时才立即启动 */
     fun onConversationLeft(conversationId: Uuid) {
         val memoryId = synchronized(lock) {
-            pending.entries.firstOrNull { it.value[conversationId]?.automatic == true }?.key
+            pending.entries.firstOrNull { (_, bucket) ->
+                bucket[conversationId]?.automatic == true && bucket.isAutoTriggerEligible()
+            }?.key
         } ?: return
         launchRun(memoryId)
     }
 
-    /** 应用启动时补上进程被杀前没来得及整理的对话 */
+    /** 应用启动时补上进程被杀前没来得及整理的对话（同样受累计轮次门槛约束） */
     suspend fun resumePending() {
         // 每个记忆库各查各的：一起查再截断的话，对话少的记忆库会被对话多的挤掉
         worker.memoryIdsWithUpdates().forEach { memoryId ->
-            if (mergePending(memoryId, worker.findPending(memoryId))) restartTimer(memoryId)
+            mergePending(memoryId, worker.findPending(memoryId))
+            val eligible = synchronized(lock) { pending[memoryId].orEmpty().isAutoTriggerEligible() }
+            if (eligible) restartTimer(memoryId)
         }
     }
 
@@ -333,9 +389,24 @@ class MemoryConsolidationScheduler(
         // 失败后不自动重试，免得模型一直出错时每次切走应用、离开对话都再调用一遍；
         // 待整理的内容留着，等下一轮对话结束或用户手动触发
         if (!manual && synchronized(lock) { memoryId in failed }) return null
-        if (!manual && pendingOf(memoryId, manual).isEmpty()) return null
+        val initialPending = pendingOf(memoryId, manual)
+        if (!manual && initialPending.isEmpty()) return null
+        if (!manual && !initialPending.isAutoTriggerEligible()) return null
+
+        val displayName = initialPending.values.firstOrNull { it.displayName.isNotBlank() }?.displayName.orEmpty()
+        val initialTurns = initialPending.values.sumOf { it.turns }
+        val initialChars = initialPending.values.sumOf { it.chars }
 
         updateStatus(memoryId) { it.copy(running = true) }
+        _dreamEvents.tryEmit(
+            MemoryDreamEvent.Started(
+                memoryId = memoryId,
+                displayName = displayName,
+                pendingTurns = initialTurns,
+                pendingChars = initialChars,
+                automatic = !manual,
+            )
+        )
         var run: MemoryConsolidationRun? = null
         val hold = keepAlive.acquire()
         try {
@@ -345,11 +416,12 @@ class MemoryConsolidationScheduler(
                 if (pass != null) run = run?.let { it + pass } ?: pass
                 if (pass?.error != null) break
                 // 有对话可能因为超出长度预算被留到下一次，从数据库里再找一遍
-                val automaticLeft = mergePending(memoryId, worker.findPending(memoryId))
+                mergePending(memoryId, worker.findPending(memoryId))
+                val eligibleLeft = synchronized(lock) { pending[memoryId].orEmpty().isAutoTriggerEligible() }
                 // 一批没推进任何对话（进度写不进数据库）就停下，否则同一批会一直被交给模型
                 val advanced = pass?.advancedConversations.orEmpty().isNotEmpty()
                 if (!manual || !advanced || pendingOf(memoryId, manual).isEmpty()) {
-                    if (automaticLeft) restartTimer(memoryId)
+                    if (eligibleLeft) restartTimer(memoryId)
                     break
                 }
                 fullReview = false
@@ -357,6 +429,16 @@ class MemoryConsolidationScheduler(
         } finally {
             hold.close()
             updateStatus(memoryId) { it.copy(running = false, lastRun = run ?: it.lastRun) }
+            run?.let { completed ->
+                _dreamEvents.tryEmit(
+                    MemoryDreamEvent.Finished(
+                        memoryId = memoryId,
+                        displayName = displayName,
+                        run = completed,
+                        automatic = !manual,
+                    )
+                )
+            }
         }
         run
     }
@@ -427,11 +509,32 @@ class MemoryConsolidationScheduler(
             (pending[memoryId].orEmpty() + items.associateBy { it.conversationId })
                 .also { pending[memoryId] = it }
         }
-        updateStatus(memoryId) { it.copy(pendingTurns = conversations.values.sumOf { it.turns }) }
+        updateStatus(memoryId) {
+            it.copy(
+                pendingTurns = conversations.values.sumOf { item -> item.turns },
+                pendingChars = conversations.values.sumOf { item -> item.chars },
+            )
+        }
         return conversations.hasAutomatic()
     }
 
     private fun Map<Uuid, PendingMemoryConversation>.hasAutomatic() = values.any { it.automatic }
+
+    private fun Map<Uuid, PendingMemoryConversation>.usesThresholdGate(): Boolean =
+        values.any { it.automatic && (it.minTurnsToAutoDream > 1 || it.minCharsToAutoDream > 0) }
+
+    private fun Map<Uuid, PendingMemoryConversation>.hasReachedAutoThreshold(): Boolean {
+        val autoItems = values.filter { it.automatic }
+        if (autoItems.isEmpty()) return false
+        val turnThreshold = autoItems.map { it.minTurnsToAutoDream }.filter { it > 0 }.minOrNull()
+        val reachedTurns = turnThreshold != null && autoItems.sumOf { it.turns } >= turnThreshold
+        val charThreshold = autoItems.map { it.minCharsToAutoDream }.filter { it > 0 }.minOrNull()
+        val reachedChars = charThreshold != null && autoItems.sumOf { it.chars } >= charThreshold
+        return reachedTurns || reachedChars
+    }
+
+    private fun Map<Uuid, PendingMemoryConversation>.isAutoTriggerEligible(): Boolean =
+        hasAutomatic() && (!usesThresholdGate() || hasReachedAutoThreshold())
 
     private fun updateStatus(memoryId: String, transform: (MemoryConsolidationStatus) -> MemoryConsolidationStatus) {
         status.update { it + (memoryId to transform(it[memoryId] ?: MemoryConsolidationStatus())) }

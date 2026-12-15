@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.components.message
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,9 +9,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -18,14 +22,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -41,9 +47,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.datetime.toJavaLocalDateTime
 import me.rerere.ai.core.TokenUsage
@@ -56,7 +67,9 @@ import me.rerere.hugeicons.stroke.Layers01
 import me.rerere.hugeicons.stroke.Repeat
 import me.rerere.hugeicons.stroke.Zap
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.datastore.findArchivedModel
 import me.rerere.rikkahub.data.datastore.findModelById
+import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.utils.formatNumber
 import me.rerere.rikkahub.utils.toFixed
@@ -128,6 +141,59 @@ internal fun computeEffectiveTps(
     return null
 }
 
+data class ConversationTokenUsage(
+    val promptTokens: Long,
+    val cachedTokens: Long,
+    val completionTokens: Long,
+    val totalTokens: Long,
+    val replyCount: Int,
+    val totalSteps: Int,
+)
+
+/**
+ * 汇总整个会话（含同节点重生成分支）真实产生的累计 Token 消耗。
+ */
+internal fun computeConversationTokenUsage(nodes: List<MessageNode>): ConversationTokenUsage? {
+    var prompt = 0L
+    var cached = 0L
+    var completion = 0L
+    var total = 0L
+    var replies = 0
+    var steps = 0
+
+    for (node in nodes) {
+        for (msg in node.messages) {
+            val usage = msg.usage ?: continue
+            val msgPrompt = usage.promptTokens.coerceAtLeast(0).toLong()
+            val msgCached = usage.cachedTokens.coerceAtLeast(0).toLong()
+            val msgCompletion = usage.completionTokens.coerceAtLeast(0).toLong()
+            val msgTotal = if (usage.totalTokens > 0) {
+                usage.totalTokens.toLong()
+            } else {
+                msgPrompt + msgCompletion
+            }
+            if (msgTotal <= 0L && msgPrompt <= 0L && msgCompletion <= 0L) continue
+
+            prompt += msgPrompt
+            cached += msgCached
+            completion += msgCompletion
+            total += msgTotal
+            replies += 1
+            steps += (msg.stepCount ?: 1).coerceAtLeast(1)
+        }
+    }
+
+    if (replies == 0) return null
+    return ConversationTokenUsage(
+        promptTokens = prompt,
+        cachedTokens = cached,
+        completionTokens = completion,
+        totalTokens = total,
+        replyCount = replies,
+        totalSteps = steps,
+    )
+}
+
 /**
  * 消息底部精简遥测行：默认只保留最关键的 TPS 与上下文占用（多步附步数），点击展开高密度 Dashboard 面板。
  */
@@ -135,6 +201,7 @@ internal fun computeEffectiveTps(
 fun ChatMessageNerdLine(
     message: UIMessage,
     modifier: Modifier = Modifier,
+    conversationUsage: ConversationTokenUsage? = null,
     color: Color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f),
 ) {
     val settings = LocalSettings.current
@@ -146,10 +213,16 @@ fun ChatMessageNerdLine(
         settings.findModelById(message.modelId)
     }
     val contextLength = resolvedModel?.contextLength?.takeIf { it > 0 }
-    val modelName = remember(resolvedModel, message.modelSnapshot) {
+    val archivedModel = remember(settings.archivedModels, message.modelId) {
+        settings.findArchivedModel(message.modelId)
+    }
+    val modelName = remember(resolvedModel, message.modelSnapshot, archivedModel) {
         resolvedModel?.displayName?.takeIf { it.isNotBlank() }
+            ?: resolvedModel?.modelId?.takeIf { it.isNotBlank() }
             ?: message.modelSnapshot?.displayName?.takeIf { it.isNotBlank() }
             ?: message.modelSnapshot?.modelId?.takeIf { it.isNotBlank() }
+            ?: archivedModel?.displayName?.takeIf { it.isNotBlank() }
+            ?: archivedModel?.modelId?.takeIf { it.isNotBlank() }
     }
     var showDetails by rememberSaveable { mutableStateOf(false) }
 
@@ -192,6 +265,7 @@ fun ChatMessageNerdLine(
     if (showDetails) {
         UsageDashboardSheet(
             stats = stats,
+            conversationUsage = conversationUsage,
             modelName = modelName,
             contextLength = contextLength,
             onDismiss = { showDetails = false },
@@ -199,30 +273,64 @@ fun ChatMessageNerdLine(
     }
 }
 
+@Composable
+internal fun rememberSheetScrollGuard(scrollState: ScrollState): NestedScrollConnection = remember(scrollState) {
+    object : NestedScrollConnection {
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource,
+        ): Offset {
+            // 内容溢出可滚动时，彻底隔断内层滚动余量向 ModalBottomSheet 泄漏，避免两者抢手势引发抖动和拖不动；
+            // 短内容未溢出时全部透传，保留卡片区直接下拉关闭。
+            if (scrollState.maxValue <= 0) return Offset.Zero
+            return Offset(0f, available.y)
+        }
+
+        override suspend fun onPostFling(
+            consumed: Velocity,
+            available: Velocity,
+        ): Velocity {
+            if (scrollState.maxValue <= 0) return Velocity.Zero
+            return Velocity(0f, available.y)
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun UsageDashboardSheet(
     stats: NerdStats,
+    conversationUsage: ConversationTokenUsage?,
     modelName: String?,
     contextLength: Int?,
     onDismiss: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    val scrollState = rememberScrollState()
+    val scrollGuard = rememberSheetScrollGuard(scrollState)
+    val windowHeight = LocalWindowInfo.current.containerDpSize.height
+    val maxSheetHeight = (windowHeight * 0.78f).coerceAtLeast(360.dp)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        sheetState = sheetState,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .heightIn(max = maxSheetHeight),
         ) {
-            // 顶栏：标题 + 模型与结束状态胶囊
+            // 固定顶栏：位于滚动容器之外，作为原生无冲突拖拽关闭区域
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -246,209 +354,341 @@ private fun UsageDashboardSheet(
                 }
             }
 
-            // 2x2 高密度 KPI 网格卡片
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val tpsText = stats.tpsMetrics?.let { "${it.tps.toFixed(1)} tok/s" } ?: "--"
-                val tpsSubtitle = when (stats.tpsMetrics?.mode) {
-                    TpsMode.STREAMING -> stringResource(R.string.chat_message_usage_tps_streaming)
-                    TpsMode.BURST_TOTAL -> stringResource(R.string.chat_message_usage_tps_burst)
-                    TpsMode.WALL_CLOCK -> stringResource(R.string.chat_message_usage_tps_wall)
-                    null -> stringResource(R.string.chat_message_usage_no_data)
-                }
-                DashboardMetricTile(
-                    label = stringResource(R.string.chat_message_usage_speed),
-                    value = tpsText,
-                    subtitle = tpsSubtitle,
-                    valueColor = if (stats.tpsMetrics?.mode == TpsMode.BURST_TOTAL) {
-                        colorScheme.tertiary
-                    } else {
-                        colorScheme.onSurface
-                    },
-                    modifier = Modifier.weight(1f),
-                )
-
-                val ttftText = stats.ttftMs?.let { formatDurationMs(it) } ?: "--"
-                val totalTimeText = stats.totalElapsedMs?.let {
-                    stringResource(R.string.chat_message_usage_total_duration_short, formatDurationMs(it))
-                } ?: stringResource(R.string.chat_message_usage_no_data)
-                DashboardMetricTile(
-                    label = stringResource(R.string.chat_message_usage_ttft),
-                    value = ttftText,
-                    subtitle = totalTimeText,
-                    modifier = Modifier.weight(1f),
-                )
+            if (scrollState.value > 0) {
+                HorizontalDivider(color = colorScheme.outlineVariant.copy(alpha = 0.45f))
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .nestedScroll(scrollGuard)
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                val cacheRate = stats.cacheHitRate
-                val cacheValue = if (cacheRate != null) "${(cacheRate * 100f).toFixed(1)}%" else "--"
-                val cacheSub = if (stats.lastUsage.promptTokens > 0) {
-                    "${stats.lastUsage.cachedTokens.formatNumber()} / ${stats.lastUsage.promptTokens.formatNumber()}"
-                } else {
-                    stringResource(R.string.chat_message_usage_no_data)
-                }
-                DashboardMetricTile(
-                    label = stringResource(R.string.chat_message_usage_cache_rate),
-                    value = cacheValue,
-                    subtitle = cacheSub,
-                    valueColor = if ((cacheRate ?: 0f) >= 0.5f) colorScheme.primary else colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                )
-
-                val outputSub = buildList {
-                    if (stats.textChars > 0) {
-                        add(stringResource(R.string.chat_message_usage_text_chars, stats.textChars.formatNumber()))
-                    }
-                    if (stats.reasoningChars > 0) {
-                        add(stringResource(R.string.chat_message_usage_reasoning_chars, stats.reasoningChars.formatNumber()))
-                    }
-                }.joinToString(" · ").ifEmpty {
-                    stringResource(R.string.chat_message_usage_steps, stats.steps)
-                }
-                DashboardMetricTile(
-                    label = stringResource(R.string.chat_message_usage_output),
-                    value = "${stats.total.completionTokens.exact()} tok",
-                    subtitle = outputSub,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            // 上下文窗口分布条卡片
-            DashboardPanel {
-                val contextTokens = stats.contextTokens
+                // 2x2 高密度 KPI 网格卡片（同行等高对齐，副标题开放 2 行防长文本被截断遮挡）
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = stringResource(R.string.chat_message_usage_context),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium,
+                    val tpsText = stats.tpsMetrics?.let { "${it.tps.toFixed(1)} tok/s" } ?: "--"
+                    val tpsSubtitle = when (stats.tpsMetrics?.mode) {
+                        TpsMode.STREAMING -> stringResource(R.string.chat_message_usage_tps_streaming)
+                        TpsMode.BURST_TOTAL -> stringResource(R.string.chat_message_usage_tps_burst)
+                        TpsMode.WALL_CLOCK -> stringResource(R.string.chat_message_usage_tps_wall)
+                        null -> stringResource(R.string.chat_message_usage_no_data)
+                    }
+                    DashboardMetricTile(
+                        label = stringResource(R.string.chat_message_usage_speed),
+                        value = tpsText,
+                        subtitle = tpsSubtitle,
+                        valueColor = if (stats.tpsMetrics?.mode == TpsMode.BURST_TOTAL) {
+                            colorScheme.tertiary
+                        } else {
+                            colorScheme.onSurface
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
                     )
-                    if (contextLength != null) {
-                        val fraction = contextTokens.toFloat() / contextLength
-                        UsageValue(
-                            text = "${contextTokens.formatNumber()} / ${contextLength.formatNumber()} · ${(fraction * 100).toFixed(0)}%",
-                            color = if (fraction >= 0.9f) colorScheme.error else colorScheme.onSurfaceVariant,
-                        )
+
+                    val ttftText = stats.ttftMs?.let { formatDurationMs(it) } ?: "--"
+                    val preMs = stats.preRetrievalMs
+                    val totalTimeText = buildList {
+                        if (preMs > 0L) {
+                            add(stringResource(R.string.chat_message_usage_pre_retrieval_short, formatDurationMs(preMs)))
+                        }
+                        stats.totalElapsedMs?.let {
+                            add(stringResource(R.string.chat_message_usage_total_duration_short, formatDurationMs(it)))
+                        }
+                    }.joinToString("\n").ifEmpty { stringResource(R.string.chat_message_usage_no_data) }
+                    DashboardMetricTile(
+                        label = stringResource(R.string.chat_message_usage_ttft),
+                        value = ttftText,
+                        subtitle = totalTimeText,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val cacheRate = stats.cacheHitRate
+                    val cacheValue = if (cacheRate != null) "${(cacheRate * 100f).toFixed(1)}%" else "--"
+                    val cacheSub = if (stats.lastUsage.promptTokens > 0) {
+                        "${stats.lastUsage.cachedTokens.formatNumber()} / ${stats.lastUsage.promptTokens.formatNumber()}"
                     } else {
-                        UsageValue(
-                            text = "${contextTokens.exact()} tok",
-                            color = colorScheme.onSurfaceVariant,
-                        )
+                        stringResource(R.string.chat_message_usage_no_data)
                     }
-                }
-                ContextUsageBar(lastUsage = stats.lastUsage, contextLength = contextLength)
-            }
+                    DashboardMetricTile(
+                        label = stringResource(R.string.chat_message_usage_cache_rate),
+                        value = cacheValue,
+                        subtitle = cacheSub,
+                        valueColor = if ((cacheRate ?: 0f) >= 0.5f) colorScheme.primary else colorScheme.onSurface,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
 
-            // 耗时拆解卡片（首字等待 vs 纯生成吐字）
-            val ttftMs = stats.ttftMs
-            val genMs = stats.generationTimeMs
-            if (ttftMs != null && genMs != null && (ttftMs > 0L || genMs > 0L)) {
+                    val outputSub = buildList {
+                        if (stats.textChars > 0) {
+                            add(stringResource(R.string.chat_message_usage_text_chars, stats.textChars.formatNumber()))
+                        }
+                        if (stats.reasoningChars > 0) {
+                            add(stringResource(R.string.chat_message_usage_reasoning_chars, stats.reasoningChars.formatNumber()))
+                        }
+                    }.joinToString("\n").ifEmpty {
+                        stringResource(R.string.chat_message_usage_steps, stats.steps)
+                    }
+                    val outputValue = if (stats.total.completionTokens >= 100_000) {
+                        "${stats.total.completionTokens.formatNumber()} tok"
+                    } else {
+                        "${stats.total.completionTokens.exact()} tok"
+                    }
+                    DashboardMetricTile(
+                        label = stringResource(R.string.chat_message_usage_output),
+                        value = outputValue,
+                        subtitle = outputSub,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                }
+
+                // 上下文窗口分布条卡片
                 DashboardPanel {
-                    val sumMs = (ttftMs + genMs).coerceAtLeast(1L)
+                    val contextTokens = stats.contextTokens
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = stringResource(R.string.chat_message_usage_timing_breakdown),
+                            text = stringResource(R.string.chat_message_usage_context),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Medium,
                         )
-                        UsageValue(
-                            text = formatDurationMs(sumMs),
-                            color = colorScheme.onSurfaceVariant,
+                        if (contextLength != null) {
+                            val fraction = contextTokens.toFloat() / contextLength
+                            UsageValue(
+                                text = "${contextTokens.formatNumber()} / ${contextLength.formatNumber()} · ${(fraction * 100).toFixed(0)}%",
+                                color = if (fraction >= 0.9f) colorScheme.error else colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            UsageValue(
+                                text = "${contextTokens.exact()} tok",
+                                color = colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    ContextUsageBar(lastUsage = stats.lastUsage, contextLength = contextLength)
+                }
+
+                // 耗时拆解卡片（前置向量检索 / 决策精排 / 主模型首字 / 流式生成）
+                val embedMs = stats.embeddingTimeMs
+                val decisionMs = stats.decisionTimeMs
+                val ttftMs = stats.ttftMs
+                val genMs = stats.generationTimeMs
+                val hasPreRetrieval = (embedMs != null && embedMs > 0L) || (decisionMs != null && decisionMs > 0L)
+                val hasTimingBreakdown = hasPreRetrieval || (ttftMs != null && genMs != null && (ttftMs > 0L || genMs > 0L))
+                if (hasTimingBreakdown) {
+                    DashboardPanel {
+                        val sumMs = ((embedMs ?: 0L) + (decisionMs ?: 0L) + (ttftMs ?: 0L) + (genMs ?: 0L)).coerceAtLeast(1L)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.chat_message_usage_timing_breakdown),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            UsageValue(
+                                text = formatDurationMs(sumMs),
+                                color = colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        val timingSegments = buildList {
+                            if (embedMs != null && embedMs > 0L) {
+                                add(
+                                    UsageSegment(
+                                        label = stringResource(R.string.chat_message_usage_vector_recall),
+                                        tokens = embedMs.toInt().coerceAtLeast(1),
+                                        color = colorScheme.tertiary,
+                                        displayValue = "${formatDurationMs(embedMs)} (${(embedMs * 100f / sumMs).toFixed(0)}%)",
+                                    )
+                                )
+                            }
+                            if (decisionMs != null && decisionMs > 0L) {
+                                add(
+                                    UsageSegment(
+                                        label = stringResource(R.string.chat_message_usage_decision_rerank),
+                                        tokens = decisionMs.toInt().coerceAtLeast(1),
+                                        color = Color(0xFFD97706),
+                                        displayValue = "${formatDurationMs(decisionMs)} (${(decisionMs * 100f / sumMs).toFixed(0)}%)",
+                                    )
+                                )
+                            }
+                            if (ttftMs != null && ttftMs > 0L) {
+                                add(
+                                    UsageSegment(
+                                        label = stringResource(
+                                            if (hasPreRetrieval) {
+                                                R.string.chat_message_usage_model_ttft_wait
+                                            } else {
+                                                R.string.chat_message_usage_ttft_wait
+                                            }
+                                        ),
+                                        tokens = ttftMs.toInt().coerceAtLeast(1),
+                                        color = colorScheme.secondary,
+                                        displayValue = "${formatDurationMs(ttftMs)} (${(ttftMs * 100f / sumMs).toFixed(0)}%)",
+                                    )
+                                )
+                            }
+                            if (genMs != null && genMs > 0L) {
+                                add(
+                                    UsageSegment(
+                                        label = stringResource(R.string.chat_message_usage_stream_gen),
+                                        tokens = genMs.toInt().coerceAtLeast(1),
+                                        color = colorScheme.primary,
+                                        displayValue = "${formatDurationMs(genMs)} (${(genMs * 100f / sumMs).toFixed(0)}%)",
+                                    )
+                                )
+                            }
+                        }
+                        SegmentedProgressBar(
+                            segments = timingSegments,
+                            capacity = sumMs.toInt(),
                         )
                     }
-                    val timingSegments = listOf(
-                        UsageSegment(
-                            label = stringResource(R.string.chat_message_usage_ttft_wait),
-                            tokens = ttftMs.toInt().coerceAtLeast(0),
-                            color = colorScheme.secondary,
-                            displayValue = "${formatDurationMs(ttftMs)} (${(ttftMs * 100f / sumMs).toFixed(0)}%)",
-                        ),
-                        UsageSegment(
-                            label = stringResource(R.string.chat_message_usage_stream_gen),
-                            tokens = genMs.toInt().coerceAtLeast(0),
-                            color = colorScheme.primary,
-                            displayValue = "${formatDurationMs(genMs)} (${(genMs * 100f / sumMs).toFixed(0)}%)",
-                        ),
-                    ).filter { it.tokens > 0 }
-                    SegmentedProgressBar(
-                        segments = timingSegments,
-                        capacity = sumMs.toInt(),
-                    )
                 }
-            }
 
-            // 多步累计消耗（仅多步时显示）
-            if (stats.steps > 1) {
-                DashboardPanel {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                // 多步累计消耗（仅多步时显示）
+                if (stats.steps > 1) {
+                    DashboardPanel {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.chat_message_usage_multistep_summary, stats.steps),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            UsageValue(
+                                text = "${stats.total.totalTokens.takeIf { it > 0 }?.exact() ?: (stats.total.promptTokens + stats.total.completionTokens).exact()} tok",
+                                color = colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CompactStatColumn(
+                                label = stringResource(R.string.chat_message_usage_total_input),
+                                value = stats.total.promptTokens.toLong().formatCompactOrExact(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            CompactStatColumn(
+                                label = stringResource(R.string.chat_message_usage_total_cached),
+                                value = stats.total.cachedTokens.toLong().formatCompactOrExact(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            CompactStatColumn(
+                                label = stringResource(R.string.chat_message_usage_total_output),
+                                value = stats.total.completionTokens.toLong().formatCompactOrExact(),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                // 本轮工具调用明细（仅调用过工具时显示）
+                if (stats.toolCounts.isNotEmpty()) {
+                    DashboardPanel {
                         Text(
-                            text = stringResource(R.string.chat_message_usage_multistep_summary, stats.steps),
+                            text = stringResource(R.string.chat_message_usage_tools_used, stats.toolCounts.values.sum()),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Medium,
                         )
-                        UsageValue(
-                            text = "${stats.total.totalTokens.takeIf { it > 0 }?.exact() ?: (stats.total.promptTokens + stats.total.completionTokens).exact()} tok",
-                            color = colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        CompactStatColumn(
-                            label = stringResource(R.string.chat_message_usage_total_input),
-                            value = stats.total.promptTokens.exact(),
-                            modifier = Modifier.weight(1f),
-                        )
-                        CompactStatColumn(
-                            label = stringResource(R.string.chat_message_usage_total_cached),
-                            value = stats.total.cachedTokens.exact(),
-                            modifier = Modifier.weight(1f),
-                        )
-                        CompactStatColumn(
-                            label = stringResource(R.string.chat_message_usage_total_output),
-                            value = stats.total.completionTokens.exact(),
-                            modifier = Modifier.weight(1f),
-                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            stats.toolCounts.forEach { (toolName, count) ->
+                                val label = if (count > 1) "$toolName ×$count" else toolName
+                                DashboardBadge(
+                                    text = label,
+                                    containerColor = colorScheme.surfaceContainerHighest,
+                                    contentColor = colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
-            }
 
-            // 本轮工具调用明细（仅调用过工具时显示）
-            if (stats.toolCounts.isNotEmpty()) {
-                DashboardPanel {
-                    Text(
-                        text = stringResource(R.string.chat_message_usage_tools_used, stats.toolCounts.values.sum()),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        stats.toolCounts.forEach { (toolName, count) ->
-                            val label = if (count > 1) "$toolName ×$count" else toolName
-                            DashboardBadge(
-                                text = label,
-                                containerColor = colorScheme.surfaceContainerHighest,
-                                contentColor = colorScheme.onSurfaceVariant,
+                // 整个会话累计 Token 消耗
+                if (conversationUsage != null) {
+                    DashboardPanel {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val title = if (conversationUsage.totalSteps > conversationUsage.replyCount) {
+                                stringResource(
+                                    R.string.chat_message_usage_conversation_summary_steps,
+                                    conversationUsage.replyCount,
+                                    conversationUsage.totalSteps,
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.chat_message_usage_conversation_summary,
+                                    conversationUsage.replyCount,
+                                )
+                            }
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            UsageValue(
+                                text = "${conversationUsage.totalTokens.exact()} tok",
+                                color = colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CompactStatColumn(
+                                label = stringResource(R.string.chat_message_usage_total_input),
+                                value = conversationUsage.promptTokens.formatCompactOrExact(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            CompactStatColumn(
+                                label = stringResource(R.string.chat_message_usage_total_cached),
+                                value = conversationUsage.cachedTokens.formatCompactOrExact(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            CompactStatColumn(
+                                label = stringResource(R.string.chat_message_usage_total_output),
+                                value = conversationUsage.completionTokens.formatCompactOrExact(),
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
@@ -514,7 +754,7 @@ private fun DashboardMetricTile(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.outline,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -711,6 +951,8 @@ private data class NerdStats(
     val steps: Int,
     val contextTokens: Int,
     val cacheHitRate: Float?,
+    val embeddingTimeMs: Long?,
+    val decisionTimeMs: Long?,
     val generationTimeMs: Long?,
     val ttftMs: Long?,
     val totalElapsedMs: Long?,
@@ -719,7 +961,10 @@ private data class NerdStats(
     val reasoningChars: Int,
     val toolCounts: Map<String, Int>,
     val finishReason: String?,
-)
+) {
+    val preRetrievalMs: Long
+        get() = (embeddingTimeMs ?: 0L) + (decisionTimeMs ?: 0L)
+}
 
 private fun UIMessage.nerdStats(usage: TokenUsage): NerdStats {
     val last = lastRequestUsage() ?: usage
@@ -729,12 +974,17 @@ private fun UIMessage.nerdStats(usage: TokenUsage): NerdStats {
             doneAt.toJavaLocalDateTime()
         ).toMillis()
     }?.takeIf { it > 0L }
+    val embedMs = embeddingTimeMs?.takeIf { it > 0L }
+    val decMs = decisionTimeMs?.takeIf { it > 0L }
+    val preMs = (embedMs ?: 0L) + (decMs ?: 0L)
     val genMs = generationTimeMs?.takeIf { it > 0L }
     val resolvedTtftMs = ttftMs?.takeIf { it > 0L }
     val totalElapsedMs = when {
-        resolvedTtftMs != null && genMs != null -> resolvedTtftMs + genMs
+        resolvedTtftMs != null && genMs != null -> preMs + resolvedTtftMs + genMs
         wallDurationMs != null -> wallDurationMs
-        else -> genMs
+        genMs != null -> preMs + genMs
+        preMs > 0L -> preMs
+        else -> null
     }
     val tpsMetrics = computeEffectiveTps(
         completionTokens = usage.completionTokens,
@@ -760,6 +1010,8 @@ private fun UIMessage.nerdStats(usage: TokenUsage): NerdStats {
         steps = stepCount ?: 1,
         contextTokens = last.promptTokens + last.completionTokens,
         cacheHitRate = cacheHitRate,
+        embeddingTimeMs = embedMs,
+        decisionTimeMs = decMs,
         generationTimeMs = genMs,
         ttftMs = resolvedTtftMs,
         totalElapsedMs = totalElapsedMs,
@@ -783,3 +1035,11 @@ private fun formatDurationMs(ms: Long): String = when {
 }
 
 private fun Int.exact(): String = NumberFormat.getIntegerInstance().format(this)
+
+private fun Long.exact(): String = NumberFormat.getIntegerInstance().format(this)
+
+internal fun Long.formatCompactOrExact(): String = when {
+    this < 1_000_000L -> exact()
+    this < 1_000_000_000L -> "${(this / 1_000_000.0).toFixed(2)}M"
+    else -> "${(this / 1_000_000_000.0).toFixed(2)}B"
+}

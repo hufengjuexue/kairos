@@ -144,6 +144,7 @@ class SettingsStore internal constructor(
 
         // 提供商
         val PROVIDERS = stringPreferencesKey("providers")
+        val ARCHIVED_MODELS = stringPreferencesKey("archived_models")
 
         // 助手
         val SELECT_ASSISTANT = stringPreferencesKey("select_assistant")
@@ -266,13 +267,16 @@ class SettingsStore internal constructor(
         // 加载完成前的修改等真实设置出来再应用。已加载时这里不能挂起：输入框、slider 依赖修改同步生效
         if (state.value.init) awaitLoaded()
         synchronized(stateLock) {
-            val updated = fn(state.value)
+            val previous = state.value
+            val updated = fn(previous)
             if (updated.init) {
                 Log.w(TAG, "Cannot update dummy settings")
                 return
             }
+            // 删除模型或提供商前，先将旧状态里的模型快照保留到 archivedModels，防止历史消息与统计掉回"未知模型"
+            val withArchived = updated.withPreservedArchivedModels(previous)
             // 规整会重建提供商、助手等对象，而界面按引用判断它们有没有变：规整没改动任何东西时保留传入的实例
-            val normalized = updated.normalized()
+            val normalized = withArchived.normalized()
             state.value = if (normalized == updated) updated else normalized
         }
         persist()
