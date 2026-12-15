@@ -73,20 +73,21 @@ data class MemoryConsolidationRun(
 sealed interface MemoryDreamEvent {
     val memoryId: String
     val displayName: String
+    val automatic: Boolean
 
     data class Started(
         override val memoryId: String,
         override val displayName: String,
         val pendingTurns: Int,
         val pendingChars: Int = 0,
-        val automatic: Boolean,
+        override val automatic: Boolean,
     ) : MemoryDreamEvent
 
     data class Finished(
         override val memoryId: String,
         override val displayName: String,
         val run: MemoryConsolidationRun,
-        val automatic: Boolean,
+        override val automatic: Boolean,
     ) : MemoryDreamEvent
 }
 

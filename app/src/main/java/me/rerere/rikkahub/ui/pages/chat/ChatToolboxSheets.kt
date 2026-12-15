@@ -59,7 +59,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.ui.components.message.rememberSheetScrollGuard
 import me.rerere.rikkahub.ui.context.LocalToaster
-import me.rerere.ui.components.ToastType
+import me.rerere.ui.toast.ToastType
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -167,7 +167,9 @@ internal fun analyzeContextBreakdown(
                         part.output.filterIsInstance<UIMessagePart.Text>().sumOf { it.text.length }
                 }
                 is UIMessagePart.ServerTool -> {
-                    toolAndMediaChars += part.toolName.length + part.input.length + part.output.length
+                    toolAndMediaChars += part.toolName.length +
+                        (part.input?.toString()?.length ?: 0) +
+                        (part.output?.toString()?.length ?: 0)
                 }
                 is UIMessagePart.ToolResult -> {
                     toolAndMediaChars += part.content.toString().length
@@ -219,7 +221,9 @@ private fun messageCharLength(msg: UIMessage): Int = msg.parts.sumOf { part ->
         is UIMessagePart.Text -> part.text.length
         is UIMessagePart.Tool -> part.toolName.length + part.input.length +
             part.output.filterIsInstance<UIMessagePart.Text>().sumOf { it.text.length }
-        is UIMessagePart.ServerTool -> part.toolName.length + part.input.length + part.output.length
+        is UIMessagePart.ServerTool -> part.toolName.length +
+            (part.input?.toString()?.length ?: 0) +
+            (part.output?.toString()?.length ?: 0)
         is UIMessagePart.ToolResult -> part.content.toString().length
         is UIMessagePart.Image,
         is UIMessagePart.Document,
