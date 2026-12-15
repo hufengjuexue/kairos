@@ -662,12 +662,12 @@ private fun UsageDashboardSheet(
                                 text = title,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Medium,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
                             UsageValue(
-                                text = "${conversationUsage.totalTokens.exact()} tok",
+                                text = "${conversationUsage.totalTokens.formatCompactOrExact()} tok",
                                 color = colorScheme.onSurfaceVariant,
                             )
                         }

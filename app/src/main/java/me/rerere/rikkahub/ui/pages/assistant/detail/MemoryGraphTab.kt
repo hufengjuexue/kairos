@@ -607,23 +607,38 @@ private fun GraphNetworkCanvasCard(
                 val center = Offset(size.width / 2f, size.height / 2f)
                 fun toScreen(world: Offset): Offset = center + panOffset + (world - center) * zoom
 
-                val occupiedRects = mutableListOf<Rect>()
+                data class OccupiedBox(val rect: Rect, val ownerNodeId: String? = null)
+                val occupiedRects = mutableListOf<OccupiedBox>()
                 val pillBg = surfaceColor.copy(alpha = 0.88f)
                 val pillCorner = CornerRadius(6f, 6f)
 
-                fun tryReserveRect(rect: Rect, padding: Float = 3f): Boolean {
+                fun overlapArea(a: Rect, b: Rect): Float {
+                    val ow = (minOf(a.right, b.right) - maxOf(a.left, b.left)).coerceAtLeast(0f)
+                    val oh = (minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)).coerceAtLeast(0f)
+                    return ow * oh
+                }
+
+                fun tryReserveRect(
+                    rect: Rect,
+                    padding: Float = 2f,
+                    ignoreOwnerId: String? = null,
+                ): Boolean {
                     val inflated = Rect(
                         left = rect.left - padding,
                         top = rect.top - padding,
                         right = rect.right + padding,
                         bottom = rect.bottom + padding,
                     )
-                    if (occupiedRects.any { it.overlaps(inflated) }) return false
-                    occupiedRects += inflated
+                    val collides = occupiedRects.any { box ->
+                        (ignoreOwnerId == null || box.ownerNodeId != ignoreOwnerId) &&
+                            box.rect.overlaps(inflated)
+                    }
+                    if (collides) return false
+                    occupiedRects += OccupiedBox(inflated, ownerNodeId = ignoreOwnerId)
                     return true
                 }
 
-                // 预先把所有节点圆区域记为禁放区，防止标签压到圆点本体
+                // 预先把所有节点圆区域记为禁放区，防止标签压到其他节点圆点本体
                 val nodeScreenPos = HashMap<String, Offset>(nodes.size)
                 val nodeRadii = HashMap<String, Float>(nodes.size)
                 nodes.forEach { node ->
@@ -632,11 +647,14 @@ private fun GraphNetworkCanvasCard(
                     val radius = if (isSelected) (22f * zoom).coerceIn(16f, 32f) else (16f * zoom).coerceIn(11f, 26f)
                     nodeScreenPos[node.id] = pos
                     nodeRadii[node.id] = radius
-                    occupiedRects += Rect(
-                        left = pos.x - radius - 2f,
-                        top = pos.y - radius - 2f,
-                        right = pos.x + radius + 2f,
-                        bottom = pos.y + radius + 2f,
+                    occupiedRects += OccupiedBox(
+                        rect = Rect(
+                            left = pos.x - radius - 2f,
+                            top = pos.y - radius - 2f,
+                            right = pos.x + radius + 2f,
+                            bottom = pos.y + radius + 2f,
+                        ),
+                        ownerNodeId = node.id,
                     )
                 }
 
@@ -833,12 +851,12 @@ private fun GraphNetworkCanvasCard(
                     val padH = 5f
                     val padV = 2f
 
-                    // 下 -> 上 -> 右 -> 左依次寻找不与其他节点/文字重叠的落位
+                    // 下 -> 上 -> 右 -> 左依次寻找不与其他节点/文字重叠的落位（跳过自身圆点禁放区）
                     val candidateTopLefts = listOf(
-                        Offset(pos.x - tw / 2f, pos.y + radius + 5f),
-                        Offset(pos.x - tw / 2f, pos.y - radius - th - 5f),
-                        Offset(pos.x + radius + 6f, pos.y - th / 2f),
-                        Offset(pos.x - radius - tw - 6f, pos.y - th / 2f),
+                        Offset(pos.x - tw / 2f, pos.y + radius + 8f),
+                        Offset(pos.x - tw / 2f, pos.y - radius - th - 8f),
+                        Offset(pos.x + radius + 8f, pos.y - th / 2f),
+                        Offset(pos.x - radius - tw - 8f, pos.y - th / 2f),
                     )
                     var chosen: Offset? = null
                     for (cand in candidateTopLefts) {
@@ -848,25 +866,43 @@ private fun GraphNetworkCanvasCard(
                             right = cand.x + tw + padH,
                             bottom = cand.y + th + padV,
                         )
-                        if (tryReserveRect(rect, padding = 2f)) {
+                        if (tryReserveRect(rect, padding = 2f, ignoreOwnerId = node.id)) {
                             chosen = cand
                             break
                         }
                     }
-                    // 选中节点必显示；其余节点如果四周实在太挤则仅在缩放放大后展示，彻底消灭叠字
-                    val finalPos = chosen ?: if (isSelected) candidateTopLefts.first() else null
-                    if (finalPos != null) {
-                        drawRoundRect(
-                            color = pillBg,
-                            topLeft = Offset(finalPos.x - padH, finalPos.y - padV),
-                            size = Size(tw + padH * 2f, th + padV * 2f),
-                            cornerRadius = pillCorner,
+                    // 节点称呼必须可见：即使局部非常拥挤，也选与其他元素重叠面积最小的方向落位，并登记供边标签避让
+                    val finalPos = chosen ?: candidateTopLefts.minBy { cand ->
+                        val rect = Rect(
+                            left = cand.x - padH,
+                            top = cand.y - padV,
+                            right = cand.x + tw + padH,
+                            bottom = cand.y + th + padV,
                         )
-                        drawText(
-                            textLayoutResult = measured,
-                            topLeft = finalPos,
+                        occupiedRects.sumOf { box ->
+                            if (box.ownerNodeId == node.id) 0.0 else overlapArea(box.rect, rect).toDouble()
+                        }
+                    }.also { fallback ->
+                        occupiedRects += OccupiedBox(
+                            rect = Rect(
+                                left = fallback.x - padH - 2f,
+                                top = fallback.y - padV - 2f,
+                                right = fallback.x + tw + padH + 2f,
+                                bottom = fallback.y + th + padV + 2f,
+                            ),
+                            ownerNodeId = node.id,
                         )
                     }
+                    drawRoundRect(
+                        color = pillBg,
+                        topLeft = Offset(finalPos.x - padH, finalPos.y - padV),
+                        size = Size(tw + padH * 2f, th + padV * 2f),
+                        cornerRadius = pillCorner,
+                    )
+                    drawText(
+                        textLayoutResult = measured,
+                        topLeft = finalPos,
+                    )
                 }
 
                 // 3. 避让绘制关系边标签（绝不压盖节点名或其他边标签）

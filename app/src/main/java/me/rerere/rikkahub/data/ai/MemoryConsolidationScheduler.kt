@@ -111,6 +111,7 @@ data class MemoryConsolidationStatus(
     val pendingTurns: Int = 0,
     val pendingChars: Int = 0,
     val running: Boolean = false,
+    val progressText: String? = null,
     val lastRun: MemoryConsolidationRun? = null,
 )
 
@@ -163,6 +164,13 @@ interface MemoryConsolidationWorker {
         fullReview: Boolean,
     ): MemoryConsolidationRun?
 
+    suspend fun consolidate(
+        memoryId: String,
+        conversationIds: Set<Uuid>,
+        fullReview: Boolean,
+        onProgress: (String) -> Unit,
+    ): MemoryConsolidationRun? = consolidate(memoryId, conversationIds, fullReview)
+
     /** 仅同步关系图谱：只读记忆库与近期对话，绝不修改任何 Markdown 记忆文件或整理进度 */
     suspend fun syncGraph(memoryId: String): GraphSyncRun? = null
 
@@ -195,6 +203,7 @@ class MemoryConsolidationScheduler(
     // memoryId -> (conversationId -> 待整理的对话)
     private val pending = mutableMapOf<String, Map<Uuid, PendingMemoryConversation>>()
     private val timers = mutableMapOf<String, Job>()
+    private val activeJobs = mutableMapOf<String, Job>()
     private val runLocks = mutableMapOf<String, Mutex>()
     private val graphRunLocks = mutableMapOf<String, Mutex>()
 
@@ -278,9 +287,9 @@ class MemoryConsolidationScheduler(
     fun organize(memoryId: String) {
         // 查数据库要一会儿，先标成进行中，免得这期间连点几下排上好几次整理
         if (status.value[memoryId]?.running == true) return
-        updateStatus(memoryId) { it.copy(running = true) }
+        updateStatus(memoryId) { it.copy(running = true, progressText = null) }
         cancelTimer(memoryId)
-        scope.launch {
+        val job = scope.launch {
             var started = false
             try {
                 // 进程重启后内存里的待整理列表可能是空的，把数据库里的也算上
@@ -289,7 +298,25 @@ class MemoryConsolidationScheduler(
                 run(memoryId, manual = true)
             } finally {
                 // run 自己会收尾，这里只管没走到它的情况
-                if (!started) updateStatus(memoryId) { it.copy(running = false) }
+                if (!started) updateStatus(memoryId) { it.copy(running = false, progressText = null) }
+            }
+        }
+        registerActiveJob(memoryId, job)
+    }
+
+    /** 主动取消正在进行的记忆整理（避免慢通道或异常长时间占用界面） */
+    fun cancel(memoryId: String) {
+        cancelTimer(memoryId)
+        val job = synchronized(lock) { activeJobs.remove(memoryId) }
+        job?.cancel()
+        updateStatus(memoryId) { it.copy(running = false, progressText = null) }
+    }
+
+    private fun registerActiveJob(memoryId: String, job: Job) {
+        synchronized(lock) { activeJobs[memoryId] = job }
+        job.invokeOnCompletion {
+            synchronized(lock) {
+                if (activeJobs[memoryId] === job) activeJobs.remove(memoryId)
             }
         }
     }
@@ -369,7 +396,8 @@ class MemoryConsolidationScheduler(
     }
 
     private fun launchRun(memoryId: String) {
-        scope.launch { runAutomatically(memoryId) }
+        val job = scope.launch { runAutomatically(memoryId) }
+        registerActiveJob(memoryId, job)
     }
 
     private suspend fun runAutomatically(memoryId: String) {
@@ -398,7 +426,7 @@ class MemoryConsolidationScheduler(
         val initialTurns = initialPending.values.sumOf { it.turns }
         val initialChars = initialPending.values.sumOf { it.chars }
 
-        updateStatus(memoryId) { it.copy(running = true) }
+        updateStatus(memoryId) { it.copy(running = true, progressText = null) }
         _dreamEvents.tryEmit(
             MemoryDreamEvent.Started(
                 memoryId = memoryId,
@@ -429,7 +457,7 @@ class MemoryConsolidationScheduler(
             }
         } finally {
             hold.close()
-            updateStatus(memoryId) { it.copy(running = false, lastRun = run ?: it.lastRun) }
+            updateStatus(memoryId) { it.copy(running = false, progressText = null, lastRun = run ?: it.lastRun) }
             run?.let { completed ->
                 _dreamEvents.tryEmit(
                     MemoryDreamEvent.Finished(
@@ -452,7 +480,11 @@ class MemoryConsolidationScheduler(
     ): MemoryConsolidationRun? {
         val started = TimeSource.Monotonic.markNow()
         val result = try {
-            worker.consolidate(memoryId, ids, fullReview)
+            worker.consolidate(memoryId, ids, fullReview) { progress ->
+                updateStatus(memoryId) { current ->
+                    if (current.running) current.copy(progressText = progress) else current
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
