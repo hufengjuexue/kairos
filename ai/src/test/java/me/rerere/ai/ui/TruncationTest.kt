@@ -23,6 +23,18 @@ class TruncationTest {
         assertEquals(MessageTruncationKind.SAFETY, classifyFinishReason("PROHIBITED_CONTENT"))
         assertEquals(MessageTruncationKind.SAFETY, classifyFinishReason("content_filter"))
 
+        assertEquals(MessageTruncationKind.EMPTY, classifyFinishReason(FINISH_REASON_EMPTY_RESPONSE))
+        assertEquals(MessageTruncationKind.EMPTY, classifyFinishReason("OTHER"))
+        assertEquals(MessageTruncationKind.EMPTY, UIMessage.assistant("").truncationKind())
+        assertEquals(
+            MessageTruncationKind.EMPTY,
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(UIMessagePart.Reasoning("思考了一堆但正文被吞")),
+                finishReason = "STOP",
+            ).truncationKind(),
+        )
+
         assertEquals(MessageTruncationKind.NONE, classifyFinishReason("STOP"))
         assertEquals(MessageTruncationKind.NONE, classifyFinishReason("end_turn"))
         assertEquals(MessageTruncationKind.NONE, classifyFinishReason(null))
@@ -30,6 +42,7 @@ class TruncationTest {
         assertTrue(isAutoContinuableTruncation("MAX_TOKENS"))
         assertTrue(isAutoContinuableTruncation(FINISH_REASON_INTERRUPTED))
         assertFalse(isAutoContinuableTruncation("SAFETY"))
+        assertFalse(isAutoContinuableTruncation(FINISH_REASON_EMPTY_RESPONSE))
         assertFalse(isAutoContinuableTruncation("STOP"))
     }
 

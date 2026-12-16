@@ -9,6 +9,7 @@ import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.DecisionGenerationParams
 import me.rerere.ai.provider.DecisionQuestion
 import me.rerere.ai.provider.EmbeddingGenerationParams
+import me.rerere.ai.provider.EmbeddingTaskType
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelType
 import me.rerere.ai.provider.Provider
@@ -41,7 +42,7 @@ private const val TAG = "MemoryVectorTail"
  * 记忆库 + 溢出历史对话自动尾部近因注入转换器（两阶段检索 + 决策精排）：
  * - /core.md 与 /state.md（及旧版 /profile.md、/preferences.md）已在头部常驻；
  * - 一阶段（粗召回）：优先走云端 Embedding 余弦相似度并持久化到 VectorStoreCache，无模型时退回本地词法相关性；
- * - 二阶段（决策重排）：若配置了 Google `gemini-decision-1`（Decisions API 单前向批量打分）或轻量快速对话模型，
+ * - 二阶段（决策重排）：若配置了 Google `gemini-decision-2`（Decisions API 单前向批量打分）或轻量快速对话模型，
  *   对扩召回候选池（Embedding + 词法并集）做精准上下文裁决，过滤误召回并保留 Top-K；接口异常自动冷却并无感回退一阶段结果；
  * - 将命中片段以独立 synthetic system 消息注入最后一条 User 消息前，同轮工具多步循环冻结召回结果，100% 保护前缀缓存。
  */
@@ -82,6 +83,20 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         conversationId?.toString()?.let { lastTurnTimings.remove(it) }
     }
 
+    /**
+     * 清除指定会话的同轮冻结召回缓存：
+     * 在新一轮 [ChatService.runTurn] 开始时（含重新生成 Roll / 编辑重发）调用，
+     * 既保证同轮多步工具调用期间冻结召回保护 Prompt Caching，又确保每次 Roll 都能重新走向量召回与决策精排。
+     */
+    fun clearFrozenRecall(conversationId: Uuid?) {
+        val convSuffix = ":${conversationId ?: "no-conversation"}"
+        frozenTurnRecall.keys.removeIf { it.endsWith(convSuffix) }
+    }
+
+    fun clearAllFrozenRecalls() {
+        frozenTurnRecall.clear()
+    }
+
     fun consumeTurnTiming(conversationId: Uuid?): TurnRecallTiming? {
         val key = conversationId?.toString() ?: return null
         return lastTurnTimings.remove(key)
@@ -92,24 +107,31 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
     private const val DECISION_FAILURE_TTL_MS = 60_000L
     private const val MAX_RECALLED_CHUNKS = 6
     private const val MAX_LEXICAL_CHUNKS = 4
-    private const val MAX_GRAPH_CHUNKS = 4
+    private const val MAX_GRAPH_CHUNKS = 6
     private const val MAX_FALLBACK_GRAPH_CHUNKS = 2
-    private const val MAX_DECISION_CANDIDATES = 24
-    private const val MAX_LEXICAL_CANDIDATES = 8
+    // Decisions API 原生支持 262K 上下文 + 1000 题单前向 0 输出 token；扩充至 48 条候选 + 6000 字语境充分释放精排眼界
+    private const val MAX_DECISION_CANDIDATES = 48
+    private const val MAX_LEXICAL_CANDIDATES = 12
+    // 三源分层保底配额：防止长对话早年口水话挤爆候选池，确保记忆档案与关系图谱公平进入二阶段裁判席
+    private const val STRATIFIED_MEMORY_QUOTA = 14
+    private const val STRATIFIED_GRAPH_QUOTA = 10
+    private const val STRATIFIED_DIALOG_QUOTA = 12
     private const val COARSE_EMBED_FLOOR = 0.12f
     private const val COARSE_LEXICAL_FLOOR = 0.04f
     private const val DECISION_MIN_SCORE = 1.5
-    private const val MAX_CONTEXT_CHARS_FOR_DECISION = 2400
+    private const val MAX_CONTEXT_CHARS_FOR_DECISION = 6000
     private const val MAX_CHUNK_CHARS_FOR_DECISION = 2400
+    private const val MIN_DECISION_CONTEXT_MESSAGES = 6
     private const val MAX_SECTION_CHARS = 2200
     private const val MIN_CHUNK_CHARS = 160
     private const val DIALOGUE_PATH = "/history/dialogue"
     private const val DIALOGUE_TITLE = "早期对话回顾"
+    private const val EMBED_CACHE_SCHEMA_VERSION = "v2_asym"
     private val DECISION_SCORE_CRITERIA = listOf(
-        "0: Completely irrelevant to what the current conversation needs",
-        "1: Weakly tangential (e.g. generic keyword overlap) and unhelpful for the next reply",
-        "2: Relevant background, person, preference, or event that meaningfully aids continuity",
-        "3: Directly referenced, asked about, or essential for maintaining continuity in this turn",
+        "0: Irrelevant filler, generic world trivia, or historical noise unrelated to the current scene and reply",
+        "1: Weakly tangential keyword overlap only; injecting it would distract rather than help the next reply",
+        "2: Meaningfully useful RP continuity (character backstory, secret/taboo, item ownership, emotional subtext, or relevant relationship/event context)",
+        "3: Essential continuity for this exact turn (directly referenced or implied, unresolved vow/foreshadowing, active relationship shift, or constraint that prevents OOC/contradiction)",
     )
 
     @Volatile
@@ -147,7 +169,9 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         if (candidateFiles.isEmpty() && overflowMessages.isEmpty() && graphSnapshot.nodes.isEmpty()) return messages
 
         val turnKey = "${ctx.assistant.id}:${ctx.conversationId ?: "no-conversation"}"
-        val lastUserMsgId = messages.lastOrNull { it.role == MessageRole.USER && !it.isSynthetic }?.id?.toString()
+        val lastUserMsg = messages.lastOrNull { it.role == MessageRole.USER && !it.isSynthetic }
+        val lastUserMsgId = lastUserMsg?.id?.toString()
+        val lastUserTextHash = lastUserMsg?.toText()?.hashCode() ?: 0
         val memoryHash = candidateFiles.fold(1) { acc, f -> 31 * acc + f.version.hashCode() }
         val graphHash = graphSnapshot.nodes.size * 31 +
             graphSnapshot.edges.size * 17 +
@@ -155,7 +179,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         val overflowHash = overflowMessages.size * 31 + (overflowMessages.lastOrNull()?.id?.hashCode() ?: 0)
         val configHash = (ctx.settings.vectorStorageModelId?.hashCode() ?: 0) * 31 +
             (ctx.settings.vectorDecisionModelId?.hashCode() ?: 0)
-        val stateHash = ((memoryHash * 31 + graphHash) * 31 + overflowHash) * 31 + configHash
+        val stateHash = (((memoryHash * 31 + graphHash) * 31 + overflowHash) * 31 + configHash) * 31 + lastUserTextHash
 
         val recalledPrompt = if (lastUserMsgId != null) {
             val frozen = frozenTurnRecall[turnKey]?.takeIf {
@@ -210,9 +234,11 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
     ): String = withContext(Dispatchers.IO) {
         runCatching {
             val settings = ctx.settings
-            val recentMessages = messages
-                .filter { it.role != MessageRole.SYSTEM && !it.isSynthetic }
-                .takeLast(settings.vectorStorageScanDepth.coerceAtLeast(1))
+            val nonSystemMessages = messages.filter { it.role != MessageRole.SYSTEM && !it.isSynthetic }
+            val recentMessages = nonSystemMessages.takeLast(settings.vectorStorageScanDepth.coerceAtLeast(1))
+            val decisionMessages = nonSystemMessages.takeLast(
+                maxOf(settings.vectorStorageScanDepth, MIN_DECISION_CONTEXT_MESSAGES)
+            )
             val query = recentMessages
                 .joinToString("\n") { it.toText() }
                 .trim()
@@ -283,7 +309,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                         ctx.processingStatus.value = context.getString(R.string.chat_processing_decision_rerank)
                         didUpdateStatus = true
                         val decisionContext = formatDecisionContext(
-                            recentMessages = recentMessages,
+                            recentMessages = decisionMessages,
                             assistantName = ctx.assistant.name.ifBlank { "角色" },
                         )
                         val decisionMark = TimeSource.Monotonic.markNow()
@@ -358,7 +384,11 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         val queryVector = runCatching {
             providerHandler.generateEmbedding(
                 providerSetting = providerSetting,
-                params = EmbeddingGenerationParams(model = model, input = listOf(query)),
+                params = EmbeddingGenerationParams(
+                    model = model,
+                    input = listOf(query),
+                    taskType = EmbeddingTaskType.RETRIEVAL_QUERY,
+                ),
             ).embeddings.firstOrNull()?.toFloatArray()
         }.getOrElse {
             embedFailureUntil = System.currentTimeMillis() + EMBED_FAILURE_TTL_MS
@@ -373,6 +403,8 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                         params = EmbeddingGenerationParams(
                             model = model,
                             input = batch.map { it.embedText },
+                            taskType = EmbeddingTaskType.RETRIEVAL_DOCUMENT,
+                            titles = batch.map { "${it.title} (${it.path})" },
                         ),
                     )
                 }.onSuccess { result ->
@@ -528,11 +560,10 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         priorityChunks: List<RecallChunk> = emptyList(),
     ): List<RecallChunk> {
         val embedFloor = minOf(threshold, COARSE_EMBED_FLOOR)
-        val embedTop = scoredEmbed.orEmpty()
+        val sortedEmbed = scoredEmbed.orEmpty()
             .asSequence()
             .filter { it.second >= embedFloor }
             .sortedByDescending { it.second }
-            .take(MAX_DECISION_CANDIDATES)
             .map { it.first }
             .toList()
         val lexicalTop = scoreByLexical(query, chunks, minScore = COARSE_LEXICAL_FLOOR)
@@ -546,8 +577,14 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 val key = "${chunk.namespace}\n${chunk.path}\n${chunk.order}"
                 if (seen.add(key)) add(chunk)
             }
+            // 1. 直呼实体名/别名的图谱锚点最优先
             priorityChunks.forEach(::addUnique)
-            embedTop.forEach(::addUnique)
+            // 2. 三源分层保底配额：防止大量早年对话挤占全部席位，确保记忆档案、图谱与早年对话各自推选最强候选
+            sortedEmbed.filter { it.namespace == "mem_chunk" }.take(STRATIFIED_MEMORY_QUOTA).forEach(::addUnique)
+            sortedEmbed.filter { it.namespace == "graph" }.take(STRATIFIED_GRAPH_QUOTA).forEach(::addUnique)
+            sortedEmbed.filter { it.namespace == "dialog_chunk" }.take(STRATIFIED_DIALOG_QUOTA).forEach(::addUnique)
+            // 3. 剩余席位按全局向量相似度补满 + 词法命中补盲
+            sortedEmbed.forEach(::addUnique)
             lexicalTop.forEach(::addUnique)
         }
     }
@@ -664,7 +701,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 put(
                     "c_$index",
                     DecisionQuestion.Score(
-                        instructions = "Evaluate how relevant and helpful this memory snippet is for replying to the current conversation context:\n\n[${chunk.path} | ${chunk.title}]\n$snippet",
+                        instructions = "Roleplay continuity reranking: judge how helpful this candidate memory/graph/dialogue snippet is for writing the next in-character reply to the shared conversation context. Prioritize unresolved vows, foreshadowing, secrets/taboos, active relationships ([现行生效]), and direct emotional/plot callbacks; distinguish [历史已变更/已撤销，非现状] as past history rather than current truth, and score generic irrelevant trivia 0.\n\n[${chunk.path} | ${chunk.title}]\n$snippet",
                         criteria = DECISION_SCORE_CRITERIA,
                     ),
                 )
@@ -965,5 +1002,5 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
     }
 
     private fun cacheKey(modelId: Uuid, namespace: String, text: String): String =
-        "$modelId\n$namespace\n${text.trim()}"
+        "$EMBED_CACHE_SCHEMA_VERSION\n$modelId\n$namespace\n${text.trim()}"
 }

@@ -68,18 +68,21 @@ import me.rerere.hugeicons.stroke.Book01
 import me.rerere.hugeicons.stroke.ChartColumn
 import me.rerere.hugeicons.stroke.CloudServer
 import me.rerere.hugeicons.stroke.Code
+import me.rerere.hugeicons.stroke.Codesandbox
 import me.rerere.hugeicons.stroke.ComputerTerminal01
 import me.rerere.hugeicons.stroke.Layers01
 import me.rerere.hugeicons.stroke.Delete01
+import me.rerere.hugeicons.stroke.Favourite
 import me.rerere.hugeicons.stroke.FileEdit
+import me.rerere.hugeicons.stroke.Files02
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.FolderCode
 import me.rerere.hugeicons.stroke.FolderAdd
 import me.rerere.hugeicons.stroke.FolderOpen
 import me.rerere.hugeicons.stroke.ImageToVideo
-import me.rerere.hugeicons.stroke.InLove
 import me.rerere.hugeicons.stroke.LanguageCircle
 import me.rerere.hugeicons.stroke.LookTop
+import me.rerere.hugeicons.stroke.MagicWand01
 import me.rerere.hugeicons.stroke.McpServer
 import me.rerere.hugeicons.stroke.Message01
 import me.rerere.hugeicons.stroke.MessageAdd01
@@ -87,11 +90,13 @@ import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.PencilEdit01
 import me.rerere.hugeicons.stroke.Pin
 import me.rerere.hugeicons.stroke.PinOff
+import me.rerere.hugeicons.stroke.Play
+import me.rerere.hugeicons.stroke.Puzzle
 import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Settings03
+import me.rerere.hugeicons.stroke.SlidersHorizontal
 import me.rerere.hugeicons.stroke.Sorting01
-import me.rerere.hugeicons.stroke.Sparkles
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.TransactionHistory
 import me.rerere.rikkahub.BuildConfig
@@ -420,6 +425,57 @@ fun ChatDrawerContent(
         }
     }
 
+    val currentAssistantName = settings.getCurrentAssistant().name
+        .ifBlank { stringResource(R.string.assistant_page_default_assistant) }
+    val currentWorkshopName = effectiveWorkspace?.name
+        ?: stringResource(R.string.home_page_tab_workshop)
+    val triggerPhaseJump: () -> Unit = {
+        val toWorkshop = drawerMode != DrawerMode.WORKSHOP
+        val animatePhase = settings.displaySetting.enablePhaseTransitionAnimation
+        scope.launch {
+            if (toWorkshop) {
+                val (wsId, targetChatId) = drawerVm.resolveWorkshopJumpTarget()
+                val commitAction = {
+                    drawerMode = DrawerMode.WORKSHOP
+                    onCloseDrawer()
+                    navigateToChatPage(
+                        navigator = navController,
+                        chatId = targetChatId,
+                        workspaceId = wsId,
+                    )
+                }
+                if (animatePhase) {
+                    KairosPhaseTransitionController.trigger(
+                        toWorkshop = true,
+                        subtitle = "Agent 工坊 · $currentWorkshopName",
+                        onCommit = commitAction,
+                    )
+                } else {
+                    commitAction()
+                }
+            } else {
+                val targetChatId = drawerVm.resolveCharacterJumpTarget()
+                val commitAction = {
+                    drawerMode = DrawerMode.CHARACTER
+                    onCloseDrawer()
+                    navigateToChatPage(
+                        navigator = navController,
+                        chatId = targetChatId,
+                    )
+                }
+                if (animatePhase) {
+                    KairosPhaseTransitionController.trigger(
+                        toWorkshop = false,
+                        subtitle = "角色剧场 · $currentAssistantName",
+                        onCommit = commitAction,
+                    )
+                } else {
+                    commitAction()
+                }
+            }
+        }
+    }
+
     ModalDrawerSheet(
         modifier = Modifier.width(300.dp)
     ) {
@@ -427,11 +483,10 @@ fun ChatDrawerContent(
             modifier = Modifier.padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (drawerMode == DrawerMode.WORKSHOP) {
-                KairosWorkshopEnergyBar(
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
+            KairosPhaseHeaderStrip(
+                isWorkshopMode = drawerMode == DrawerMode.WORKSHOP,
+                onClick = triggerPhaseJump,
+            )
             if (!scrollableHeader) {
                 drawerHeader()
             }
@@ -535,64 +590,8 @@ fun ChatDrawerContent(
                 )
             }
 
-            // 紧贴在角色头像正上方的「Kairos 相位奇点切换键」：
-            // 主点击触发机械触觉 + 全屏 Kairos 相位冲击波跃迁直达工坊/剧场；右侧小键仅切换抽屉列表视图
-            val currentAssistantName = settings.getCurrentAssistant().name
-                .ifBlank { stringResource(R.string.assistant_page_default_assistant) }
-            val currentWorkshopName = effectiveWorkspace?.name
-                ?: stringResource(R.string.home_page_tab_workshop)
-            KairosPhaseSwitchOrb(
-                isWorkshopMode = drawerMode == DrawerMode.WORKSHOP,
-                targetLabel = if (drawerMode == DrawerMode.WORKSHOP) currentAssistantName else currentWorkshopName,
-                onPhaseJump = { origin ->
-                    val toWorkshop = drawerMode != DrawerMode.WORKSHOP
-                    scope.launch {
-                        if (toWorkshop) {
-                            val (wsId, targetChatId) = drawerVm.resolveWorkshopJumpTarget()
-                            KairosPhaseTransitionController.trigger(
-                                toWorkshop = true,
-                                origin = origin,
-                                subtitle = "WORKSHOP // $currentWorkshopName",
-                                onCommit = {
-                                    drawerMode = DrawerMode.WORKSHOP
-                                    onCloseDrawer()
-                                    navigateToChatPage(
-                                        navigator = navController,
-                                        chatId = targetChatId,
-                                        workspaceId = wsId,
-                                    )
-                                },
-                            )
-                        } else {
-                            val targetChatId = drawerVm.resolveCharacterJumpTarget()
-                            KairosPhaseTransitionController.trigger(
-                                toWorkshop = false,
-                                origin = origin,
-                                subtitle = "THEATER // $currentAssistantName",
-                                onCommit = {
-                                    drawerMode = DrawerMode.CHARACTER
-                                    onCloseDrawer()
-                                    navigateToChatPage(
-                                        navigator = navController,
-                                        chatId = targetChatId,
-                                    )
-                                },
-                            )
-                        }
-                    }
-                },
-                onPeekToggle = {
-                    drawerMode = if (drawerMode == DrawerMode.WORKSHOP) {
-                        DrawerMode.CHARACTER
-                    } else {
-                        DrawerMode.WORKSHOP
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-            )
-
             if (drawerMode == DrawerMode.CHARACTER) {
-                // 角色选择器（点击条切角色，点击右侧角色头像进角色设定）
+                // 角色选择器（点击条切角色，点击角色头像进角色设定，紧贴头像左侧镶嵌 Kairos 双弧圆徽章直切 Agent 工坊）
                 AssistantPicker(
                     settings = settings,
                     onSelectAssistant = { assistant ->
@@ -616,10 +615,16 @@ fun ChatDrawerContent(
                         val currentAssistantId = settings.assistantId
                         onCloseDrawer()
                         navController.navigate(Screen.AssistantDetail(id = currentAssistantId.toString()))
-                    }
+                    },
+                    trailingAction = {
+                        KairosPhaseMedallionButton(
+                            isWorkshopMode = false,
+                            onClick = triggerPhaseJump,
+                        )
+                    },
                 )
             } else {
-                // 工坊选择器（1:1 镜像角色选择器：点击条切项目/新建项目，点击右侧图标直达项目详情与文件）
+                // 工坊选择器（1:1 镜像角色选择器：点击条切项目，右侧图标进项目详情，紧贴其左侧镶嵌 Kairos 双弧圆徽章直切回角色）
                 WorkshopPicker(
                     workspaces = workspaces,
                     currentWorkspace = effectiveWorkspace,
@@ -637,6 +642,12 @@ fun ChatDrawerContent(
                     onClickDetail = { ws ->
                         onCloseDrawer()
                         navController.navigate(Screen.WorkspaceDetail(ws.id))
+                    },
+                    trailingAction = {
+                        KairosPhaseMedallionButton(
+                            isWorkshopMode = true,
+                            onClick = triggerPhaseJump,
+                        )
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -669,7 +680,7 @@ fun ChatDrawerContent(
                     Box {
                         DrawerAction(
                             icon = {
-                                Icon(HugeIcons.Sparkles, null)
+                                Icon(HugeIcons.MagicWand01, null)
                             },
                             label = {
                                 Text(stringResource(R.string.menu))
@@ -719,7 +730,7 @@ fun ChatDrawerContent(
 
                     DrawerAction(
                         icon = {
-                            Icon(HugeIcons.InLove, stringResource(R.string.favorite_page_title))
+                            Icon(HugeIcons.Favourite, stringResource(R.string.favorite_page_title))
                         },
                         label = {
                             Text(stringResource(R.string.favorite_page_title))
@@ -730,7 +741,7 @@ fun ChatDrawerContent(
                         },
                     )
                 } else {
-                    // Agent 工坊模式专属底部设置胶囊：项目、技能、MCP，与角色模式彻底区分
+                    // Agent 工坊模式专属底部设置胶囊：项目、技能、MCP，与角色模式彻底区分且零重复图标
                     DrawerAction(
                         icon = {
                             Icon(HugeIcons.FolderCode, contentDescription = "工坊项目")
@@ -744,7 +755,7 @@ fun ChatDrawerContent(
 
                     DrawerAction(
                         icon = {
-                            Icon(HugeIcons.Sparkles, contentDescription = "Agent 技能")
+                            Icon(HugeIcons.Puzzle, contentDescription = "Agent 技能")
                         },
                         label = { Text("技能") },
                         onClick = {
@@ -1522,7 +1533,7 @@ private fun WorkshopDrawerActions(
         }
         if (workspace != null) {
             DrawerEntry(
-                icon = HugeIcons.Settings03,
+                icon = HugeIcons.SlidersHorizontal,
                 text = "项目设置与文件",
                 onClick = { onOpenDetail(workspace) },
             )
@@ -1580,7 +1591,7 @@ private fun WorkshopDrawerQuickActions(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(HugeIcons.FolderOpen, null, modifier = Modifier.size(15.dp))
+                    Icon(HugeIcons.Files02, null, modifier = Modifier.size(15.dp))
                     Text("文件", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
@@ -1635,7 +1646,7 @@ private fun WorkspaceDrawerConversationList(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
-                        imageVector = HugeIcons.FolderCode,
+                        imageVector = HugeIcons.Codesandbox,
                         contentDescription = null,
                         modifier = Modifier.size(32.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
@@ -1646,7 +1657,7 @@ private fun WorkspaceDrawerConversationList(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     FilledTonalButton(onClick = onNewChat) {
-                        Icon(HugeIcons.MessageAdd01, null, modifier = Modifier.size(16.dp))
+                        Icon(HugeIcons.Play, null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("开始工坊对话")
                     }
@@ -1763,6 +1774,7 @@ private fun WorkshopPicker(
     onCreateWorkspace: () -> Unit,
     onManageAll: () -> Unit,
     onClickDetail: (WorkspaceEntity) -> Unit,
+    trailingAction: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     var showPicker by remember { mutableStateOf(false) }
@@ -1770,7 +1782,7 @@ private fun WorkshopPicker(
     NavigationDrawerItem(
         icon = {
             Icon(
-                imageVector = if (currentWorkspace?.isSsh() == true) HugeIcons.CloudServer else HugeIcons.FolderCode,
+                imageVector = if (currentWorkspace?.isSsh() == true) HugeIcons.CloudServer else HugeIcons.Folder01,
                 contentDescription = null,
             )
         },
@@ -1784,6 +1796,10 @@ private fun WorkshopPicker(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (trailingAction != null) {
+                    Spacer(Modifier.width(8.dp))
+                    trailingAction()
+                }
                 if (currentWorkspace != null) {
                     Spacer(Modifier.width(8.dp))
                     Surface(

@@ -1127,6 +1127,9 @@ class ChatService(
             var afterCompression = false
             var compressionUseless = false
             var lastCheckpoint = TimeSource.Monotonic.markNow()
+            // 新一轮生成（含重新生成 Roll / 编辑重发）清除上一轮冻结的召回结果，
+            // 确保每次 Roll 都能重新执行向量召回与决策精排；同轮多步工具调用期间仍保持冻结以护前缀缓存
+            MemoryVectorTailTransformer.clearFrozenRecall(conversationId)
             try {
                 while (true) {
                     var emittedContent = false

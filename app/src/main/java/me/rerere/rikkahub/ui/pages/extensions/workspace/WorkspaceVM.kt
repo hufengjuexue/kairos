@@ -1,18 +1,16 @@
 package me.rerere.rikkahub.ui.pages.extensions.workspace
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.BackgroundShellManager
-import me.rerere.workspace.RootfsInstallProgress
 
 class WorkspaceVM(
     private val repository: WorkspaceRepository,
@@ -21,6 +19,28 @@ class WorkspaceVM(
 ) : ViewModel() {
     val workspaces = repository.listFlow()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    val sharedRootfsProgress = repository.sharedRootfsProgress
+    val sharedRootfsError = repository.sharedRootfsError
+
+    private val _sharedRootfsReady = MutableStateFlow(repository.hasSharedRootfs())
+    val sharedRootfsReady = _sharedRootfsReady.asStateFlow()
+
+    fun refreshSharedRootfsStatus() {
+        _sharedRootfsReady.value = repository.hasSharedRootfs()
+    }
+
+    fun reinstallSharedRootfs(context: Context) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            runCatching { repository.reinstallEmbeddedSharedRootfs(appContext) }
+            _sharedRootfsReady.value = repository.hasSharedRootfs()
+        }
+    }
+
+    fun dismissSharedRootfsError() {
+        repository.dismissSharedRootfsError()
+    }
 
     fun create(name: String) {
         viewModelScope.launch {

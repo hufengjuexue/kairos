@@ -115,7 +115,7 @@ class ChatRequestFactory(
     suspend fun createContext(settings: Settings, conversation: Conversation): ChatTurnContext {
         val isWorkspaceChat = conversation.isWorkspaceChat
         val workspaceId = conversation.workspaceId
-        if (isWorkspaceChat && !workspaceId.isNullOrBlank()) {
+        if (isWorkspaceChat && !workspaceId.isNullOrBlank() && settings.chronosSetting.autoSyncRpDataOnWorkshopTurn) {
             // 每轮开始前毫秒级增量刷新只读 RP 数据镜像，保证 python3/rg 看到的是最新对话与记忆
             runCatching { workspaceRpDataExporter.sync(workspaceId, settings) }
                 .onFailure { Log.w(TAG, "createContext: RP data mirror sync skipped/failed", it) }
@@ -290,6 +290,14 @@ class ChatRequestFactory(
                     append(effectiveSystemPrompt)
                 }
 
+                // Chronos 轻量叙事规范（仅在非工坊角色扮演对话且用户显式配置时生效）
+                if (!turn.isWorkspaceChat) {
+                    turn.settings.chronosSetting.buildLightweightNarrativeDirective()?.let { directive ->
+                        if (isNotEmpty()) appendLine()
+                        append(directive)
+                    }
+                }
+
                 // 记忆
                 if (assistant.enableMemory) {
                     appendLine()
@@ -431,5 +439,11 @@ internal fun backgroundTextGenerationParams(
     sessionId = sessionId.toString(),
 )
 
-internal fun Settings.retryPolicy() =
-    if (networkSetting.enableAutoRetry) RetryPolicy.NETWORK else RetryPolicy.NONE
+internal fun Settings.retryPolicy(): RetryPolicy {
+    val emptyRetries = chronosSetting.emptyResponseMaxRetries.coerceIn(0, 3)
+    return if (networkSetting.enableAutoRetry) {
+        RetryPolicy.NETWORK.copy(maxEmptyResponseRetries = emptyRetries)
+    } else {
+        RetryPolicy.NONE.copy(maxEmptyResponseRetries = emptyRetries)
+    }
+}

@@ -60,6 +60,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.Delete02
 import me.rerere.hugeicons.stroke.FileImport
 import me.rerere.rikkahub.R
@@ -68,6 +69,7 @@ import me.rerere.rikkahub.data.datastore.ChatFontFamily
 import me.rerere.rikkahub.data.datastore.DisplaySetting
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FileUtils
+import me.rerere.rikkahub.ui.components.message.MessageActionsEditorSheet
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.ui.CardGroup
@@ -89,6 +91,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
     val toaster = LocalToaster.current
     val scope = rememberCoroutineScope()
     val chatFontFamily = rememberChatFontFamily(displaySetting)
+    var showActionsEditor by remember { mutableStateOf(false) }
 
     fun updateDisplaySetting(setting: DisplaySetting) {
         displaySetting = setting
@@ -127,7 +130,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
         topBar = {
             LargeFlexibleTopAppBar(
                 title = {
-                    Text(stringResource(R.string.setting_page_preferences_ui))
+                    Text("沉浸阅读与排版")
                 },
                 navigationIcon = {
                     BackButton()
@@ -188,7 +191,9 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
             }
 
             item {
-                CardGroup {
+                CardGroup(
+                    title = { Text("消息元信息") },
+                ) {
                     switchItem(
                         checked = displaySetting.showModelIcon,
                         onCheckedChange = { updateDisplaySetting(displaySetting.copy(showModelIcon = it)) },
@@ -217,7 +222,9 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
             }
 
             item {
-                CardGroup {
+                CardGroup(
+                    title = { Text("RP 阅读高亮与操作栏") },
+                ) {
                     switchItem(
                         checked = displaySetting.showThinkingContent,
                         onCheckedChange = { updateDisplaySetting(displaySetting.copy(showThinkingContent = it)) },
@@ -359,11 +366,22 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                             }
                         }
                     }
+                    item(
+                        onClick = { showActionsEditor = true },
+                        headlineContent = { Text("自定义消息操作栏") },
+                        supportingContent = {
+                            val normalized = displaySetting.messageActionsConfig.normalized()
+                            Text("底栏直显 ${normalized.quickActions.size} 项 · 菜单折叠 ${normalized.moreActions.size} 项")
+                        },
+                        trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
+                    )
                 }
             }
 
             item {
-                CardGroup {
+                CardGroup(
+                    title = { Text("小说级字体与间距排版") },
+                ) {
                     formItem(
                         headlineContent = { Text(stringResource(R.string.setting_display_page_chat_font_family_title)) },
                     ) {
@@ -458,20 +476,52 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                             steps = 11,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        // 预览放在凹下去的底色里，和设置项本身区分开
+                    }
+                    formItem(
+                        headlineContent = { Text("正文行高") },
+                        supportingContent = { Text("拉大行高可显著减轻长段 RP 文本的阅读拥挤感") },
+                        trailingContent = { CardGroupValue("${"%.2f".format(displaySetting.lineHeightRatio)}x") },
+                    ) {
+                        Slider(
+                            value = displaySetting.lineHeightRatio.coerceIn(0.9f, 1.8f),
+                            onValueChange = {
+                                val snapped = (it * 20).roundToInt() / 20f
+                                updateDisplaySetting(displaySetting.copy(lineHeightRatio = snapped))
+                            },
+                            valueRange = 0.9f..1.8f,
+                            steps = 17,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    formItem(
+                        headlineContent = { Text("段落间距") },
+                        supportingContent = { Text("调节台词与动作旁白段落之间的呼吸留白") },
+                        trailingContent = { CardGroupValue("${"%.1f".format(displaySetting.paragraphSpacingRatio)}x") },
+                    ) {
+                        Slider(
+                            value = displaySetting.paragraphSpacingRatio.coerceIn(0.6f, 2.0f),
+                            onValueChange = {
+                                val snapped = (it * 10).roundToInt() / 10f
+                                updateDisplaySetting(displaySetting.copy(paragraphSpacingRatio = snapped))
+                            },
+                            valueRange = 0.6f..2.0f,
+                            steps = 13,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        // 实时 RP 排版预览（同步反映字体、字号、行高、段间距与引号高亮色）
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.surfaceContainer,
                         ) {
                             MarkdownBlock(
-                                content = stringResource(R.string.setting_display_page_font_size_preview),
+                                content = "（雨点敲在玻璃窗上，她偏过头看你，指尖轻轻摩挲着温热的杯沿。）\n\n“这么晚还没睡，是在等我把昨晚没讲完的那一段接着说完吗？”\n\n灯光沿着桌面斜斜铺开，屋里安静得只剩下钟摆轻轻走动的声音。",
                                 modifier = Modifier.padding(12.dp),
                                 style = LocalTextStyle.current.copy(
                                     fontSize = LocalTextStyle.current.fontSize * displaySetting.fontSizeRatio,
-                                    lineHeight = LocalTextStyle.current.lineHeight * displaySetting.fontSizeRatio,
-                                    fontFamily = chatFontFamily
-                                )
+                                    lineHeight = LocalTextStyle.current.lineHeight * displaySetting.fontSizeRatio * displaySetting.lineHeightRatio.coerceIn(0.85f, 1.8f),
+                                    fontFamily = chatFontFamily,
+                                ),
                             )
                         }
                     }
@@ -503,6 +553,16 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                 }
             }
         }
+    }
+
+    if (showActionsEditor) {
+        MessageActionsEditorSheet(
+            config = displaySetting.messageActionsConfig,
+            onConfigChange = { updatedConfig ->
+                updateDisplaySetting(displaySetting.copy(messageActionsConfig = updatedConfig.normalized()))
+            },
+            onDismissRequest = { showActionsEditor = false },
+        )
     }
 }
 

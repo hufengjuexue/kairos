@@ -808,6 +808,7 @@ private fun FinishStatusBadge(finishReason: String?) {
         MessageTruncationKind.LENGTH,
         MessageTruncationKind.INTERRUPTED -> R.string.chat_message_usage_finish_truncated to true
         MessageTruncationKind.SAFETY -> R.string.chat_message_usage_finish_safety to true
+        MessageTruncationKind.EMPTY -> R.string.chat_message_usage_finish_empty to true
     }
     DashboardBadge(
         text = stringResource(labelRes),

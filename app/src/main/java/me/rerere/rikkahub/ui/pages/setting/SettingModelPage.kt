@@ -56,7 +56,9 @@ import me.rerere.hugeicons.stroke.ArrowUp01
 import me.rerere.hugeicons.stroke.Brain02
 import me.rerere.hugeicons.stroke.BubbleChat
 import me.rerere.hugeicons.stroke.Database02
+import me.rerere.hugeicons.stroke.FolderCode
 import me.rerere.hugeicons.stroke.Idea01
+import me.rerere.hugeicons.stroke.Layers01
 import me.rerere.hugeicons.stroke.ScanText
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Sparkles
@@ -219,6 +221,11 @@ private fun ModelSettingsPage(
         providers = settings.providers,
         type = ModelType.CHAT,
     )
+    val workspaceModel = rememberModelListState(
+        modelId = settings.workspaceModelId,
+        providers = settings.providers,
+        type = ModelType.CHAT,
+    )
     val translateModel = rememberModelListState(
         modelId = settings.translateModeId,
         providers = settings.providers,
@@ -309,7 +316,7 @@ private fun ModelSettingsPage(
                     onCheckedChange = { v -> vm.updateSettings { it.copy(vectorStorageEnabled = v) } },
                     leadingContent = {
                         CardGroupIcon(
-                            HugeIcons.Database02,
+                            HugeIcons.Layers01,
                             containerColor = containerColor,
                             contentColor = contentColor,
                         )
@@ -323,7 +330,7 @@ private fun ModelSettingsPage(
                     modelItem(
                         icon = HugeIcons.Database02,
                         title = "嵌入模型 (Embedding)",
-                        description = "负责一阶段语义粗召回并持久化本地 VEC1 缓存；留空自动匹配可用嵌入模型或走本地词法兜底",
+                        description = "负责一阶段语义粗召回并持久化本地 VEC1 缓存（推荐 gemini-embedding-2）；留空自动匹配可用嵌入模型或走本地词法兜底",
                         state = embeddingModel,
                         iconContainerColor = containerColor,
                         iconContentColor = contentColor,
@@ -352,7 +359,7 @@ private fun ModelSettingsPage(
                 modelItem(
                     icon = HugeIcons.Sparkles,
                     title = "决策重排模型 (Decision / Rerank)",
-                    description = "对一阶段捞出的候选记忆结合语境精准裁决过滤误召回（推荐 gemini-decision-1 或轻量快速模型）",
+                    description = "对一阶段捞出的候选记忆结合语境精准裁决过滤误召回（推荐 gemini-decision-2 或轻量快速模型）",
                     state = decisionModel,
                     iconContainerColor = containerColor,
                     iconContentColor = contentColor,
@@ -456,7 +463,7 @@ private fun ModelSettingsPage(
                             style = MaterialTheme.typography.titleSmallEmphasized,
                         )
                         Text(
-                            text = "快速辅助（自动标题 / 建议）· 记忆整理 · 翻译 · OCR",
+                            text = "快速辅助（自动标题 / 建议）· 记忆整理 · 工坊默认 · 翻译 · OCR",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -543,6 +550,16 @@ private fun ModelSettingsPage(
                                 },
                             )
                         }
+                        modelItem(
+                            icon = HugeIcons.FolderCode,
+                            title = "工坊默认模型 (Kairos Agent)",
+                            description = "在 Agent 工坊新建对话时优先使用的模型；留空则自动回退记忆整理模型 / 快速模型 / 主对话模型",
+                            state = workspaceModel,
+                            iconContainerColor = fastBg,
+                            iconContentColor = fastFg,
+                            placeholder = "跟随记忆整理 / 快速模型",
+                            onClear = { vm.updateSettings { latest -> latest.copy(workspaceModelId = null) } },
+                        )
                     }
 
                     val toolBg = MaterialTheme.colorScheme.secondaryContainer
@@ -590,6 +607,9 @@ private fun ModelSettingsPage(
     }
     ModelListSheet(state = memoryModel) {
         vm.updateSettings { latest -> latest.copy(memoryModelId = it.id) }
+    }
+    ModelListSheet(state = workspaceModel) {
+        vm.updateSettings { latest -> latest.copy(workspaceModelId = it.id) }
     }
     ModelListSheet(state = translateModel) {
         vm.updateSettings { latest -> latest.copy(translateModeId = it.id) }

@@ -1704,6 +1704,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_message_usage_finish_ok">正常完成</string>
   <string name="chat_message_usage_finish_truncated">疑似截断</string>
   <string name="chat_message_usage_finish_safety">安全拦截</string>
+  <string name="chat_message_usage_finish_empty">空回复</string>
   <string name="chat_message_usage_no_data">暂无</string>
   <string name="stats_page_usage_title">Token 用量</string>
   <string name="stats_page_range_7d">7 天</string>
@@ -2126,6 +2127,8 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="chat_message_truncated_length">输出已达长度上限</string>
   <string name="chat_message_truncated_interrupted">连接意外中断</string>
   <string name="chat_message_truncated_safety">输出被内容策略中断</string>
+  <string name="chat_message_truncated_empty">模型返回空回复（已自动重试仍无正文）</string>
+  <string name="chat_message_tap_to_retry">点击重试</string>
   <string name="chat_generation_auto_continuing">检测到截断，正在自动接力续写 (%1$d/%2$d)…</string>
   <string name="assistant_page_tts_voice">专属语音 (TTS)</string>
   <string name="assistant_page_tts_voice_desc">为当前角色绑定独立音色，留空则沿用全局默认语音</string>

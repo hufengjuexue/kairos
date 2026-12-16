@@ -750,7 +750,7 @@ private fun CardGroupScope.googleAuxiliaryKeyItem(
         }
     },
     supportingContent = {
-        Text("Embedding 2 (1K/日) 与 Decision 1 (10K/日) 专用通道；填 1~2 把即可与聊天号池物理隔离，留空则按顺序复用主池前 2 把 (#1 主用 / #2 热备)")
+        Text("Embedding 2 (1K/日) 与 Decision 2 (10K/日) 专用通道；填 1~2 把即可与聊天号池物理隔离，留空则按顺序复用主池前 2 把 (#1 主用 / #2 热备)")
     },
 ) {
     GoogleAuxiliaryKeyField(
@@ -1353,7 +1353,7 @@ private fun GoogleRpQuickStartBanner(
             )
             Text(
                 text = "• 不懂技术想先聊：去任意提供商填 1 把 LLM Key 保存就能聊\n" +
-                    "• 本页高阶玩法：AIS 每个独立项目白嫖 3.6/3.8/Hydrogen 各 20 次/日 + Embedding 2 (1K) + Decision 1 (10K)",
+                    "• 本页高阶玩法：AIS 每个独立项目白嫖 3.6/3.8/Hydrogen 各 20 次/日 + Embedding 2 (1K) + Decision 2 (10K)",
                 style = MaterialTheme.typography.bodySmall,
             )
             Row(
@@ -1443,7 +1443,7 @@ internal fun KairosRpGuideDialog(
                         )
                         GoogleGuideSectionCard(
                             title = "终极玩法 A：AIS 自建多项目免费号池（配齐三模型 API）",
-                            body = "• Google AI Studio 简直是为这 3 个模型量身定做：单个独立项目每天免费给 3.6 Flash (20) + 3.8 Flash (20) + 4 Hydrogen (20) 共 60 次主力对话，外加 Embedding 2 (1,000 次/日) 和 Decision 1 (10,000 次/日)！\n" +
+                            body = "• Google AI Studio 简直是为这 3 个模型量身定做：单个独立项目每天免费给 3.6 Flash (20) + 3.8 Flash (20) + 4 Hydrogen (20) 共 60 次主力对话，外加 Embedding 2 (1,000 次/日) 和 Decision 2 (10,000 次/日)！\n" +
                                 "• 避坑铁律：同项目多建 Key 额度共享无效！必须点「创建新项目」，每项目只拿 1 把 Key（中性命名如 rp-01，别一口气暴建）。\n" +
                                 "• 回到 Google 设置页点「批量导入」直接粘贴多项目 Key 保存即可：全池跨 Key 逐次轮询，优先跑完同档全部健康 Key（Hydrogen → 3.8 → 3.6），10 秒首包超时秒切，全池不可用时再降级前 2 把 Key 的 3.5fl 兜底（Embedding / Decision 同样锁定前 2 把 Key），无需手动调任何开关。",
                         )

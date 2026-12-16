@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.ReasoningLevel
 import me.rerere.ai.provider.EmbeddingGenerationParams
+import me.rerere.ai.provider.EmbeddingTaskType
 import me.rerere.ai.provider.KeyRotationMode
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
@@ -346,11 +347,44 @@ class GoogleKeyPoolTest {
         val singleBody = provider.buildEmbedContentRequestBody("gemini-embedding-2", "hello")
         assertEquals("models/gemini-embedding-2", singleBody["model"]?.jsonPrimitive?.content)
 
-        val batchBody = provider.buildBatchEmbedContentsRequestBody("gemini-embedding-2", listOf("a", "b"))
+        val queryBody = provider.buildEmbedContentRequestBody(
+            modelId = "gemini-embedding-2",
+            text = "what did she promise?",
+            taskType = EmbeddingTaskType.RETRIEVAL_QUERY,
+            title = "should_be_ignored_for_query",
+        )
+        assertEquals("RETRIEVAL_QUERY", queryBody["taskType"]?.jsonPrimitive?.content)
+        assertEquals(null, queryBody["title"])
+
+        val docBody = provider.buildEmbedContentRequestBody(
+            modelId = "gemini-embedding-2",
+            text = "She promised to return before winter.",
+            taskType = EmbeddingTaskType.RETRIEVAL_DOCUMENT,
+            title = "核心约定 (/topics/vows.md)",
+            dimensions = 1536,
+        )
+        assertEquals("RETRIEVAL_DOCUMENT", docBody["taskType"]?.jsonPrimitive?.content)
+        assertEquals("核心约定 (/topics/vows.md)", docBody["title"]?.jsonPrimitive?.content)
+        assertEquals("1536", docBody["outputDimensionality"]?.jsonPrimitive?.content)
+
+        val batchBody = provider.buildBatchEmbedContentsRequestBody(
+            modelId = "gemini-embedding-2",
+            texts = listOf("a", "b"),
+            taskType = EmbeddingTaskType.RETRIEVAL_DOCUMENT,
+            titles = listOf("T1", "T2"),
+        )
         assertEquals(2, batchBody["requests"]?.jsonArray?.size)
         assertEquals(
             "models/gemini-embedding-2",
             batchBody["requests"]?.jsonArray?.get(0)?.jsonObject?.get("model")?.jsonPrimitive?.content,
+        )
+        assertEquals(
+            "RETRIEVAL_DOCUMENT",
+            batchBody["requests"]?.jsonArray?.get(0)?.jsonObject?.get("taskType")?.jsonPrimitive?.content,
+        )
+        assertEquals(
+            "T2",
+            batchBody["requests"]?.jsonArray?.get(1)?.jsonObject?.get("title")?.jsonPrimitive?.content,
         )
     }
 

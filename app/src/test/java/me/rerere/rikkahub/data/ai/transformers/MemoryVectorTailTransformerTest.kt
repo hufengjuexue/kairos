@@ -262,4 +262,45 @@ class MemoryVectorTailTransformerTest {
         val matchedSame = allGraphChunks.first { it.path == chunk.path }
         assertEquals(chunk.order, matchedSame.order)
     }
+
+    @Test
+    fun `buildCoarseCandidatePool reserves stratified quotas so memory and graph are not crowded out by dialogue`() {
+        val dialogChunks = (0 until 50).map { i ->
+            MemoryVectorTailTransformer.RecallChunk(
+                namespace = "dialog_chunk",
+                path = "/history/dialogue",
+                title = "早期对话回顾",
+                order = i,
+                text = "早年日常对话片段 $i",
+            )
+        }
+        val memoryChunk = MemoryVectorTailTransformer.RecallChunk(
+            namespace = "mem_chunk",
+            path = "/topics/secret.md",
+            title = "禁忌秘密",
+            order = 0,
+            text = "她从未对别人提起过的核心秘密。",
+        )
+        val graphChunk = MemoryVectorTailTransformer.RecallChunk(
+            namespace = "graph",
+            path = "/graph/旧约定",
+            title = "关系图谱·旧约定",
+            order = 0,
+            text = "[现行生效] 她 —约定→ 冬日重逢",
+        )
+        val allChunks = dialogChunks + memoryChunk + graphChunk
+        val scoredEmbed = dialogChunks.mapIndexed { idx, c -> c to (0.95f - idx * 0.005f) } +
+            listOf(memoryChunk to 0.42f, graphChunk to 0.38f)
+
+        val pool = MemoryVectorTailTransformer.buildCoarseCandidatePool(
+            query = "随便聊聊今天天气",
+            chunks = allChunks,
+            scoredEmbed = scoredEmbed,
+            threshold = 0.25f,
+        )
+
+        assertEquals(48, pool.size)
+        assertTrue("Memory chunk must survive via stratified quota", memoryChunk in pool)
+        assertTrue("Graph chunk must survive via stratified quota", graphChunk in pool)
+    }
 }

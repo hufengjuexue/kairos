@@ -95,9 +95,10 @@ fun Assistant.withoutConversationFields(conversation: Conversation, stored: Assi
         )
     }
 
-/** 工作区/项目后台对话的默认模型：优先走记忆整理模型，未设时回退快速模型，再回退全局聊天模型 */
+/** 工作区/项目后台对话的默认模型：优先走独立的工坊默认模型，未设时回退记忆整理模型 -> 快速模型 -> 全局聊天模型 */
 fun Settings.getWorkspaceDefaultModel(): Model? =
-    findModelById(memoryModelId)
+    findModelById(workspaceModelId)
+        ?: findModelById(memoryModelId)
         ?: findModelById(fastModelId)
         ?: findModelById(chatModelId)
 

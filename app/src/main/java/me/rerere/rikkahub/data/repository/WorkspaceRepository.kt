@@ -97,14 +97,31 @@ class WorkspaceRepository(
         }
     }
 
-    private suspend fun installEmbeddedSharedRootfsIfAvailable(context: Context) {
-        val assetPath = WorkspaceDefaults.findEmbeddedRootfsAsset(context) ?: return
+    /** 手动强制重新从 APK 内置包解压部署共享 Ubuntu Linux 底座（供设置子页一键修复） */
+    suspend fun reinstallEmbeddedSharedRootfs(context: Context) = bootstrapMutex.withLock {
+        withContext(Dispatchers.IO) {
+            installEmbeddedSharedRootfsIfAvailable(context, force = true)
+            checkIntegrity()
+        }
+    }
+
+    private suspend fun installEmbeddedSharedRootfsIfAvailable(
+        context: Context,
+        force: Boolean = false,
+    ) {
+        val assetPath = WorkspaceDefaults.findEmbeddedRootfsAsset(context)
+        if (assetPath == null) {
+            if (force) {
+                _sharedRootfsError.value = "当前安装包未内置离线 Rootfs 压缩包"
+            }
+            return
+        }
         val pkgStamp = runCatching {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
             "asset:$assetPath:${info.lastUpdateTime}"
         }.getOrDefault("asset:$assetPath")
 
-        if (rootfsInstaller.isSharedStampCurrent(pkgStamp)) {
+        if (!force && rootfsInstaller.isSharedStampCurrent(pkgStamp)) {
             return
         }
 

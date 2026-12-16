@@ -5,6 +5,7 @@ import kotlinx.datetime.toInstant
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.datastore.GlobalTimelineMode
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -26,8 +27,19 @@ object TimeReminderTransformer : InputMessageTransformer {
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> {
-        if (!ctx.assistant.enableTimeReminder) return messages
-        return applyTimeReminder(messages, ctx.assistant.timeReminderIntervalMinutes)
+        val chronos = ctx.settings.chronosSetting
+        return when (chronos.globalTimelineMode) {
+            GlobalTimelineMode.DISABLED -> messages
+            GlobalTimelineMode.EVERY_MESSAGE -> applyTimeReminder(messages, intervalMinutes = 0)
+            GlobalTimelineMode.INTERVAL -> applyTimeReminder(
+                messages,
+                intervalMinutes = chronos.globalTimelineIntervalMinutes.coerceAtLeast(1),
+            )
+            GlobalTimelineMode.FOLLOW_CHARACTER -> {
+                if (!ctx.assistant.enableTimeReminder) messages
+                else applyTimeReminder(messages, ctx.assistant.timeReminderIntervalMinutes)
+            }
+        }
     }
 }
 
