@@ -28,6 +28,7 @@ import me.rerere.ai.util.json
 import java.io.IOException
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -174,7 +175,16 @@ internal class AgentLoop(
                     break
                 }
                 emptyAttempt++
-                events.emit(AgentEvent.Retrying(emptyAttempt))
+                events.emit(
+                    AgentEvent.Retrying(
+                        RetryAttempt(
+                            cause = IllegalStateException(generated.finishReason ?: FINISH_REASON_EMPTY_RESPONSE),
+                            retry = emptyAttempt,
+                            maxRetries = maxEmptyRetries,
+                            delay = EMPTY_RESPONSE_RETRY_DELAY_MS.milliseconds,
+                        )
+                    )
+                )
                 delay(EMPTY_RESPONSE_RETRY_DELAY_MS)
             }
             update(hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(finishedAt = now()))
