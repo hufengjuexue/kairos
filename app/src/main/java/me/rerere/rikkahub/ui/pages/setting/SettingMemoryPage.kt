@@ -265,6 +265,7 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
             }
 
             item(key = "auto_dream_overview") {
+                val defaultAssistantName = stringResource(R.string.assistant_page_default_assistant)
                 CardGroup(
                     title = { Text("跨角色自动做梦与关系图谱") },
                 ) {
@@ -318,7 +319,7 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
                         }
                     }
                     settings.assistants.forEach { assistant ->
-                        val displayName = assistant.name.ifBlank { stringResource(R.string.assistant_page_default_assistant) }
+                        val displayName = assistant.name.ifBlank { defaultAssistantName }
                         val statusText = when {
                             !assistant.enableMemory -> "记忆已关闭"
                             assistant.autoConsolidateMemory ->

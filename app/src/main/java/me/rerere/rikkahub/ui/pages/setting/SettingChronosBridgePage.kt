@@ -126,6 +126,9 @@ fun SettingChronosBridgePage(
             }
 
             item(key = "workspace_mirrors") {
+                val scopeByWsId = remember(settings, workspaces) {
+                    workspaces.associate { ws -> ws.id to rpDataExporter.resolveScope(settings, ws.id) }
+                }
                 CardGroup(
                     title = { Text("各工坊项目镜像状态 (${workspaces.size})") },
                 ) {
@@ -138,9 +141,7 @@ fun SettingChronosBridgePage(
                         )
                     } else {
                         workspaces.forEach { ws ->
-                            val scopeInfo = remember(settings, ws.id) {
-                                rpDataExporter.resolveScope(settings, ws.id)
-                            }
+                            val scopeInfo = scopeByWsId[ws.id] ?: rpDataExporter.resolveScope(settings, ws.id)
                             val lastSummary = syncResults[ws.id]
                             val isSyncing = syncingWorkspaceId == ws.id
                             val scopeText = if (scopeInfo.isBoundSubset) {

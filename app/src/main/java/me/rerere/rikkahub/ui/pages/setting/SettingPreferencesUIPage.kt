@@ -371,7 +371,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                         headlineContent = { Text("自定义消息操作栏") },
                         supportingContent = {
                             val normalized = displaySetting.messageActionsConfig.normalized()
-                            Text("底栏直显 ${normalized.quickActions.size} 项 · 菜单折叠 ${normalized.moreActions.size} 项")
+                            Text("底栏直显 ${normalized.quickActions.size} 项 · 菜单折叠 ${normalized.menuActions.size} 项")
                         },
                         trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
                     )
