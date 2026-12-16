@@ -6,12 +6,14 @@ import me.rerere.ai.core.merge
 const val FINISH_REASON_INTERRUPTED = "interrupted"
 const val FINISH_REASON_STALLED = "stream_stalled"
 const val FINISH_REASON_SILENT_EOF = "silent_eof"
+const val FINISH_REASON_EMPTY_RESPONSE = "empty_response"
 
 enum class MessageTruncationKind {
     NONE,
     LENGTH,
     INTERRUPTED,
     SAFETY,
+    EMPTY,
 }
 
 fun classifyFinishReason(finishReason: String?): MessageTruncationKind {
@@ -40,12 +42,32 @@ fun classifyFinishReason(finishReason: String?): MessageTruncationKind {
             normalized == "image_prohibited_content" ||
             normalized == "malformed_function_call" -> MessageTruncationKind.SAFETY
 
+        normalized == FINISH_REASON_EMPTY_RESPONSE ||
+            normalized == "other" ||
+            normalized == "no_content" -> MessageTruncationKind.EMPTY
+
         else -> MessageTruncationKind.NONE
     }
 }
 
-fun UIMessage.truncationKind(): MessageTruncationKind =
-    if (role == MessageRole.ASSISTANT) classifyFinishReason(finishReason) else MessageTruncationKind.NONE
+fun UIMessage.hasVisibleAssistantOutput(): Boolean {
+    if (toText().isNotBlank()) return true
+    if (getTools().isNotEmpty()) return true
+    return parts.any {
+        it is UIMessagePart.Image ||
+            it is UIMessagePart.Video ||
+            it is UIMessagePart.Audio ||
+            it is UIMessagePart.Document
+    }
+}
+
+fun UIMessage.truncationKind(): MessageTruncationKind {
+    if (role != MessageRole.ASSISTANT) return MessageTruncationKind.NONE
+    val byReason = classifyFinishReason(finishReason)
+    if (byReason != MessageTruncationKind.NONE) return byReason
+    // 模型返回 0 字正文（含只吐了思考链但正文为空、且无工具/图片调用），绝不假装正常完成
+    return if (!hasVisibleAssistantOutput()) MessageTruncationKind.EMPTY else MessageTruncationKind.NONE
+}
 
 fun isAutoContinuableTruncation(finishReason: String?): Boolean = when (classifyFinishReason(finishReason)) {
     MessageTruncationKind.LENGTH,
@@ -54,6 +76,7 @@ fun isAutoContinuableTruncation(finishReason: String?): Boolean = when (classify
 
     MessageTruncationKind.NONE,
     MessageTruncationKind.SAFETY,
+    MessageTruncationKind.EMPTY,
     -> false
 }
 

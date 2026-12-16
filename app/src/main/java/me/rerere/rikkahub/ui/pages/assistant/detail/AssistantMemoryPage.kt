@@ -53,8 +53,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastForEach
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import me.rerere.hugeicons.stroke.Sparkles
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.utils.base64Encode
+import kotlin.uuid.Uuid
 import me.rerere.rikkahub.data.ai.MemoryConsolidationStatus
 import me.rerere.rikkahub.data.model.AUTO_DREAM_CHAR_PRESETS
 import me.rerere.rikkahub.data.model.AUTO_DREAM_TURN_PRESETS
@@ -175,7 +178,27 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
                         autoDreamCharThreshold = assistant.autoConsolidateCharThreshold.takeIf {
                             assistant.enableMemory && assistant.autoConsolidateMemory && it > 0
                         },
-                        onOrganizeMemory = { vm.organizeMemory() },
+                        onOrganizeMemory = {
+                            scope.launch {
+                                val targetWorkspaceId = vm.resolveDreamWorkspaceId()
+                                val charName = assistant.name.ifBlank { "当前角色" }
+                                val dreamPrompt = buildString {
+                                    appendLine("请按 rp-memory-workshop 技能为角色「$charName」(assistant_id=${assistant.id}) 做一次记忆与关系图谱整理：")
+                                    appendLine("1. 检查该角色近期未整理的新增对话与楼层；")
+                                    appendLine("2. 对照现有记忆与时序图谱，通过 rp_memory_* 和 rp_graph_* 安全更新；")
+                                    appendLine("3. 整理完毕后调用 rp_mark_dream_done，并给我一份清晰的变更汇报，方便我核对或提出修改。")
+                                }.trim()
+                                navController.navigate(
+                                    Screen.Chat(
+                                        id = Uuid.random().toString(),
+                                        text = dreamPrompt.base64Encode(),
+                                        workspaceId = targetWorkspaceId,
+                                        autoSend = true,
+                                    )
+                                )
+                            }
+                        },
+                        onBackgroundOrganizeMemory = { vm.organizeMemory() },
                         onCancelOrganizeMemory = { vm.cancelOrganizeMemory() },
                         onOpenMemory = { path -> navController.navigate(Screen.MemoryFile(vm.memoryId, path)) },
                         onDeleteMemory = { vm.deleteMemory(it) },
@@ -451,19 +474,6 @@ private fun MemorySettingsTab(
                 headlineContent = { Text(stringResource(R.string.assistant_page_memory)) },
             )
             switchItem(
-                checked = assistant.useGlobalMemory,
-                onCheckedChange = {
-                    onUpdateAssistant(
-                        assistant.copy(
-                            useGlobalMemory = it
-                        )
-                    )
-                },
-                enabled = assistant.enableMemory,
-                supportingContent = { Text(stringResource(R.string.assistant_page_global_memory_desc)) },
-                headlineContent = { Text(stringResource(R.string.assistant_page_global_memory)) },
-            )
-            switchItem(
                 checked = assistant.autoConsolidateMemory,
                 onCheckedChange = {
                     onUpdateAssistant(
@@ -585,6 +595,7 @@ private fun MemoryFilesTab(
     autoDreamThreshold: Int?,
     autoDreamCharThreshold: Int?,
     onOrganizeMemory: () -> Unit,
+    onBackgroundOrganizeMemory: () -> Unit,
     onCancelOrganizeMemory: () -> Unit,
     onOpenMemory: (path: String) -> Unit,
     onDeleteMemory: (MemoryFile) -> Unit,
@@ -607,6 +618,7 @@ private fun MemoryFilesTab(
                     autoDreamThreshold = autoDreamThreshold,
                     autoDreamCharThreshold = autoDreamCharThreshold,
                     onOrganize = onOrganizeMemory,
+                    onBackgroundOrganize = onBackgroundOrganizeMemory,
                     onCancel = onCancelOrganizeMemory,
                 )
             }
@@ -642,6 +654,7 @@ private fun MemoryFilesTab(
                 autoDreamThreshold = autoDreamThreshold,
                 autoDreamCharThreshold = autoDreamCharThreshold,
                 onOrganize = onOrganizeMemory,
+                onBackgroundOrganize = onBackgroundOrganizeMemory,
                 onCancel = onCancelOrganizeMemory,
             )
         }
@@ -717,18 +730,20 @@ private fun MemoryFilesTab(
     )
 }
 
-/** 后台整理的状态和手动入口 */
+/** 记忆整理的状态与工坊对话直达入口（保留后台静默整理备选） */
 @Composable
 private fun MemoryConsolidationSection(
     status: MemoryConsolidationStatus,
     autoDreamThreshold: Int?,
     autoDreamCharThreshold: Int?,
     onOrganize: () -> Unit,
+    onBackgroundOrganize: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val lastRun = status.lastRun
     CardGroup {
         item(
+            onClick = if (status.running) null else onOrganize,
             headlineContent = { Text(stringResource(R.string.memory_dream_title)) },
             supportingContent = { Text(memoryConsolidationSummary(status, autoDreamThreshold, autoDreamCharThreshold)) },
             trailingContent = {
@@ -743,14 +758,28 @@ private fun MemoryConsolidationSection(
                         }
                     }
                 } else {
-                    FilledTonalButton(onClick = onOrganize) {
-                        Text(
-                            stringResource(
-                                if (lastRun?.error != null) {
-                                    R.string.assistant_page_memory_dream_retry
-                                } else {
-                                    R.string.assistant_page_memory_dream_now
-                                }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilledTonalButton(onClick = onOrganize) {
+                            Text(
+                                stringResource(
+                                    if (lastRun?.error != null) {
+                                        R.string.assistant_page_memory_dream_retry
+                                    } else {
+                                        R.string.assistant_page_memory_dream_now
+                                    }
+                                )
+                            )
+                        }
+                        ItemActionMenu(
+                            actions = listOf(
+                                ItemAction(
+                                    text = "后台静默整理",
+                                    icon = HugeIcons.Sparkles,
+                                    onClick = onBackgroundOrganize,
+                                ),
                             )
                         )
                     }

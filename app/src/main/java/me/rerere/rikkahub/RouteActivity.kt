@@ -108,6 +108,7 @@ import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantPromptPage
 import me.rerere.rikkahub.ui.pages.assistant.detail.AssistantRequestPage
 import me.rerere.rikkahub.ui.pages.backup.BackupPage
 import me.rerere.rikkahub.ui.pages.chat.ChatPage
+import me.rerere.rikkahub.ui.pages.chat.KairosPhaseTransitionHost
 import me.rerere.rikkahub.ui.pages.debug.DebugPage
 import me.rerere.rikkahub.ui.pages.extensions.ExtensionsPage
 import me.rerere.rikkahub.ui.pages.extensions.PromptPage
@@ -132,6 +133,10 @@ import me.rerere.rikkahub.ui.pages.home.HomePage
 import me.rerere.rikkahub.ui.pages.home.homePaneDirective
 import me.rerere.rikkahub.ui.pages.home.ProfilePage
 import me.rerere.rikkahub.ui.pages.setting.SettingAboutPage
+import me.rerere.rikkahub.ui.pages.setting.SettingChronosBridgePage
+import me.rerere.rikkahub.ui.pages.setting.SettingDataStoragePage
+import me.rerere.rikkahub.ui.pages.setting.SettingMemoryPage
+import me.rerere.rikkahub.ui.pages.setting.SettingNarrativePage
 import me.rerere.rikkahub.ui.pages.setting.PersonaPage
 import me.rerere.rikkahub.ui.pages.setting.SettingPreferencesPage
 import me.rerere.rikkahub.ui.pages.setting.SettingPreferencesThemePage
@@ -398,7 +403,7 @@ class RouteActivity : ComponentActivity() {
         var splashVisible by rememberSaveable { mutableStateOf(true) }
 
         // IM 模式开关放在 SharedPreferences 里：启动时 Settings 可能还没读完，栈底要同步决定
-        val startScreen = if (readBooleanPreference(IM_MODE_PREFERENCE, false)) {
+        val startScreen = if (readBooleanPreference(IM_MODE_PREFERENCE, DEFAULT_IM_MODE)) {
             Screen.Home
         } else {
             Screen.Chat(
@@ -485,6 +490,9 @@ class RouteActivity : ComponentActivity() {
                                     files = key.files.map { it.toUri() },
                                     nodeId = key.nodeId?.let { Uuid.parse(it) },
                                     assistantId = key.assistantId?.let { Uuid.parse(it) },
+                                    workspaceId = key.workspaceId,
+                                    workspacePreset = key.workspacePreset,
+                                    autoSend = key.autoSend,
                                 )
                             }
 
@@ -612,6 +620,22 @@ class RouteActivity : ComponentActivity() {
                             }
                             entry<Screen.SettingProactiveMessage> {
                                 SettingProactiveMessagePage()
+                            }
+
+                            entry<Screen.SettingMemory> {
+                                SettingMemoryPage()
+                            }
+
+                            entry<Screen.SettingNarrative> {
+                                SettingNarrativePage()
+                            }
+
+                            entry<Screen.SettingChronosBridge> {
+                                SettingChronosBridgePage()
+                            }
+
+                            entry<Screen.SettingDataStorage> {
+                                SettingDataStoragePage()
                             }
 
                             entry<Screen.SettingPreferencesNetwork> {
@@ -746,6 +770,7 @@ class RouteActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
                         )
                     }
+                    KairosPhaseTransitionHost()
                     AnimatedVisibility(
                         visible = migrationState is MigrationState.Migrating,
                         enter = fadeIn(),
@@ -827,6 +852,7 @@ class RouteActivity : ComponentActivity() {
 }
 
 const val IM_MODE_PREFERENCE = "im_mode"
+const val DEFAULT_IM_MODE = false
 
 sealed interface Screen : NavKey {
     /** IM 模式的首页（会话 / 助手 tab），只在 IM 模式下作为栈底出现 */
@@ -845,6 +871,12 @@ sealed interface Screen : NavKey {
         val nodeId: String? = null,
         // 会话还不存在时用哪个助手新建；为空则用当前助手，会话已存在时忽略
         val assistantId: String? = null,
+        // 非空表示进入某个工作区/项目的专属后台对话，彻底隔离于前台 RP 抽屉
+        val workspaceId: String? = null,
+        // 工作区后台对话初始选用的白盒预设相对路径（如 presets/02-story-director.md）
+        val workspacePreset: String? = null,
+        // 传入初始指令文本时是否立即自动发送（例如从记忆页「手动做梦」直达工坊对话）
+        val autoSend: Boolean = false,
     ) : Screen
 
     @Serializable
@@ -928,6 +960,18 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object SettingProactiveMessage : Screen
+
+    @Serializable
+    data object SettingMemory : Screen
+
+    @Serializable
+    data object SettingNarrative : Screen
+
+    @Serializable
+    data object SettingChronosBridge : Screen
+
+    @Serializable
+    data object SettingDataStorage : Screen
 
     @Serializable
     data object SettingPreferencesNetwork : Screen

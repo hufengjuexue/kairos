@@ -25,25 +25,89 @@ class RootfsInstaller(
         manager.ensureWorkspace(root)
         val format = ArchiveFormat.fromUrl(url)
         val tempDir = manager.tempDir(root)
+        val linuxDir = manager.ownLinuxDir(root)
+        installFromUrl(url, format, tempDir, linuxDir, stamp = null, onProgress = onProgress)
+    }
+
+    /** 在线安装或重装全 App 共享的唯一 Linux Rootfs 底座 */
+    fun installSharedFromUrl(
+        url: String,
+        onProgress: (RootfsInstallProgress) -> Unit = {},
+    ) {
+        require(url.isNotBlank()) { "Rootfs download url is required" }
+        val format = ArchiveFormat.fromUrl(url)
+        val tempDir = manager.sharedTempDir().apply { mkdirs() }
+        val linuxDir = manager.sharedLinuxDir()
+        installFromUrl(url, format, tempDir, linuxDir, stamp = "url:$url", onProgress = onProgress)
+    }
+
+    /** 从离线输入流（例如 APK 内置 assets）流式解压到全 App 共享底座 */
+    fun installSharedFromStream(
+        input: InputStream,
+        format: ArchiveFormat,
+        stamp: String? = null,
+        onProgress: (RootfsInstallProgress) -> Unit = {},
+    ) {
+        val tempDir = manager.sharedTempDir().apply { mkdirs() }
+        val stagingDir = File(tempDir, "rootfs-staging")
+        val linuxDir = manager.sharedLinuxDir()
+
+        try {
+            stagingDir.deleteRecursively()
+            stagingDir.mkdirs()
+            extractTarStream(input, stagingDir, format, onProgress)
+            commitStagedRootfs(stagingDir, linuxDir, stamp, onProgress)
+        } finally {
+            stagingDir.deleteRecursively()
+        }
+    }
+
+    fun isSharedStampCurrent(stamp: String): Boolean {
+        if (!manager.hasSharedRootfs()) return false
+        val stampFile = File(manager.sharedLinuxDir(), SHARED_STAMP_FILE)
+        return stampFile.isFile && runCatching { stampFile.readText().trim() == stamp }.getOrDefault(false)
+    }
+
+    private fun installFromUrl(
+        url: String,
+        format: ArchiveFormat,
+        tempDir: File,
+        linuxDir: File,
+        stamp: String?,
+        onProgress: (RootfsInstallProgress) -> Unit,
+    ) {
+        tempDir.mkdirs()
         val archive = File(tempDir, "rootfs.${format.extension}")
         val stagingDir = File(tempDir, "rootfs-staging")
-        val linuxDir = manager.linuxDir(root)
 
         try {
             stagingDir.deleteRecursively()
             stagingDir.mkdirs()
             download(url, archive, onProgress)
             extractTar(archive, stagingDir, format, onProgress)
-            linuxDir.deleteRecursively()
-            require(stagingDir.renameTo(linuxDir)) {
-                "Failed to move rootfs into workspace"
-            }
-            patcher.patch(linuxDir)
-            onProgress(RootfsInstallProgress(stage = RootfsInstallStage.INSTALLED))
+            commitStagedRootfs(stagingDir, linuxDir, stamp, onProgress)
         } finally {
             archive.delete()
             stagingDir.deleteRecursively()
         }
+    }
+
+    private fun commitStagedRootfs(
+        stagingDir: File,
+        linuxDir: File,
+        stamp: String?,
+        onProgress: (RootfsInstallProgress) -> Unit,
+    ) {
+        linuxDir.parentFile?.mkdirs()
+        linuxDir.deleteRecursively()
+        require(stagingDir.renameTo(linuxDir)) {
+            "Failed to move rootfs into workspace"
+        }
+        patcher.patch(linuxDir)
+        if (!stamp.isNullOrBlank()) {
+            File(linuxDir, SHARED_STAMP_FILE).writeText(stamp)
+        }
+        onProgress(RootfsInstallProgress(stage = RootfsInstallStage.INSTALLED))
     }
 
     private fun download(
@@ -104,7 +168,18 @@ class RootfsInstaller(
         format: ArchiveFormat = ArchiveFormat.fromFile(archive),
         onProgress: (RootfsInstallProgress) -> Unit,
     ) {
-        format.wrapStream(BufferedInputStream(archive.inputStream())).use { input ->
+        archive.inputStream().use { raw ->
+            extractTarStream(raw, targetDir, format, onProgress)
+        }
+    }
+
+    internal fun extractTarStream(
+        rawInput: InputStream,
+        targetDir: File,
+        format: ArchiveFormat,
+        onProgress: (RootfsInstallProgress) -> Unit,
+    ) {
+        format.wrapStream(BufferedInputStream(rawInput)).use { input ->
             var entries = 0
             var pendingName: String? = null
             var pendingLinkName: String? = null
@@ -409,6 +484,7 @@ class RootfsInstaller(
     }
 
     companion object {
+        private const val SHARED_STAMP_FILE = ".kairos_rootfs_stamp"
         private const val TAR_BLOCK_SIZE = 512
         private const val BUFFER_SIZE = 64 * 1024
         private const val PROGRESS_STEP_BYTES = 512 * 1024

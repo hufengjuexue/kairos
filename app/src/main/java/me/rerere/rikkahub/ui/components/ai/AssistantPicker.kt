@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -42,7 +43,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Edit03
-import me.rerere.hugeicons.stroke.LookTop
+import me.rerere.hugeicons.stroke.UserCircle
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
@@ -58,6 +59,7 @@ fun AssistantPicker(
     onSelectAssistant: (Assistant) -> Unit,
     modifier: Modifier = Modifier,
     onClickSetting: () -> Unit,
+    trailingAction: (@Composable () -> Unit)? = null,
 ) {
     val state = rememberAssistantState(settings, onSelectAssistant)
     val defaultAssistantName = stringResource(R.string.assistant_page_default_assistant)
@@ -65,7 +67,7 @@ fun AssistantPicker(
 
     NavigationDrawerItem(
         icon = {
-            Icon(HugeIcons.LookTop, contentDescription = null)
+            Icon(HugeIcons.UserCircle, contentDescription = null)
         },
         label = {
             Row(
@@ -74,10 +76,16 @@ fun AssistantPicker(
                 Text(
                     text = state.currentAssistant.name.ifEmpty { defaultAssistantName },
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
 
-                Spacer(Modifier.weight(1f))
+                if (trailingAction != null) {
+                    Spacer(Modifier.width(8.dp))
+                    trailingAction()
+                }
+
+                Spacer(Modifier.width(8.dp))
 
                 UIAvatar(
                     name = state.currentAssistant.name.ifEmpty { defaultAssistantName },

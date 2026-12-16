@@ -167,9 +167,9 @@ class MemoryRepository(private val memoryDAO: MemoryDAO) {
     )
 }
 
-/** 助手读写的记忆库：开启全局记忆后所有助手共用一份 */
+/** 每个助手独立维护自己的记忆库（跨角色共享统一走世界书与工坊联动，彻底防串台） */
 val Assistant.memoryId: String
-    get() = if (useGlobalMemory) MemoryRepository.GLOBAL_MEMORY_ID else id.toString()
+    get() = id.toString()
 
 private fun MemoryFileEntity.toMemoryFile() = MemoryFile(path = path, content = content, updatedAt = updatedAt)
 

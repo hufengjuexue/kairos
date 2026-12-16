@@ -46,6 +46,8 @@ data class Settings(
     // 记忆整理用的模型，没设置时用快速模型
     val memoryModelId: Uuid? = null,
     val memoryModelReasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
+    // Agent 工坊默认模型，没设置时回退记忆整理模型 -> 快速模型 -> 主对话模型
+    val workspaceModelId: Uuid? = null,
     val enableAutoTitle: Boolean = true,
     val titlePrompt: String = DEFAULT_TITLE_PROMPT,
     val translateModeId: Uuid = Uuid.random(),
@@ -99,6 +101,8 @@ data class Settings(
     val personas: List<Persona> = emptyList(),
     val activePersonaId: Uuid? = null,
     val proactiveMessageSetting: ProactiveMessageSetting = ProactiveMessageSetting(),
+    // Chronos 沉浸剧场叙事与 Kairos 桥接全局配置
+    val chronosSetting: ChronosSetting = ChronosSetting(),
 ) {
     fun resolveActivePersona(assistantId: Uuid? = null): Persona? {
         val persona = personas.firstOrNull { it.id == activePersonaId } ?: return null
@@ -199,6 +203,9 @@ data class DisplaySetting(
     val showMessageJumper: Boolean = true,
     val messageJumperOnLeft: Boolean = false,
     val fontSizeRatio: Float = 1.0f,
+    val lineHeightRatio: Float = 1.0f,
+    val paragraphSpacingRatio: Float = 1.0f,
+    val enablePhaseTransitionAnimation: Boolean = true,
     val enableMessageGenerationHapticEffect: Boolean = false,
     val skipCropImage: Boolean = true,
     val enableNotificationOnMessageGeneration: Boolean = false,
@@ -256,3 +263,81 @@ data class BackupReminderConfig(
     val intervalDays: Int = 7,
     val lastBackupTime: Long = 0L,
 )
+
+@Serializable
+enum class NarrativePerspective {
+    @SerialName("follow_character")
+    FOLLOW_CHARACTER,
+
+    @SerialName("second_person")
+    SECOND_PERSON,
+
+    @SerialName("third_person")
+    THIRD_PERSON,
+}
+
+@Serializable
+enum class NarrativePacing {
+    @SerialName("free")
+    FREE,
+
+    @SerialName("concise_dialogue")
+    CONCISE_DIALOGUE,
+
+    @SerialName("immersive_novel")
+    IMMERSIVE_NOVEL,
+}
+
+@Serializable
+enum class GlobalTimelineMode {
+    @SerialName("follow_character")
+    FOLLOW_CHARACTER,
+
+    @SerialName("every_message")
+    EVERY_MESSAGE,
+
+    @SerialName("interval")
+    INTERVAL,
+
+    @SerialName("disabled")
+    DISABLED,
+}
+
+/**
+ * Chronos 沉浸剧场轻量演绎规范、时间线锚点、空回复兜底与 Kairos 数据桥接全局设置。
+ * 遵循现代 RP 轻规则理念（仅注入极简 1~2 句硬约束，零酒馆滑块玄学与万字破限）。
+ */
+@Serializable
+data class ChronosSetting(
+    val perspective: NarrativePerspective = NarrativePerspective.FOLLOW_CHARACTER,
+    val pacing: NarrativePacing = NarrativePacing.FREE,
+    val preventUserImpersonation: Boolean = false,
+    val reduceTranslationese: Boolean = false,
+    val globalTimelineMode: GlobalTimelineMode = GlobalTimelineMode.FOLLOW_CHARACTER,
+    val globalTimelineIntervalMinutes: Int = 60,
+    val emptyResponseMaxRetries: Int = 2,
+    val autoSyncRpDataOnWorkshopTurn: Boolean = true,
+) {
+    fun buildLightweightNarrativeDirective(): String? {
+        val clauses = buildList {
+            when (perspective) {
+                NarrativePerspective.SECOND_PERSON -> add("使用第二人称「你」称呼用户展开叙事与互动")
+                NarrativePerspective.THIRD_PERSON -> add("使用自然流畅的第三人称视角展开叙事")
+                NarrativePerspective.FOLLOW_CHARACTER -> Unit
+            }
+            when (pacing) {
+                NarrativePacing.CONCISE_DIALOGUE -> add("节奏偏紧凑，以凝练对白和关键动作推动剧情，避免冗长铺陈")
+                NarrativePacing.IMMERSIVE_NOVEL -> add("采用细腻的小说体叙事，兼顾神态细节、环境氛围与心理暗流")
+                NarrativePacing.FREE -> Unit
+            }
+            if (preventUserImpersonation) {
+                add("严禁替用户发言、代写用户台词或越权决定用户的行动与心理反应")
+            }
+            if (reduceTranslationese) {
+                add("使用自然地道、克制有颗粒感的现代中文表达，避免生硬翻译腔与刻板套话")
+            }
+        }
+        if (clauses.isEmpty()) return null
+        return "[叙事规范] ${clauses.joinToString("；")}。"
+    }
+}

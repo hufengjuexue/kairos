@@ -36,12 +36,17 @@ data class Conversation(
     val workspaceCwd: String? = null,
     // 所属文件夹（助手内分组），null 表示未归入任何文件夹
     val folderId: Uuid? = null,
+    // 非空表示工作区/项目专属后台对话，与前台 RP 聊天列表和记忆整理彻底隔离
+    val workspaceId: String? = null,
     @Transient
     val newConversation: Boolean = false,
     // 列表查询带出的最后一条消息摘要，只读；保存时会按 messageNodes 重新计算，不读这个字段
     @Transient
     val preview: String = "",
 ) {
+    val isWorkspaceChat: Boolean
+        get() = !workspaceId.isNullOrBlank()
+
     val files: List<Uri>
         get() = messageNodes
             .flatMap { node -> node.messages.flatMap { it.parts } }
@@ -119,12 +124,14 @@ data class Conversation(
             id: Uuid,
             assistantId: Uuid = DEFAULT_ASSISTANT_ID,
             messages: List<MessageNode> = emptyList(),
-            newConversation: Boolean = false
+            newConversation: Boolean = false,
+            workspaceId: String? = null,
         ) = Conversation(
             id = id,
             assistantId = assistantId,
             messageNodes = messages,
             newConversation = newConversation,
+            workspaceId = workspaceId?.takeIf { it.isNotBlank() },
         )
     }
 }

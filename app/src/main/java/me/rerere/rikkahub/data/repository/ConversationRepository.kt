@@ -72,6 +72,35 @@ class ConversationRepository(
             }
     }
 
+    /** 列出某个工作区/项目的全部专属历史对话（置顶优先，按最近更新时间倒序） */
+    fun getConversationsOfWorkspace(workspaceId: String): Flow<List<Conversation>> {
+        return conversationDAO
+            .getConversationsOfWorkspace(workspaceId)
+            .map { flow ->
+                flow.map { entity ->
+                    conversationEntityToConversation(entity, emptyList())
+                }
+            }
+    }
+
+    /** 一次性读取某个角色的全部完整 RP 对话（供工坊导出只读数据镜像给 Python/rg 扫描） */
+    suspend fun getAllConversationsOfAssistantFull(assistantId: Uuid): List<Conversation> {
+        return conversationDAO.getAllConversationsOfAssistantNow(assistantId.toString()).map { entity ->
+            val nodes = loadMessageNodes(entity.id)
+            conversationEntityToConversation(entity, nodes)
+        }
+    }
+
+    /** 删除某个工作区时一并清理其下所有专属对话及其本地附件 */
+    suspend fun deleteConversationsOfWorkspace(workspaceId: String) {
+        val ids = conversationDAO.getConversationIdsOfWorkspace(workspaceId)
+        ids.forEach { rawId ->
+            val uuid = runCatching { Uuid.parse(rawId) }.getOrNull() ?: return@forEach
+            val conv = getConversationById(uuid) ?: return@forEach
+            deleteConversation(conv)
+        }
+    }
+
     suspend fun getTitlesOfAssistant(assistantId: Uuid): Set<String> =
         conversationDAO.getTitlesOfAssistant(assistantId.toString()).toSet()
 
@@ -431,6 +460,7 @@ class ConversationRepository(
             folderId = conversation.folderId?.toString() ?: "",
             config = conversation.config?.let { JsonInstant.encodeToString(it).replaceLoneSurrogates() } ?: "",
             preview = conversation.computePreview().replaceLoneSurrogates(),
+            workspaceId = conversation.workspaceId ?: "",
         )
     }
 
@@ -452,6 +482,7 @@ class ConversationRepository(
             lorebookIds = JsonInstant.decodeFromString(conversationEntity.lorebookIds),
             workspaceCwd = conversationEntity.workspaceCwd.ifEmpty { null },
             folderId = conversationEntity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
+            workspaceId = conversationEntity.workspaceId.ifEmpty { null },
             config = conversationEntity.config.ifEmpty { null }?.let { JsonInstant.decodeFromString(it) },
             preview = conversationEntity.preview,
         )
@@ -526,6 +557,7 @@ class ConversationRepository(
             updateAt = Instant.ofEpochMilli(entity.updateAt),
             messageNodes = emptyList(),
             folderId = entity.folderId.ifEmpty { null }?.let { Uuid.parse(it) },
+            workspaceId = entity.workspaceId.ifEmpty { null },
             preview = entity.preview,
         )
     }
@@ -619,6 +651,7 @@ data class LightConversationEntity(
     val updateAt: Long,
     val folderId: String = "",
     val preview: String = "",
+    val workspaceId: String = "",
 )
 
 data class ConversationPageResult(

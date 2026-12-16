@@ -128,6 +128,7 @@ private val SAMPLE = Settings(
     fastModelReasoningLevel = ReasoningLevel.LOW,
     memoryModelId = id(6),
     memoryModelReasoningLevel = ReasoningLevel.HIGH,
+    workspaceModelId = id(36),
     enableAutoTitle = false,
     titlePrompt = "title",
     translateModeId = id(4),
@@ -178,6 +179,7 @@ private val SAMPLE = Settings(
     personas = listOf(Persona(id = id(33), name = "Player")),
     activePersonaId = id(33),
     proactiveMessageSetting = ProactiveMessageSetting(enabled = true),
+    chronosSetting = ChronosSetting(preventUserImpersonation = true),
 )
 
 private val STORED_KEYS = setOf(
@@ -193,6 +195,7 @@ private val STORED_KEYS = setOf(
     "fast_model_reasoning_level",
     "memory_model",
     "memory_model_reasoning_level",
+    "workspace_model",
     "translate_model",
     "enable_suggestion",
     "enable_auto_title",
@@ -240,4 +243,5 @@ private val STORED_KEYS = setOf(
     "personas",
     "active_persona_id",
     "proactive_message_setting",
+    "chronos_setting",
 )

@@ -111,10 +111,19 @@ data class ImageEditParams(
 )
 
 @Serializable
+enum class EmbeddingTaskType {
+    RETRIEVAL_QUERY,
+    RETRIEVAL_DOCUMENT,
+}
+
+@Serializable
 data class EmbeddingGenerationParams(
     val model: Model,
     val input: List<String>,
     val dimensions: Int? = null,
+    val taskType: EmbeddingTaskType? = null,
+    /** 与 [input] 一一对应的可选文档标题，仅在 [taskType] == [EmbeddingTaskType.RETRIEVAL_DOCUMENT] 时生效 */
+    val titles: List<String?> = emptyList(),
     val customHeaders: List<CustomHeader> = emptyList(),
     val customBody: List<CustomBody> = emptyList(),
 )

@@ -4,16 +4,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -23,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,15 +37,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
 import me.rerere.hugeicons.stroke.CloudServer
+import me.rerere.hugeicons.stroke.ComputerTerminal01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.FolderCode
 import me.rerere.hugeicons.stroke.PencilEdit01
+import me.rerere.hugeicons.stroke.Refresh01
+import me.rerere.workspace.RootfsInstallProgress
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import androidx.compose.ui.res.stringResource
@@ -59,12 +69,20 @@ import org.koin.androidx.compose.koinViewModel
 @Composable
 fun WorkspacePage(vm: WorkspaceVM = koinViewModel()) {
     val navController = LocalNavController.current
+    val context = LocalContext.current
     val workspaces by vm.workspaces.collectAsStateWithLifecycle()
+    val sharedRootfsReady by vm.sharedRootfsReady.collectAsStateWithLifecycle()
+    val sharedRootfsProgress by vm.sharedRootfsProgress.collectAsStateWithLifecycle()
+    val sharedRootfsError by vm.sharedRootfsError.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var showTypeSheet by rememberSaveable { mutableStateOf(false) }
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<WorkspaceEntity?>(null) }
     var deleteTarget by remember { mutableStateOf<WorkspaceEntity?>(null) }
+
+    LaunchedEffect(Unit) {
+        vm.refreshSharedRootfsStatus()
+    }
 
     Scaffold(
         topBar = {
@@ -88,6 +106,16 @@ fun WorkspacePage(vm: WorkspaceVM = koinViewModel()) {
             contentPadding = innerPadding + PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            item(key = "shared_rootfs_card") {
+                SharedLinuxRuntimeCard(
+                    ready = sharedRootfsReady,
+                    progress = sharedRootfsProgress,
+                    error = sharedRootfsError,
+                    onReinstall = { vm.reinstallSharedRootfs(context) },
+                    onDismissError = { vm.dismissSharedRootfsError() },
+                )
+            }
+
             if (workspaces.isEmpty()) {
                 item {
                     ExtensionEmptyState(
@@ -177,6 +205,103 @@ fun WorkspacePage(vm: WorkspaceVM = koinViewModel()) {
         onDismiss = { deleteTarget = null },
     ) {
         Text(stringResource(R.string.workspace_page_delete_confirm))
+    }
+}
+
+@Composable
+private fun SharedLinuxRuntimeCard(
+    ready: Boolean,
+    progress: RootfsInstallProgress?,
+    error: String?,
+    onReinstall: () -> Unit,
+    onDismissError: () -> Unit,
+) {
+    val installing = progress != null
+    val statusText = when {
+        installing -> {
+            val entries = progress?.entriesExtracted ?: 0
+            if (entries > 0) "正在部署内置 Ubuntu 底座（已解压 $entries 项）…" else "正在准备内置 Ubuntu 底座…"
+        }
+        ready -> "已就绪 · 所有本地项目共享一套 Ubuntu 24.04 + Python 底座"
+        else -> "未就绪 · 点击右侧一键从安装包恢复共享 Linux 环境"
+    }
+    val containerColor = if (ready) {
+        MaterialTheme.colorScheme.tertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.secondaryContainer
+    }
+    val contentColor = if (ready) {
+        MaterialTheme.colorScheme.onTertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = CustomColors.listItemColors.containerColor,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                CardGroupIcon(
+                    icon = HugeIcons.ComputerTerminal01,
+                    containerColor = containerColor,
+                    contentColor = contentColor,
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "共享 Linux 运行环境",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onReinstall,
+                    enabled = !installing,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(HugeIcons.Refresh01, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (ready) "重装修复" else "立即部署")
+                }
+            }
+            if (installing) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            if (!error.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onDismissError) {
+                        Text("知道了")
+                    }
+                }
+            }
+        }
     }
 }
 

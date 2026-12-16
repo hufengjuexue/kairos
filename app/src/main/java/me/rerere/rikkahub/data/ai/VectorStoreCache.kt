@@ -14,6 +14,11 @@ import java.util.concurrent.atomic.AtomicInteger
  * - 带有轻量上限清理，避免长期修改记忆后遗留大量死缓存。
  */
 object VectorStoreCache {
+    data class Stats(
+        val fileCount: Int,
+        val totalBytes: Long,
+    )
+
     private val MAGIC = byteArrayOf('V'.code.toByte(), 'E'.code.toByte(), 'C'.code.toByte(), '1'.code.toByte())
     private const val MAX_CACHE_FILES = 2500
     private const val PRUNE_CHECK_INTERVAL = 64
@@ -21,6 +26,24 @@ object VectorStoreCache {
 
     private fun dir(context: Context): File =
         File(context.filesDir, "vector_cache").apply { if (!exists()) mkdirs() }
+
+    fun stats(context: Context): Stats {
+        val files = dir(context).listFiles { f -> f.isFile && f.name.endsWith(".vec") } ?: emptyArray()
+        var bytes = 0L
+        for (f in files) {
+            bytes += f.length()
+        }
+        return Stats(fileCount = files.size, totalBytes = bytes)
+    }
+
+    fun clearAll(context: Context): Int {
+        val files = dir(context).listFiles { f -> f.isFile && f.name.endsWith(".vec") } ?: return 0
+        var removed = 0
+        for (f in files) {
+            if (f.delete()) removed++
+        }
+        return removed
+    }
 
     private fun file(context: Context, key: String): File {
         val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())

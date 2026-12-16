@@ -1,6 +1,7 @@
 package me.rerere.ai.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -9,13 +10,16 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.sum
 import me.rerere.ai.provider.TextGenerationParams
+import me.rerere.ai.ui.FINISH_REASON_EMPTY_RESPONSE
 import me.rerere.ai.ui.FINISH_REASON_INTERRUPTED
 import me.rerere.ai.ui.FINISH_REASON_SILENT_EOF
+import me.rerere.ai.ui.MessageTruncationKind
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.classifyFinishReason
 import me.rerere.ai.ui.finishReasoning
 import me.rerere.ai.ui.isAutoContinuableTruncation
 import me.rerere.ai.ui.looksTruncatedMidSentence
@@ -24,6 +28,7 @@ import me.rerere.ai.util.json
 import java.io.IOException
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -32,6 +37,9 @@ private const val EMPTY_TOOL_OUTPUT = "(no output)"
 
 // 流中断前至少吐出这么多有效字符才启用“保底续写”，避免只吐了几个字就强行续写
 private const val MIN_CHECKPOINT_TEXT_CHARS = 40
+
+// 模型返回 0 字空正文（含只吐思考链无正文）时自动静默重拉的间隔
+private const val EMPTY_RESPONSE_RETRY_DELAY_MS = 350L
 
 private class StreamChunkHandlingException(override val cause: Throwable) : RuntimeException(cause)
 
@@ -145,12 +153,58 @@ internal class AgentLoop(
             val merged = mergeStepContinuation(base, finishedDelta, elapsed)
             update(merged.copy(finishedAt = now()))
         } else {
-            val generated = if (request.stream) {
-                stream(step.messages, params, base)
-            } else {
-                generate(step.messages, params, base)
+            val maxEmptyRetries = request.retry.maxEmptyResponseRetries.coerceIn(0, 3)
+            var emptyAttempt = 0
+            var generated: UIMessage
+            while (true) {
+                generated = if (request.stream) {
+                    stream(step.messages, params, base)
+                } else {
+                    generate(step.messages, params, base)
+                }
+                if (!isEmptyGeneratedStep(generated, base)) {
+                    break
+                }
+                if (emptyAttempt >= maxEmptyRetries) {
+                    // 依然空回复：若底层已给出明确的策略拦截码（如 PROHIBITED_CONTENT / SAFETY）则原样保留，
+                    // 否则强制标记为 EMPTY_RESPONSE，绝不留一个假装正常完成的空白气泡
+                    val existingKind = classifyFinishReason(generated.finishReason)
+                    if (existingKind != MessageTruncationKind.SAFETY && existingKind != MessageTruncationKind.EMPTY) {
+                        generated = generated.copy(finishReason = FINISH_REASON_EMPTY_RESPONSE)
+                    }
+                    break
+                }
+                emptyAttempt++
+                events.emit(
+                    AgentEvent.Retrying(
+                        RetryAttempt(
+                            cause = IllegalStateException(generated.finishReason ?: FINISH_REASON_EMPTY_RESPONSE),
+                            retry = emptyAttempt,
+                            maxRetries = maxEmptyRetries,
+                            delay = EMPTY_RESPONSE_RETRY_DELAY_MS.milliseconds,
+                        )
+                    )
+                )
+                delay(EMPTY_RESPONSE_RETRY_DELAY_MS)
             }
             update(hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(finishedAt = now()))
+        }
+    }
+
+    private fun isEmptyGeneratedStep(generated: UIMessage, base: UIMessage): Boolean {
+        val addedParts = generated.parts.drop(base.parts.size)
+        if (addedParts.isEmpty()) return true
+        return addedParts.none { part ->
+            when (part) {
+                is UIMessagePart.Text -> part.text.isNotBlank()
+                is UIMessagePart.Tool,
+                is UIMessagePart.Image,
+                is UIMessagePart.Video,
+                is UIMessagePart.Audio,
+                is UIMessagePart.Document,
+                -> true
+                else -> false
+            }
         }
     }
 

@@ -4,13 +4,19 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
@@ -79,11 +85,14 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowLeft01
 import me.rerere.hugeicons.stroke.Code
 import me.rerere.hugeicons.stroke.Delete01
+import me.rerere.hugeicons.stroke.FolderOpen
 import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
 import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.MoreVertical
+import me.rerere.hugeicons.stroke.PencilEdit01
 import me.rerere.hugeicons.stroke.Share04
+import me.rerere.hugeicons.stroke.Sparkles
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.PromptDebugCache
@@ -93,7 +102,11 @@ import me.rerere.rikkahub.data.datastore.findProvider
 import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.repository.WorkspaceDefaults
+import me.rerere.rikkahub.data.repository.WorkspacePresetInfo
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.workspace.WorkspaceStorageArea
+import androidx.compose.ui.Alignment
 import me.rerere.rikkahub.service.BackgroundShellStatus
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.SessionActivity
@@ -121,10 +134,19 @@ import org.koin.core.parameter.parametersOf
 import kotlin.uuid.Uuid
 
 @Composable
-fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, assistantId: Uuid? = null) {
+fun ChatPage(
+    id: Uuid,
+    text: String?,
+    files: List<Uri>,
+    nodeId: Uuid? = null,
+    assistantId: Uuid? = null,
+    workspaceId: String? = null,
+    workspacePreset: String? = null,
+    autoSend: Boolean = false,
+) {
     val vm: ChatVM = koinViewModel(
         parameters = {
-            parametersOf(id.toString(), assistantId?.toString())
+            parametersOf(id.toString(), assistantId?.toString(), workspaceId, workspacePreset)
         }
     )
     val navController = LocalNavController.current
@@ -132,11 +154,14 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
 
     val setting by vm.settings.collectAsStateWithLifecycle()
     val conversation by vm.conversation.collectAsStateWithLifecycle()
+    val workspace by vm.workspace.collectAsStateWithLifecycle()
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
     val processingStatus by vm.processingStatus.collectAsStateWithLifecycle()
     val currentChatModel by vm.currentChatModel.collectAsStateWithLifecycle()
     val assistant by vm.assistant.collectAsStateWithLifecycle()
     val errors by vm.errors.collectAsStateWithLifecycle()
+    val activeWorkspaceId = workspaceId ?: conversation.workspaceId
+    val isWorkspaceChat = !activeWorkspaceId.isNullOrBlank()
 
     val ttsState = LocalTTSState.current
     DisposableEffect(ttsState, assistant.ttsProviderId) {
@@ -149,10 +174,10 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     // 新会话发出第一条消息前，跟随抽屉当前选中的文件夹（#2133）
     val drawerVm: ChatDrawerVM = koinViewModel(viewModelStoreOwner = LocalContext.current as ComponentActivity)
     val selectedFolderId by drawerVm.selectedFolderId.collectAsStateWithLifecycle()
-    // IM 模式没有抽屉，新会话不归入任何文件夹
+    // IM 模式与工作区后台对话没有 RP 抽屉，新会话不归入任何文件夹
     val imMode = navController.isImMode
-    LaunchedEffect(selectedFolderId, imMode) {
-        vm.updateDraftFolder(if (imMode) null else selectedFolderId)
+    LaunchedEffect(selectedFolderId, imMode, isWorkspaceChat) {
+        vm.updateDraftFolder(if (imMode || isWorkspaceChat) null else selectedFolderId)
     }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -160,8 +185,8 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     val focusManager = LocalFocusManager.current
 
     // Handle back press when drawer is open
-    // IM 模式不显示抽屉：从打开的抽屉进设置再开启 IM 模式时，恢复出的抽屉状态仍是打开的，不能拦截返回
-    BackHandler(enabled = !imMode && drawerState.isOpen) {
+    // IM 模式与工作区后台对话不显示抽屉
+    BackHandler(enabled = !imMode && !isWorkspaceChat && drawerState.isOpen) {
         scope.launch {
             drawerState.close()
         }
@@ -192,8 +217,8 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     val inputState = vm.inputState
 
     // 处理传入的 files 和 text 参数，和草稿的先后由 VM 决定
-    LaunchedEffect(files, text) {
-        vm.applyIncomingContent(files, text?.base64Decode())
+    LaunchedEffect(files, text, autoSend) {
+        vm.applyIncomingContent(files, text?.base64Decode(), autoSend = autoSend)
     }
 
     val chatListState = rememberLazyListState()
@@ -211,6 +236,14 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
         }
     }
 
+    val effectiveAssistant = remember(assistant, workspace, isWorkspaceChat) {
+        if (isWorkspaceChat && workspace != null) {
+            assistant.copy(name = workspace!!.name)
+        } else {
+            assistant
+        }
+    }
+
     when {
         // IM 模式下聊天页是从 Home 推进来的二级页面，不带抽屉；宽屏时它在首页右侧，不需要返回按钮
         imMode -> {
@@ -225,16 +258,18 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                 navController = navController,
                 vm = vm,
                 chatListState = chatListState,
-                assistant = assistant,
+                assistant = effectiveAssistant,
                 currentChatModel = currentChatModel,
-                bigScreen = isHomeTwoPane(),
+                bigScreen = isHomeTwoPane() && !isWorkspaceChat,
                 imMode = true,
+                workspaceChatId = activeWorkspaceId,
                 errors = errors,
                 onDismissError = { vm.dismissError(it) },
                 onClearAllErrors = { vm.clearAllErrors() },
             )
         }
 
+        // 经典模式下，前台 RP 角色对话与后台工坊对话 1:1 平级共享同一个双栖抽屉
         isBigScreen -> {
             PermanentNavigationDrawer(
                 drawerContent = {
@@ -242,7 +277,8 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                         navController = navController,
                         current = conversation,
                         vm = vm,
-                        settings = setting
+                        settings = setting,
+                        activeWorkspaceChatId = activeWorkspaceId,
                     )
                 }
             ) {
@@ -257,9 +293,10 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                     navController = navController,
                     vm = vm,
                     chatListState = chatListState,
-                    assistant = assistant,
+                    assistant = effectiveAssistant,
                     currentChatModel = currentChatModel,
                     bigScreen = true,
+                    workspaceChatId = activeWorkspaceId,
                     errors = errors,
                     onDismissError = { vm.dismissError(it) },
                     onClearAllErrors = { vm.clearAllErrors() },
@@ -275,7 +312,9 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                         navController = navController,
                         current = conversation,
                         vm = vm,
-                        settings = setting
+                        settings = setting,
+                        activeWorkspaceChatId = activeWorkspaceId,
+                        onCloseDrawer = { scope.launch { drawerState.close() } },
                     )
                 }
             ) {
@@ -290,9 +329,10 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                     navController = navController,
                     vm = vm,
                     chatListState = chatListState,
-                    assistant = assistant,
+                    assistant = effectiveAssistant,
                     currentChatModel = currentChatModel,
                     bigScreen = false,
+                    workspaceChatId = activeWorkspaceId,
                     errors = errors,
                     onDismissError = { vm.dismissError(it) },
                     onClearAllErrors = { vm.clearAllErrors() },
@@ -314,6 +354,7 @@ private fun ChatPageContent(
     setting: Settings,
     bigScreen: Boolean,
     imMode: Boolean = false,
+    workspaceChatId: String? = null,
     conversation: Conversation,
     drawerState: DrawerState,
     navController: Navigator,
@@ -340,6 +381,10 @@ private fun ChatPageContent(
     var previewMode by rememberSaveable { mutableStateOf(false) }
     val selectionState = rememberChatSelectionState()
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showWorkspacePresetDialog by remember { mutableStateOf(false) }
+    var showCreateCustomPresetDialog by remember { mutableStateOf(false) }
+    var customPresetName by remember { mutableStateOf("") }
+    val workspacePresets by vm.workspacePresets.collectAsStateWithLifecycle()
     val hazeState = rememberHazeState()
     var showFilesSheet by remember { mutableStateOf(false) }
     val attachmentPickerActions = rememberChatAttachmentPickerActions(
@@ -395,11 +440,40 @@ private fun ChatPageContent(
                     conversation = conversation,
                     bigScreen = bigScreen,
                     drawerState = drawerState,
-                    onBack = if (imMode && !bigScreen) navController::popBackStack else null,
+                    onBack = if ((workspaceChatId != null && navController.canPopBack) || (imMode && !bigScreen)) navController::popBackStack else null,
+                    onOpenWorkspace = workspaceChatId?.let { wsId ->
+                        { navController.navigate(Screen.WorkspaceDetail(wsId)) }
+                    },
+                    onOpenWorkspacePreset = workspaceChatId?.let {
+                        {
+                            vm.refreshWorkspacePresets()
+                            showWorkspacePresetDialog = true
+                        }
+                    },
                     hazeState = hazeState,
                     showCapsuleBackground = listScrolledUnderTopBar,
                     onNewChat = {
-                        navigateToChatPage(navController)
+                        if (workspaceChatId != null) {
+                            if (navController.canPopBack) {
+                                navController.popBackStack()
+                                navController.navigate(
+                                    Screen.Chat(
+                                        id = Uuid.random().toString(),
+                                        workspaceId = workspaceChatId,
+                                        workspacePreset = conversation.config?.workspacePreset,
+                                    )
+                                )
+                            } else {
+                                navigateToChatPage(
+                                    navigator = navController,
+                                    chatId = Uuid.random(),
+                                    workspaceId = workspaceChatId,
+                                    workspacePreset = conversation.config?.workspacePreset,
+                                )
+                            }
+                        } else {
+                            navigateToChatPage(navController)
+                        }
                     },
                     onShowOverview = {
                         selectionState.selecting = false
@@ -519,7 +593,11 @@ private fun ChatPageContent(
                 onForkMessage = {
                     scope.launch {
                         val fork = vm.forkMessage(message = it)
-                        navigateToChatPage(navController, chatId = fork.id)
+                        if (workspaceChatId != null) {
+                            navController.navigate(Screen.Chat(id = fork.id.toString(), workspaceId = workspaceChatId))
+                        } else {
+                            navigateToChatPage(navController, chatId = fork.id)
+                        }
                     }
                 },
                 onDelete = { msg ->
@@ -589,13 +667,152 @@ private fun ChatPageContent(
                 showDeleteConfirm = false
                 scope.launch {
                     vm.deleteConversation(conversation).join()
-                    // IM 模式删完回到会话列表，经典模式开一个新会话
-                    if (imMode) navController.popBackStack() else navigateToChatPage(navController)
+                    // IM 模式与工作区对话删完回到上级列表，经典模式开一个新会话
+                    if (imMode || workspaceChatId != null) navController.popBackStack() else navigateToChatPage(navController)
                 }
             },
             onDismiss = { showDeleteConfirm = false },
             text = { Text(stringResource(R.string.chat_page_delete_conversation_confirm)) },
         )
+
+        if (showWorkspacePresetDialog && workspaceChatId != null) {
+            val activePath = conversation.config?.workspacePreset ?: WorkspaceDefaults.DEFAULT_PRESET_PATH
+            AlertDialog(
+                onDismissRequest = { showWorkspacePresetDialog = false },
+                title = { Text("切换工坊 Agent 预设") },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "所有预设均为 /workspace/presets/ 下的白盒 .md 文件，可随时修改或新增。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        workspacePresets.forEach { preset ->
+                            val selected = preset.relativePath == activePath
+                            Surface(
+                                onClick = {
+                                    vm.selectWorkspacePreset(preset.relativePath)
+                                    showWorkspacePresetDialog = false
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = preset.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                        )
+                                        if (preset.description.isNotBlank()) {
+                                            Text(
+                                                text = preset.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            showWorkspacePresetDialog = false
+                                            navController.navigate(
+                                                Screen.WorkspaceFileEditor(
+                                                    workspaceChatId,
+                                                    WorkspaceStorageArea.FILES.name,
+                                                    preset.relativePath,
+                                                )
+                                            )
+                                        }
+                                    ) {
+                                        Icon(
+                                            HugeIcons.PencilEdit01,
+                                            contentDescription = "编辑预设 .md",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showWorkspacePresetDialog = false
+                            customPresetName = ""
+                            showCreateCustomPresetDialog = true
+                        }
+                    ) {
+                        Text("+ 新建自定义预设")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showWorkspacePresetDialog = false }) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                },
+            )
+        }
+
+        if (showCreateCustomPresetDialog && workspaceChatId != null) {
+            AlertDialog(
+                onDismissRequest = { showCreateCustomPresetDialog = false },
+                title = { Text("新建自定义预设") },
+                text = {
+                    OutlinedTextField(
+                        value = customPresetName,
+                        onValueChange = { customPresetName = it },
+                        label = { Text("预设名称") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = customPresetName.isNotBlank(),
+                        onClick = {
+                            val name = customPresetName.trim()
+                            showCreateCustomPresetDialog = false
+                            vm.createAndSelectWorkspacePreset(name) { created ->
+                                navController.navigate(
+                                    Screen.WorkspaceFileEditor(
+                                        workspaceChatId,
+                                        WorkspaceStorageArea.FILES.name,
+                                        created.relativePath,
+                                    )
+                                )
+                            }
+                        },
+                    ) {
+                        Text("创建并编辑")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCreateCustomPresetDialog = false }) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                },
+            )
+        }
 
         if (showFilesSheet) {
             ChatFilesPickerSheet(
@@ -694,6 +911,8 @@ private fun TopBar(
     drawerState: DrawerState,
     bigScreen: Boolean,
     onBack: (() -> Unit)?,
+    onOpenWorkspace: (() -> Unit)? = null,
+    onOpenWorkspacePreset: (() -> Unit)? = null,
     hazeState: HazeState,
     showCapsuleBackground: Boolean,
     onNewChat: () -> Unit,
@@ -782,6 +1001,16 @@ private fun TopBar(
                 showBackground = showCapsuleBackground,
                 modifier = Modifier.padding(start = 4.dp, end = 8.dp),
             ) {
+                if (onOpenWorkspacePreset != null) {
+                    IconButton(onClick = onOpenWorkspacePreset) {
+                        Icon(HugeIcons.Sparkles, contentDescription = "切换工坊 Agent 预设")
+                    }
+                }
+                if (onOpenWorkspace != null) {
+                    IconButton(onClick = onOpenWorkspace) {
+                        Icon(HugeIcons.FolderOpen, contentDescription = "打开工坊文件与项目")
+                    }
+                }
                 IconButton(
                     onClick = {
                         onNewChat()

@@ -12,3 +12,7 @@ local.properties
 .history
 .kotlin
 dist/
+app/src/main/assets/workspace/rootfs-*.tar.xz
+app/src/main/assets/workspace/rootfs-*.tar.gz
+app/src/main/assets/workspace/rootfs.tar.xz
+app/src/main/assets/workspace/rootfs.tar.gz

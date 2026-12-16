@@ -57,7 +57,6 @@ class WorkspaceManager(
     fun ensureWorkspace(root: String): File {
         val dir = workspaceDir(root)
         filesDir(root).mkdirs()
-        linuxDir(root).mkdirs()
         tempDir(root).mkdirs()
         return dir
     }
@@ -69,7 +68,32 @@ class WorkspaceManager(
 
     fun filesDir(root: String): File = File(workspaceDir(root), FILES_DIR)
 
-    fun linuxDir(root: String): File = File(workspaceDir(root), LINUX_DIR)
+    /** 该工作区独立拥有的 Rootfs 目录（兼容老工作区或单独覆盖安装） */
+    fun ownLinuxDir(root: String): File = File(workspaceDir(root), LINUX_DIR)
+
+    /** 全 App 共享的唯一 Linux Rootfs 底座目录 */
+    fun sharedLinuxDir(): File = File(baseDir, SHARED_LINUX_DIR)
+
+    /** 共享底座安装时的临时目录 */
+    fun sharedTempDir(): File = File(baseDir, SHARED_TEMP_DIR)
+
+    fun hasSharedRootfs(): Boolean = isUsableRootfs(sharedLinuxDir())
+
+    fun hasOwnRootfs(root: String): Boolean = isUsableRootfs(ownLinuxDir(root))
+
+    /**
+     * 实际生效的 Rootfs 目录：
+     * 1. 若该工作区已有独立 Rootfs（例如旧版本已安装的独立系统），优先沿用，保持无损兼容；
+     * 2. 否则默认使用全 App 共享底座，新建项目零空间开销、零等待即就绪；
+     * 3. 两者均未就绪时回落到工作区自身目录。
+     */
+    fun linuxDir(root: String): File {
+        val own = ownLinuxDir(root)
+        if (isUsableRootfs(own)) return own
+        val shared = sharedLinuxDir()
+        if (isUsableRootfs(shared)) return shared
+        return own
+    }
 
     fun tempDir(root: String): File = File(workspaceDir(root), TEMP_DIR)
 
@@ -324,15 +348,21 @@ class WorkspaceManager(
     }
 
     fun cleanupAllTempDirs() {
+        sharedTempDir().let { if (it.exists()) it.deleteRecursively() }
+        File(sharedLinuxDir(), "tmp").let { if (it.exists()) it.deleteRecursively() }
+        File(sharedLinuxDir(), "var/tmp").let { if (it.exists()) it.deleteRecursively() }
+
         val roots = baseDir.listFiles()?.filter { it.isDirectory } ?: return
         for (dir in roots) {
             val root = dir.name
+            if (root == SHARED_LINUX_DIR || root == SHARED_TEMP_DIR) continue
             if (!root.matches(ROOT_NAME_REGEX)) continue
             // PRoot temp files
             tempDir(root).let { if (it.exists()) it.deleteRecursively() }
             // Rootfs /tmp and /var/tmp
-            File(linuxDir(root), "tmp").let { if (it.exists()) it.deleteRecursively() }
-            File(linuxDir(root), "var/tmp").let { if (it.exists()) it.deleteRecursively() }
+            val ownLinux = ownLinuxDir(root)
+            File(ownLinux, "tmp").let { if (it.exists()) it.deleteRecursively() }
+            File(ownLinux, "var/tmp").let { if (it.exists()) it.deleteRecursively() }
         }
     }
 
@@ -340,6 +370,8 @@ class WorkspaceManager(
         private const val FILES_DIR = "files"
         private const val LINUX_DIR = "linux"
         private const val TEMP_DIR = "tmp"
+        private const val SHARED_LINUX_DIR = "_shared_rootfs"
+        private const val SHARED_TEMP_DIR = "_shared_tmp"
         const val DEFAULT_COMMAND_TIMEOUT_MS = 30_000L
 
         /** Rootfs 内工作区文件区的挂载点 */

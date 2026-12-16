@@ -37,4 +37,7 @@ data class ConversationEntity(
     // 最后一条消息的摘要，保存会话时从消息里算出来，会话列表直接读它，不用加载消息
     @ColumnInfo("preview", defaultValue = "")
     val preview: String = "",
+    // 非空表示这是某个工作区/项目的专属 Agent 对话，与前台 RP 聊天抽屉与记忆整理彻底隔离
+    @ColumnInfo("workspace_id", defaultValue = "")
+    val workspaceId: String = "",
 )

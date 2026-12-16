@@ -5,7 +5,9 @@ import kotlinx.coroutines.CancellationException
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
+import me.rerere.rikkahub.data.repository.WorkspaceDefaults
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceManager
@@ -33,19 +35,43 @@ class WorkspaceReminderTransformer(
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> {
-        val workspaceId = ctx.assistant.workspaceId?.toString() ?: return messages
+        val workspaceId = ctx.workspaceId ?: ctx.assistant.workspaceId?.toString() ?: return messages
+        // 前台 RP 主对话默认不挂载工作区提示与工具，避免演戏出戏和浪费 token；开启开关后照常注入
+        if (!ctx.isWorkspaceChat && !ctx.assistant.enableWorkspaceToolsInChat) return messages
         val workspace = workspaceRepository.getById(workspaceId) ?: return messages
-        // 与 ChatToolFactory.createWorkspaceToolsIfReady 保持一致: 仅在 shell 就绪时注入
-        if (workspace.shellStatus != WorkspaceShellStatus.READY.name) return messages
+        val rpWorkshopPrompt = if (ctx.isWorkspaceChat) {
+            buildRpWorkshopAgentPrompt(workspace, ctx.settings) +
+                buildWorkspacePresetPrompt(workspace, workspaceId, ctx.workspacePreset)
+        } else {
+            ""
+        }
+        // 与 ChatToolFactory.createWorkspaceToolsIfReady 保持一致: 仅在 shell 就绪时注入 Linux 环境提示
+        if (workspace.shellStatus != WorkspaceShellStatus.READY.name) {
+            return if (rpWorkshopPrompt.isNotBlank()) {
+                messages.withPrompt(
+                    rpWorkshopPrompt +
+                        "\n\nNote: The Linux Rootfs for this workspace is not ready yet, so shell/file tools are temporarily unavailable. You can still use `rp_*` tools to read and update RP memories and graphs."
+                )
+            } else {
+                messages
+            }
+        }
         val layout = workspaceRepository.layout(workspaceId) ?: return messages
 
-        val prompt = if (workspace.isSsh()) {
+        val workspaceEnvPrompt = if (workspace.isSsh()) {
             val environment = remoteEnvironments.get(workspaceId, workspace.sshConfig) {
                 // shell 探测需要连接, 失败时不再读发行版, 以免再等一次超时
                 RemoteEnvironment(shell = workspaceRepository.shell(workspaceId), distro = readDistroName(workspaceId))
             }.getOrElse { e ->
                 Log.w("WorkspaceReminder", "Workspace unreachable: $workspaceId", e)
-                return messages.withPrompt(buildUnreachablePrompt(workspace, layout, e))
+                val fallback = buildString {
+                    if (rpWorkshopPrompt.isNotBlank()) {
+                        appendLine(rpWorkshopPrompt)
+                        appendLine()
+                    }
+                    append(buildUnreachablePrompt(workspace, layout, e))
+                }
+                return messages.withPrompt(fallback)
             }
             buildSshWorkspacePrompt(workspace, layout, environment.shell, environment.distro, ctx.workspaceCwd)
         } else {
@@ -56,7 +82,15 @@ class WorkspaceReminderTransformer(
                 cwd = ctx.workspaceCwd,
             ) + buildAgentsPrompt(workspaceId, ctx.workspaceCwd)
         }
-        return messages.withPrompt(prompt)
+        val combined = buildString {
+            if (rpWorkshopPrompt.isNotBlank()) {
+                append(rpWorkshopPrompt)
+                appendLine()
+                appendLine()
+            }
+            append(workspaceEnvPrompt)
+        }
+        return messages.withPrompt(combined)
     }
 
     // 追加到第一条 system 消息; 若不存在则插入一条
@@ -70,6 +104,35 @@ class WorkspaceReminderTransformer(
             }
         } else {
             listOf(UIMessage.system(prompt).copy(isSynthetic = true)) + this
+        }
+    }
+
+    private suspend fun buildWorkspacePresetPrompt(
+        workspace: WorkspaceEntity,
+        workspaceId: String,
+        requestedPreset: String?,
+    ): String {
+        if (!workspace.capabilities().localFiles) return ""
+        // 确保老工作区也有默认 4 套白盒预设可供读取
+        runCatching { workspaceRepository.listPresets(workspaceId) }
+        val relative = requestedPreset?.takeIf { it.isNotBlank() } ?: WorkspaceDefaults.DEFAULT_PRESET_PATH
+        val normalized = relative.trimStart('/')
+        val raw = runCatching { workspaceRepository.readText(workspaceId, normalized) }.getOrNull()
+            ?: if (normalized != WorkspaceDefaults.DEFAULT_PRESET_PATH) {
+                runCatching { workspaceRepository.readText(workspaceId, WorkspaceDefaults.DEFAULT_PRESET_PATH) }.getOrNull()
+            } else {
+                null
+            }
+            ?: return ""
+        val body = WorkspaceDefaults.extractPresetBody(raw)
+        if (body.isBlank()) return ""
+        val info = WorkspaceDefaults.parsePresetInfo(normalized, raw)
+        return buildString {
+            appendLine()
+            appendLine()
+            appendLine("<workshop_agent_preset name=\"${info.name}\" source=\"/workspace/$normalized\">")
+            appendLine(body)
+            append("</workshop_agent_preset>")
         }
     }
 
@@ -185,6 +248,44 @@ internal fun parseOsReleaseName(content: String): String? {
         ?: listOfNotNull(values["NAME"], values["VERSION_ID"]).joinToString(" ")
     // 内容来自 Rootfs 内的文件, 拼进系统提示前去掉控制字符并限制长度
     return name.filterNot { it.isISOControl() }.trim().take(MAX_DISTRO_NAME_LENGTH).ifBlank { null }
+}
+
+private fun buildRpWorkshopAgentPrompt(
+    workspace: WorkspaceEntity,
+    settings: Settings,
+): String {
+    val bound = settings.assistants.filter { it.workspaceId?.toString() == workspace.id }
+    val scoped = if (bound.isNotEmpty()) bound else settings.assistants
+    val scopeLabel = if (bound.isNotEmpty()) "bound to this project" else "all characters in Kairos"
+    val rpRoot = "${WorkspaceManager.ROOTFS_WORKSPACE_DIR}/${WorkspaceDefaults.RP_DATA_RELATIVE_DIR}"
+
+    return buildString {
+        appendLine("<kairos_rp_workshop>")
+        appendLine("You are the Kairos RP Workshop Agent for project \"${workspace.name}\".")
+        appendLine("You are an engineering & story-operations assistant—do NOT roleplay as any character unless the user explicitly asks you to draft prose.")
+        appendLine()
+        appendLine("Accessible RP characters ($scopeLabel, ${scoped.size} total):")
+        if (scoped.isEmpty()) {
+            appendLine("- (No characters found yet)")
+        } else {
+            scoped.take(30).forEach { c ->
+                appendLine("- ${c.name.ifBlank { "Unnamed" }} (assistant_id=${c.id}, memory_enabled=${c.enableMemory})")
+            }
+            if (scoped.size > 30) {
+                appendLine("- ... and ${scoped.size - 30} more (call `rp_list_characters` or read `$rpRoot/manifest.json`)")
+            }
+        }
+        appendLine()
+        appendLine("White-box RP data & workflow:")
+        appendLine("- A fresh read-only mirror of ALL RP data—character profiles, memories (`.md`), temporal graphs (`graph.json`), lorebooks (`lorebooks.json`), user personas (`personas.json`), and full conversation transcripts (`.md` + `.jsonl` with message #positions)—is synced at `$rpRoot/`.")
+        appendLine("- Use `workspace_shell` (`python3`, `rg`, `jq`, `sqlite3`, `git`) freely to inspect long transcripts, audit foreshadowing/continuity, compile chapters, or build reusable scripts in `/workspace/scripts/`.")
+        appendLine("- A zero-dependency helper library `/workspace/scripts/kairos_rp.py` is pre-installed and on `PYTHONPATH`: you can write one-liners or custom scripts with `import kairos_rp as rp; c = rp.character('...')` (plus `rp.lorebooks()` and `rp.personas()`) to build new tools in seconds.")
+        appendLine("- To save changes back into Kairos's database, ALWAYS use `rp_memory_*`, `rp_graph_*`, `rp_lorebook_*`, `rp_create_continuation_chat`, and `rp_mark_dream_done` rather than editing files inside `$rpRoot/`.")
+        appendLine("- Cross-character world sync: when an event in Character A's storyline affects Character B in the same world, inspect A's transcript and update both characters via `rp_memory_*` / `rp_graph_*` or a shared lorebook via `rp_lorebook_upsert_entry`.")
+        appendLine("- Built-in white-box skills and reference Python scripts live in `/builtin_skills/`. Use `use_skill` when relevant, and encourage building or adapting custom scripts in `/workspace/scripts/` (documenting useful ones in `/workspace/AGENTS.md`).")
+        appendLine("- Communicate clearly, concisely, and transparently about what you inspected and changed so the user can review or ask for revisions.")
+        append("</kairos_rp_workshop>")
+    }
 }
 
 private fun buildWorkspacePrompt(

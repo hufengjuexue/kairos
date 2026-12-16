@@ -37,6 +37,7 @@ import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.files.ChatDraftStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
@@ -48,11 +49,16 @@ import me.rerere.rikkahub.data.model.NodeFavoriteTarget
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.FavoriteRepository
+import me.rerere.rikkahub.data.repository.WorkspacePresetInfo
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.BackgroundShellTask
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.SessionActivity
+import me.rerere.rikkahub.DEFAULT_IM_MODE
 import me.rerere.rikkahub.IM_MODE_PREFERENCE
 import me.rerere.rikkahub.ui.hooks.ChatInputState
 import me.rerere.rikkahub.ui.hooks.readBooleanPreference
@@ -71,6 +77,9 @@ class ChatVM(
     id: String,
     // 会话还不存在时用这个助手新建，为空则用当前助手
     private val assistantId: String?,
+    // 非空表示工作区/项目后台对话
+    private val workspaceId: String? = null,
+    private val workspacePreset: String? = null,
     private val context: Application,
     private val settingsStore: SettingsStore,
     private val chatService: ChatService,
@@ -80,8 +89,39 @@ class ChatVM(
     private val favoriteRepository: FavoriteRepository,
     private val backgroundShellManager: BackgroundShellManager,
     private val draftStore: ChatDraftStore,
+    private val workspaceRepository: WorkspaceRepository,
     private val appScope: AppScope,
 ) : ViewModel() {
+    private val _workspace = MutableStateFlow<WorkspaceEntity?>(null)
+    val workspace: StateFlow<WorkspaceEntity?> = _workspace.asStateFlow()
+
+    private val _workspacePresets = MutableStateFlow<List<WorkspacePresetInfo>>(emptyList())
+    val workspacePresets: StateFlow<List<WorkspacePresetInfo>> = _workspacePresets.asStateFlow()
+
+    fun refreshWorkspacePresets() {
+        val activeWsId = workspaceId ?: conversation.value.workspaceId ?: return
+        viewModelScope.launch {
+            _workspacePresets.value = runCatching { workspaceRepository.listPresets(activeWsId) }.getOrDefault(emptyList())
+        }
+    }
+
+    fun selectWorkspacePreset(presetPath: String?) {
+        viewModelScope.launch {
+            chatService.updateWorkspacePreset(_conversationId, presetPath)
+        }
+    }
+
+    fun createAndSelectWorkspacePreset(name: String, onCreated: (WorkspacePresetInfo) -> Unit = {}) {
+        val activeWsId = workspaceId ?: conversation.value.workspaceId ?: return
+        viewModelScope.launch {
+            runCatching { workspaceRepository.createCustomPreset(activeWsId, name) }
+                .onSuccess { created ->
+                    _workspacePresets.value = workspaceRepository.listPresets(activeWsId)
+                    chatService.updateWorkspacePreset(_conversationId, created.relativePath)
+                    onCreated(created)
+                }
+        }
+    }
     private val _conversationId: Uuid = Uuid.parse(id)
     val conversation: StateFlow<Conversation> = chatService.getConversationFlow(_conversationId)
     var chatListInitialized by mutableStateOf(false) // 聊天列表是否已经滚动到底部
@@ -124,7 +164,17 @@ class ChatVM(
 
     @OptIn(FlowPreview::class)
     private fun launchDraftSync() = viewModelScope.launch {
-        chatService.initializeConversation(_conversationId, assistantId?.let { Uuid.parse(it) })
+        chatService.initializeConversation(
+            conversationId = _conversationId,
+            assistantId = assistantId?.let { Uuid.parse(it) },
+            workspaceId = workspaceId,
+            workspacePreset = workspacePreset,
+        )
+        val activeWorkspaceId = workspaceId ?: conversation.value.workspaceId
+        if (!activeWorkspaceId.isNullOrBlank()) {
+            _workspace.value = workspaceRepository.getById(activeWorkspaceId)
+            _workspacePresets.value = runCatching { workspaceRepository.listPresets(activeWorkspaceId) }.getOrDefault(emptyList())
+        }
         draftRestored.complete(restoreDraft())
         launch {
             chatService.conversationDeletedFlow.collect { id ->
@@ -146,8 +196,10 @@ class ChatVM(
         // 初始化对话，之后恢复并持续保存输入草稿
         launchDraftSync()
 
-        // 记住对话ID, 方便下次启动恢复
-        context.writeStringPreference("lastConversationId", _conversationId.toString())
+        // 仅普通 RP 对话记住 lastConversationId，工作区后台对话不覆盖启动恢复目标
+        if (workspaceId.isNullOrBlank()) {
+            context.writeStringPreference("lastConversationId", _conversationId.toString())
+        }
     }
 
     override fun onCleared() {
@@ -175,12 +227,16 @@ class ChatVM(
      * 分享/快捷方式带进来的文字和文件。每个 VM 只处理一次，避免旋转屏幕时重复填入；
      * 已经恢复出草稿时以草稿为准：进程被杀后重建页面，路由参数还在，但用户在草稿里可能已经改过了。
      */
-    fun applyIncomingContent(files: List<Uri>, text: String?) {
+    fun applyIncomingContent(files: List<Uri>, text: String?, autoSend: Boolean = false) {
         if (incomingContentHandled) return
         incomingContentHandled = true
         if (files.isEmpty() && text.isNullOrEmpty()) return
         viewModelScope.launch {
             if (draftRestored.await()) return@launch
+            if (autoSend && files.isEmpty() && !text.isNullOrBlank() && conversation.value.messageNodes.isEmpty()) {
+                handleMessageSend(listOf(UIMessagePart.Text(text)), answer = true)
+                return@launch
+            }
             if (files.isNotEmpty()) {
                 inputState.messageContent = withContext(Dispatchers.IO) { createIncomingParts(files) }
             }
@@ -221,7 +277,7 @@ class ChatVM(
         // 没落库的新会话只有“启动时打开上次的会话”才回得去；IM 模式启动进首页，列表里也没有它
         val reachable = chatService.isConversationPersisted(_conversationId) ||
             (
-                !context.readBooleanPreference(IM_MODE_PREFERENCE, false) &&
+                !context.readBooleanPreference(IM_MODE_PREFERENCE, DEFAULT_IM_MODE) &&
                     !context.readBooleanPreference("create_new_conversation_on_start", true) &&
                     context.readStringPreference("lastConversationId") == _conversationId.toString()
                 )
@@ -242,6 +298,7 @@ class ChatVM(
     // 流式输出时会话每个 chunk 都在变，助手和模型只取决于下面这几个字段
     private val configuredConversation = conversation.distinctUntilChanged { old, new ->
         old.assistantId == new.assistantId && old.config == new.config &&
+            old.workspaceId == new.workspaceId &&
             old.modeInjectionIds == new.modeInjectionIds && old.lorebookIds == new.lorebookIds
     }
 

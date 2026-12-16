@@ -17,7 +17,8 @@ interface MemoryConsolidationDAO {
     @Query(
         "SELECT c.id FROM conversationentity AS c " +
             "LEFT JOIN memory_consolidation AS m ON m.conversation_id = c.id " +
-            "WHERE c.assistant_id IN (:assistantIds) " +
+            "WHERE c.workspace_id = '' " +
+            "AND c.assistant_id IN (:assistantIds) " +
             "AND c.update_at >= :since " +
             "AND c.update_at > COALESCE(m.consolidated_at, 0) " +
             "ORDER BY c.update_at DESC LIMIT :limit"
@@ -27,7 +28,8 @@ interface MemoryConsolidationDAO {
     /** 助手最近更新过的对话（不限时间窗、不依赖 Markdown 整理游标），供独立关系图谱同步使用 */
     @Query(
         "SELECT c.id FROM conversationentity AS c " +
-            "WHERE c.assistant_id IN (:assistantIds) " +
+            "WHERE c.workspace_id = '' " +
+            "AND c.assistant_id IN (:assistantIds) " +
             "ORDER BY c.update_at DESC LIMIT :limit"
     )
     suspend fun getRecentConversationIds(assistantIds: List<String>, limit: Int): List<String>
@@ -36,7 +38,8 @@ interface MemoryConsolidationDAO {
     @Query(
         "SELECT DISTINCT c.assistant_id FROM conversationentity AS c " +
             "LEFT JOIN memory_consolidation AS m ON m.conversation_id = c.id " +
-            "WHERE c.assistant_id IN (:assistantIds) " +
+            "WHERE c.workspace_id = '' " +
+            "AND c.assistant_id IN (:assistantIds) " +
             "AND c.update_at >= :since " +
             "AND c.update_at > COALESCE(m.consolidated_at, 0)"
     )

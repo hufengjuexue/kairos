@@ -64,6 +64,7 @@ import me.rerere.rikkahub.data.files.ChatDraftStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.ConversationConfig
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.bindConfig
 import me.rerere.rikkahub.data.model.cancelInterruptedTools
@@ -74,6 +75,7 @@ import me.rerere.rikkahub.data.model.fork
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.getStoredAssistantOf
+import me.rerere.rikkahub.data.model.getWorkspaceDefaultModel
 import me.rerere.rikkahub.data.model.insertContextCheckpoint
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.lastContextTokens
@@ -344,9 +346,23 @@ class ChatService(
      * 加载会话并把当前助手切成会话所属的助手。
      * 会话还不存在时用 [assistantId] 新建（为空则用当前助手）：显式传入，避免其他会话初始化时并发改了当前助手。
      */
-    suspend fun initializeConversation(conversationId: Uuid, assistantId: Uuid? = null) {
-        withLoadedSession(conversationId, newConversationAssistantId = assistantId) { session ->
-            settingsStore.selectAssistant(session.state.value.assistantId)
+    suspend fun initializeConversation(
+        conversationId: Uuid,
+        assistantId: Uuid? = null,
+        workspaceId: String? = null,
+        workspacePreset: String? = null,
+    ) {
+        withLoadedSession(
+            conversationId = conversationId,
+            newConversationAssistantId = assistantId,
+            newConversationWorkspaceId = workspaceId,
+            newConversationWorkspacePreset = workspacePreset,
+        ) { session ->
+            val conv = session.state.value
+            // 工作区后台对话不切换前台正在演戏的 RP 角色
+            if (!conv.isWorkspaceChat) {
+                settingsStore.selectAssistant(conv.assistantId)
+            }
         }
     }
 
@@ -362,21 +378,53 @@ class ChatService(
         conversationId: Uuid,
         createIfMissing: Boolean = true,
         newConversationAssistantId: Uuid? = null,
+        newConversationWorkspaceId: String? = null,
+        newConversationWorkspacePreset: String? = null,
         block: suspend (ConversationSession) -> T,
     ): T = sessionManager.withSession(conversationId) { session ->
         session.initialize(
             load = { loadConversation(conversationId) },
             create = {
                 if (!createIfMissing) throw NotFoundException("Conversation not found")
-                newConversation(conversationId, newConversationAssistantId)
+                newConversation(
+                    conversationId,
+                    newConversationAssistantId,
+                    newConversationWorkspaceId,
+                    newConversationWorkspacePreset,
+                )
             },
         )
         block(session)
     }
 
     // 新建对话, 并添加预设消息与备选开场白（[assistantId] 为空或助手已被删除时用当前助手；同步替换 {{user}}/{{char}} 等安全宏）
-    private suspend fun newConversation(conversationId: Uuid, assistantId: Uuid? = null): Conversation {
+    private suspend fun newConversation(
+        conversationId: Uuid,
+        assistantId: Uuid? = null,
+        workspaceId: String? = null,
+        workspacePreset: String? = null,
+    ): Conversation {
         val settings = settingsStore.awaitLoaded()
+        val normalizedWorkspaceId = workspaceId?.takeIf { it.isNotBlank() }
+        if (normalizedWorkspaceId != null) {
+            val defaultModel = settings.getWorkspaceDefaultModel()
+            val builtInSearch = defaultModel != null && BuiltInTools.Search in defaultModel.tools
+            val wsUuid = runCatching { Uuid.parse(normalizedWorkspaceId) }.getOrNull()
+            return Conversation.ofId(
+                id = conversationId,
+                assistantId = settings.getCurrentAssistant().id,
+                newConversation = true,
+                workspaceId = normalizedWorkspaceId,
+            ).copy(
+                config = ConversationConfig(
+                    chatModelId = defaultModel?.id,
+                    reasoningLevel = settings.memoryModelReasoningLevel,
+                    builtInSearch = builtInSearch,
+                    workspaceId = wsUuid,
+                    workspacePreset = workspacePreset?.takeIf { it.isNotBlank() },
+                )
+            )
+        }
         val assistant = assistantId?.let { settings.getAssistantById(it) } ?: settings.getCurrentAssistant()
         fun renderGreeting(text: String) = PlaceholderTransformer.substituteGreetingMacros(
             text = text,
@@ -1079,6 +1127,9 @@ class ChatService(
             var afterCompression = false
             var compressionUseless = false
             var lastCheckpoint = TimeSource.Monotonic.markNow()
+            // 新一轮生成（含重新生成 Roll / 编辑重发）清除上一轮冻结的召回结果，
+            // 确保每次 Roll 都能重新执行向量召回与决策精排；同轮多步工具调用期间仍保持冻结以护前缀缓存
+            MemoryVectorTailTransformer.clearFrozenRecall(conversationId)
             try {
                 while (true) {
                     var emittedContent = false
@@ -1627,11 +1678,27 @@ class ChatService(
                 transform = { it.withAssistantUpdate(updated, settings) },
                 persist = conversationRepo::updateConversationConfig,
             )
-            if (assistant != stored) {
+            if (!conversation.isWorkspaceChat && assistant != stored) {
                 settingsStore.update { latest ->
                     latest.copy(assistants = latest.assistants.map { if (it.id == assistant.id) assistant else it })
                 }
             }
+        }
+    }
+
+    /** 切换工作区后台对话使用的白盒预设 `.md` 路径 */
+    suspend fun updateWorkspacePreset(conversationId: Uuid, presetPath: String?) {
+        withLoadedSession(conversationId) { session ->
+            val settings = settingsStore.awaitLoaded()
+            session.updateMetadata(
+                transform = { latest ->
+                    val bound = latest.bindConfig(settings)
+                    bound.copy(
+                        config = bound.config?.copy(workspacePreset = presetPath?.takeIf { it.isNotBlank() })
+                    )
+                },
+                persist = conversationRepo::updateConversationConfig,
+            )
         }
     }
 
@@ -1787,6 +1854,7 @@ class ChatService(
         val folder = folderId?.let { folderRepository.getFolderById(it) }
         withLoadedSession(conversationId) { session ->
             session.updateDraft { latest ->
+                if (latest.isWorkspaceChat) return@updateDraft latest
                 // 文件夹属于助手：已被删除或不属于会话的助手时不归入
                 val target = folder?.takeIf { it.assistantId == latest.assistantId }?.id
                 if (latest.folderId == target) latest else latest.copy(folderId = target)
@@ -1933,7 +2001,9 @@ class ChatService(
             syncSession = false,
         )
         conversationRepo.insertConversation(forkConversation)
-        memoryConsolidationScheduler.onConversationForked(forkConversation)
+        if (!forkConversation.isWorkspaceChat) {
+            memoryConsolidationScheduler.onConversationForked(forkConversation)
+        }
         return forkConversation
     }
 

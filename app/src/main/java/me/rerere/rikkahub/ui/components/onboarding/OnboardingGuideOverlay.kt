@@ -744,20 +744,20 @@ private val OnboardingSlides = listOf(
     OnboardingSlide(
         tag = "04 / 07 · 第二阶：核心模型 02",
         title = "向量嵌入模型 (Embedding)\n负责一阶段广域海选",
-        subtitle = "长期设定档案 + 早期历史切片",
+        subtitle = "推荐 gemini-embedding-2 · 长期设定 + 早期历史",
         description = "在云端把冷层设定（/topics 等）与溢出窗口的早年对话编码并持久化本地 VEC1 缓存。每一轮先毫秒级算出语义余弦相似度，捞出一阶段候选记忆池（未配时也自动降级词法召回）。",
     ),
     OnboardingSlide(
         tag = "05 / 07 · 第二阶：核心模型 03",
         title = "决策重排模型 (Decision)\n二阶段裁决 + 缓存护盾",
-        subtitle = "推荐 gemini-decision-1 · 死保前缀缓存",
+        subtitle = "推荐 gemini-decision-2 · 死保前缀缓存",
         description = "结合当前语境对一阶段候选池精准打分，滤除伪相关噪音后只将最切题的几段从尾部注入——头部 System Prompt 与 /core.md、/state.md 字节级不变，100% 死保云端 Prompt Caching 不被击穿。",
     ),
     OnboardingSlide(
         tag = "06 / 07 · 第三阶：终极谷歌路线 A",
         title = "AIS 自建多项目免费号池\n零成本满配三模型",
         subtitle = "全池跨 Key 逐次轮询 · 强模型优先",
-        description = "Google AI Studio 每个独立项目每天免费给 4 Hydrogen (20) + 3.8 Flash (20) + 3.6 Flash (20) 共 60 次主力对话，外加 Embedding 2 (1,000 次/日) 和 Decision 1 (10,000 次/日)！务必点「创建新项目」每项目拿 1 把 Key（同项目多建 Key 额度共享无效），批量粘贴进 Google 提供商即可：全池跨 Key 逐次轮询，优先跑完同档全部健康 Key（Hydrogen → 3.8 → 3.6），10 秒首包超时秒切，全池冷却再降级前 2 把 Key 的 3.5fl 兜底（Embedding / Decision 同样锁定前 2 把 Key）。",
+        description = "Google AI Studio 每个独立项目每天免费给 4 Hydrogen (20) + 3.8 Flash (20) + 3.6 Flash (20) 共 60 次主力对话，外加 Embedding 2 (1,000 次/日) 和 Decision 2 (10,000 次/日)！务必点「创建新项目」每项目拿 1 把 Key（同项目多建 Key 额度共享无效），批量粘贴进 Google 提供商即可：全池跨 Key 逐次轮询，优先跑完同档全部健康 Key（Hydrogen → 3.8 → 3.6），10 秒首包超时秒切，全池冷却再降级前 2 把 Key 的 3.5fl 兜底（Embedding / Decision 同样锁定前 2 把 Key）。",
     ),
     OnboardingSlide(
         tag = "07 / 07 · 第三阶：终极谷歌路线 B",
@@ -1176,7 +1176,7 @@ private fun PptDiagramStage(
                     index = "02",
                     icon = HugeIcons.Database02,
                     title = "向量嵌入模型 · Stage 1 海选",
-                    detail = "topics 档案 + 溢出窗口早年历史 → VEC1 缓存",
+                    detail = "推荐 gemini-embedding-2 · 档案与早年历史 → VEC1 缓存",
                     highlighted = true,
                     accent = MaterialTheme.colorScheme.secondary,
                 )
@@ -1205,7 +1205,7 @@ private fun PptDiagramStage(
                     index = "03",
                     icon = HugeIcons.Sparkles,
                     title = "决策重排模型 · Stage 2 裁决 + 缓存护盾",
-                    detail = "推荐 gemini-decision-1（单前向打分）或轻量模型",
+                    detail = "推荐 gemini-decision-2（单前向打分）或轻量模型",
                     highlighted = true,
                     accent = MaterialTheme.colorScheme.tertiary,
                 )

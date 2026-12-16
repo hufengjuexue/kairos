@@ -198,6 +198,7 @@ class ProotShellRunner(
             "-i",
             "HOME=${WorkspaceManager.ROOTFS_HOME_DIR}",
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PYTHONPATH=${WorkspaceManager.ROOTFS_WORKSPACE_DIR}/scripts",
             "TERM=xterm-256color",
             "LANG=C.UTF-8",
             "LC_ALL=C.UTF-8",

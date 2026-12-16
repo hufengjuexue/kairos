@@ -168,7 +168,7 @@ fun ChatMessage(
     val chatFontFamily = LocalChatFontFamily.current ?: rememberChatFontFamily(settings)
     val textStyle = LocalTextStyle.current.copy(
         fontSize = LocalTextStyle.current.fontSize * settings.fontSizeRatio,
-        lineHeight = LocalTextStyle.current.lineHeight * settings.fontSizeRatio,
+        lineHeight = LocalTextStyle.current.lineHeight * settings.fontSizeRatio * settings.lineHeightRatio.coerceIn(0.85f, 1.8f),
         fontFamily = chatFontFamily
     )
     var showActionsSheet by remember { mutableStateOf(false) }
@@ -289,7 +289,13 @@ fun ChatMessage(
         if (truncationKind != MessageTruncationKind.NONE) {
             MessageTruncationBanner(
                 kind = truncationKind,
-                onContinue = onContinue,
+                finishReason = message.finishReason,
+                onContinue = if (truncationKind == MessageTruncationKind.EMPTY) null else onContinue,
+                onRetry = if (truncationKind == MessageTruncationKind.EMPTY || truncationKind == MessageTruncationKind.SAFETY) {
+                    onRegenerate
+                } else {
+                    null
+                },
             )
         }
 
@@ -429,21 +435,49 @@ private const val COLLAPSED_VISIBLE_STEPS = 2
 @Composable
 private fun MessageTruncationBanner(
     kind: MessageTruncationKind,
+    finishReason: String?,
     onContinue: (() -> Unit)?,
+    onRetry: (() -> Unit)?,
 ) {
     val messageRes = when (kind) {
         MessageTruncationKind.LENGTH -> R.string.chat_message_truncated_length
         MessageTruncationKind.INTERRUPTED -> R.string.chat_message_truncated_interrupted
         MessageTruncationKind.SAFETY -> R.string.chat_message_truncated_safety
+        MessageTruncationKind.EMPTY -> R.string.chat_message_truncated_empty
         MessageTruncationKind.NONE -> return
     }
-    val containerColor = when (kind) {
-        MessageTruncationKind.SAFETY -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
-        else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f)
+    val isErrorTone = kind == MessageTruncationKind.SAFETY || kind == MessageTruncationKind.EMPTY
+    val containerColor = if (isErrorTone) {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f)
+    } else {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f)
     }
-    val contentColor = when (kind) {
-        MessageTruncationKind.SAFETY -> MaterialTheme.colorScheme.onErrorContainer
-        else -> MaterialTheme.colorScheme.onSecondaryContainer
+    val contentColor = if (isErrorTone) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    val reasonTag = finishReason
+        ?.trim()
+        ?.takeIf {
+            it.isNotEmpty() &&
+                !it.equals("empty_response", ignoreCase = true) &&
+                !it.equals("stop", ignoreCase = true)
+        }
+        ?.uppercase()
+    val baseText = buildString {
+        append(stringResource(messageRes))
+        if (isErrorTone && reasonTag != null) {
+            append(" (")
+            append(reasonTag)
+            append(")")
+        }
+    }
+    val clickAction = onContinue ?: onRetry
+    val actionHint = when {
+        onContinue != null -> stringResource(R.string.chat_message_tap_to_continue)
+        onRetry != null -> stringResource(R.string.chat_message_tap_to_retry)
+        else -> null
     }
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -452,7 +486,7 @@ private fun MessageTruncationBanner(
         modifier = Modifier
             .padding(top = 2.dp, bottom = 2.dp)
             .let { base ->
-                if (onContinue != null) base.clip(RoundedCornerShape(12.dp)).clickable(onClick = onContinue) else base
+                if (clickAction != null) base.clip(RoundedCornerShape(12.dp)).clickable(onClick = clickAction) else base
             },
     ) {
         Row(
@@ -466,11 +500,7 @@ private fun MessageTruncationBanner(
                 modifier = Modifier.size(14.dp),
             )
             Text(
-                text = if (onContinue != null) {
-                    "${stringResource(messageRes)} · ${stringResource(R.string.chat_message_tap_to_continue)}"
-                } else {
-                    stringResource(messageRes)
-                },
+                text = if (actionHint != null) "$baseText · $actionHint" else baseText,
                 style = MaterialTheme.typography.labelSmall,
             )
         }

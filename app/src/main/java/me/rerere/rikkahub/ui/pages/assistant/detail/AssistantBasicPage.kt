@@ -206,6 +206,22 @@ internal fun AssistantBasicContent(
                     },
                 )
             }
+            if (assistant.workspaceId != null) {
+                switchItem(
+                    checked = assistant.enableWorkspaceToolsInChat,
+                    onCheckedChange = {
+                        onUpdate(
+                            assistant.copy(
+                                enableWorkspaceToolsInChat = it
+                            )
+                        )
+                    },
+                    supportingContent = {
+                        Text("默认关闭以防 RP 演戏误触并节省上下文；开启后可在该角色主对话中直接调用文件与 Shell 工具")
+                    },
+                    headlineContent = { Text("在 RP 主对话中启用工作区工具") },
+                )
+            }
             switchItem(
                 checked = assistant.useAssistantAvatar,
                 onCheckedChange = {

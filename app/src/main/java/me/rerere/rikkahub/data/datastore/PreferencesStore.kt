@@ -115,6 +115,7 @@ class SettingsStore internal constructor(
         val FAST_MODEL_REASONING_LEVEL = stringPreferencesKey("fast_model_reasoning_level")
         val MEMORY_MODEL = stringPreferencesKey("memory_model")
         val MEMORY_MODEL_REASONING_LEVEL = stringPreferencesKey("memory_model_reasoning_level")
+        val WORKSPACE_MODEL = stringPreferencesKey("workspace_model")
         val TRANSLATE_MODEL = stringPreferencesKey("translate_model")
         val ENABLE_SUGGESTION = booleanPreferencesKey("enable_suggestion")
         val ENABLE_AUTO_TITLE = booleanPreferencesKey("enable_auto_title")
@@ -137,6 +138,7 @@ class SettingsStore internal constructor(
         val PERSONAS = stringPreferencesKey("personas")
         val ACTIVE_PERSONA_ID = stringPreferencesKey("active_persona_id")
         val PROACTIVE_MESSAGE_SETTING = stringPreferencesKey("proactive_message_setting")
+        val CHRONOS_SETTING = stringPreferencesKey("chronos_setting")
 
         // 自动压缩
         val ENABLE_AUTO_COMPRESS = booleanPreferencesKey("enable_auto_compress")

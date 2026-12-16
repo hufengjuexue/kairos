@@ -47,6 +47,7 @@ import me.rerere.ai.provider.DecisionGenerationResult
 import me.rerere.ai.provider.DecisionQuestion
 import me.rerere.ai.provider.EmbeddingGenerationParams
 import me.rerere.ai.provider.EmbeddingGenerationResult
+import me.rerere.ai.provider.EmbeddingTaskType
 import me.rerere.ai.provider.KeyRotationMode
 import me.rerere.ai.provider.Modality
 import me.rerere.ai.provider.Model
@@ -1399,7 +1400,10 @@ class GoogleProvider(
         val allEmbeddings = mutableListOf<List<Float>>()
 
         // Gemini Developer API batchEmbedContents 单批最多 100 条
-        params.input.chunked(100).forEach { chunk ->
+        val indexedInputs = params.input.mapIndexed { idx, text ->
+            text to params.titles.getOrNull(idx)
+        }
+        indexedInputs.chunked(100).forEach { chunk ->
             val isSingle = chunk.size == 1
             val path = if (isSingle) {
                 if (providerSetting.vertexAI) {
@@ -1416,9 +1420,21 @@ class GoogleProvider(
             }
             val url = buildUrl(providerSetting = providerSetting, path = path)
             val requestBody = if (isSingle) {
-                buildEmbedContentRequestBody(rawModelId, chunk.first())
+                buildEmbedContentRequestBody(
+                    modelId = rawModelId,
+                    text = chunk.first().first,
+                    taskType = params.taskType,
+                    title = chunk.first().second,
+                    dimensions = params.dimensions,
+                )
             } else {
-                buildBatchEmbedContentsRequestBody(rawModelId, chunk)
+                buildBatchEmbedContentsRequestBody(
+                    modelId = rawModelId,
+                    texts = chunk.map { it.first },
+                    taskType = params.taskType,
+                    titles = chunk.map { it.second },
+                    dimensions = params.dimensions,
+                )
             }
             val bodyBytes = json.encodeToString(requestBody)
             logRequestBody(TAG, "generateEmbedding") { bodyBytes }
@@ -1453,7 +1469,13 @@ class GoogleProvider(
         )
     }
 
-    internal fun buildEmbedContentRequestBody(modelId: String, text: String): JsonObject {
+    internal fun buildEmbedContentRequestBody(
+        modelId: String,
+        text: String,
+        taskType: EmbeddingTaskType? = null,
+        title: String? = null,
+        dimensions: Int? = null,
+    ): JsonObject {
         val modelResource = "models/${modelId.removePrefix("models/")}"
         return buildJsonObject {
             put("model", modelResource)
@@ -1462,22 +1484,34 @@ class GoogleProvider(
                     add(buildJsonObject { put("text", text) })
                 }
             })
+            taskType?.let { put("taskType", it.name) }
+            // Google REST 规范：title 仅在 taskType == RETRIEVAL_DOCUMENT 时有效
+            if (taskType == EmbeddingTaskType.RETRIEVAL_DOCUMENT && !title.isNullOrBlank()) {
+                put("title", title)
+            }
+            dimensions?.let { put("outputDimensionality", it) }
         }
     }
 
-    internal fun buildBatchEmbedContentsRequestBody(modelId: String, texts: List<String>): JsonObject {
-        val modelResource = "models/${modelId.removePrefix("models/")}"
+    internal fun buildBatchEmbedContentsRequestBody(
+        modelId: String,
+        texts: List<String>,
+        taskType: EmbeddingTaskType? = null,
+        titles: List<String?> = emptyList(),
+        dimensions: Int? = null,
+    ): JsonObject {
         return buildJsonObject {
             putJsonArray("requests") {
-                texts.forEach { text ->
-                    add(buildJsonObject {
-                        put("model", modelResource)
-                        put("content", buildJsonObject {
-                            putJsonArray("parts") {
-                                add(buildJsonObject { put("text", text) })
-                            }
-                        })
-                    })
+                texts.forEachIndexed { idx, text ->
+                    add(
+                        buildEmbedContentRequestBody(
+                            modelId = modelId,
+                            text = text,
+                            taskType = taskType,
+                            title = titles.getOrNull(idx),
+                            dimensions = dimensions,
+                        )
+                    )
                 }
             }
         }

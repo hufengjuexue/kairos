@@ -35,6 +35,8 @@ val viewModelModule = module {
         ChatVM(
             id = params[0],
             assistantId = params[1],
+            workspaceId = params.values.getOrNull(2) as? String,
+            workspacePreset = params.values.getOrNull(3) as? String,
             context = get(),
             settingsStore = get(),
             chatService = get(),
@@ -44,6 +46,7 @@ val viewModelModule = module {
             favoriteRepository = get(),
             backgroundShellManager = get(),
             draftStore = get(),
+            workspaceRepository = get(),
             appScope = get(),
         )
     }
@@ -103,6 +106,9 @@ val viewModelModule = module {
         WorkspaceDetailVM(
             id = it.get(),
             repository = get(),
+            conversationRepository = get(),
+            settingsStore = get(),
+            rpDataExporter = get(),
             terminalSessionManager = get(),
             backgroundShellManager = get(),
         )

@@ -18,6 +18,9 @@ class TransformerContext(
     val memories: List<MemoryFile> = emptyList(),
     val conversationId: Any? = null,
     val overflowMessages: List<UIMessage> = emptyList(),
+    val isWorkspaceChat: Boolean = false,
+    val workspaceId: String? = null,
+    val workspacePreset: String? = null,
 )
 
 interface MessageTransformer {
@@ -73,6 +76,9 @@ suspend fun List<UIMessage>.transforms(
     memories: List<MemoryFile> = emptyList(),
     conversationId: Any? = null,
     overflowMessages: List<UIMessage> = emptyList(),
+    isWorkspaceChat: Boolean = false,
+    workspaceId: String? = null,
+    workspacePreset: String? = null,
 ): List<UIMessage> {
     val ctx = TransformerContext(
         context = context,
@@ -84,6 +90,9 @@ suspend fun List<UIMessage>.transforms(
         memories = memories,
         conversationId = conversationId,
         overflowMessages = overflowMessages,
+        isWorkspaceChat = isWorkspaceChat,
+        workspaceId = workspaceId,
+        workspacePreset = workspacePreset,
     )
     return transformers.fold(this) { acc, transformer ->
         transformer.transform(ctx, acc)

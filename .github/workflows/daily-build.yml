@@ -74,6 +74,26 @@ jobs:
         working-directory: web-ui
         run: pnpm install --frozen-lockfile
 
+      - name: Cache embedded Ubuntu arm64 Agent rootfs
+        id: rootfs-cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/workspace/rootfs-arm64.tar.xz
+          key: kairos-embedded-rootfs-arm64-${{ hashFiles('scripts/build-embedded-rootfs.sh') }}
+
+      - name: Set up QEMU for arm64 rootfs build
+        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Build embedded Ubuntu arm64 Agent rootfs
+        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        run: |
+          command -v xz >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y --no-install-recommends xz-utils)
+          chmod +x scripts/build-embedded-rootfs.sh
+          ./scripts/build-embedded-rootfs.sh
+
       - name: Gradle cache
         uses: actions/cache@v4
         with:

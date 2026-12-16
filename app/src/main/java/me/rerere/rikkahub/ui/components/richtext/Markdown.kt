@@ -183,15 +183,20 @@ fun MarkdownBlock(
     val density = LocalDensity.current
     val quoteColor = parseHexColorOrNull(displaySetting.quoteColorHex)
         ?: MaterialTheme.colorScheme.tertiary
+    val paragraphSpacingRatio = displaySetting.paragraphSpacingRatio.coerceIn(0.6f, 2.0f)
     val defaultTheme = MaterialMarkdownDefaults.theme(style)
-    val theme = remember(defaultTheme, fontSize, density, enableQuoteHighlight, quoteColor) {
+    val theme = remember(defaultTheme, fontSize, density, enableQuoteHighlight, quoteColor, paragraphSpacingRatio) {
         defaultTheme.copy(
             inlineCode = defaultTheme.inlineCode.copy(
                 fontFamily = JetbrainsMono,
                 fontFeatureSettings = "'calt' 0, 'liga' 0, 'clig' 0",
             ),
-            // 段落间距跟随字号，调整字体大小时保持比例
-            blockSpacing = if (fontSize.isSp) with(density) { fontSize.toDp() } else defaultTheme.blockSpacing,
+            // 段落间距跟随字号与用户段间距倍数，提供小说级长文阅读呼吸感
+            blockSpacing = if (fontSize.isSp) {
+                with(density) { (fontSize.toDp() * paragraphSpacingRatio) }
+            } else {
+                defaultTheme.blockSpacing * paragraphSpacingRatio
+            },
             quotedText = SpanStyle(color = quoteColor).takeIf { enableQuoteHighlight },
         )
     }

@@ -16,13 +16,14 @@ import kotlin.time.Duration.Companion.seconds
 data class RetryPolicy(
     val maxRetries: Int,
     val initialDelay: Duration = 1.seconds,
+    val maxEmptyResponseRetries: Int = 2,
     val retryOn: (Throwable) -> Boolean = { it is IOException },
 ) {
     companion object {
-        val NONE = RetryPolicy(maxRetries = 0)
+        val NONE = RetryPolicy(maxRetries = 0, maxEmptyResponseRetries = 0)
 
         /** 网络自动重试：最多 3 次，间隔 1s、2s、4s */
-        val NETWORK = RetryPolicy(maxRetries = 3)
+        val NETWORK = RetryPolicy(maxRetries = 3, maxEmptyResponseRetries = 2)
     }
 }
 
