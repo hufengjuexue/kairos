@@ -4,11 +4,11 @@
 
 # Kairos
 
-> **Kairos (Ancient Greek: καιρός)** — Unlike *Chronos* (linear, mechanical clock time), *Kairos* stands for "the opportune, pivotal moment." The right memory surfaces at the exact turn it matters, rather than drowning the prompt in static bloat.
+> **Kairos (Ancient Greek: καιρός)** — Unlike *Chronos* (linear, mechanical clock time), *Kairos* stands for "the opportune, pivotal moment." The right memory surfaces at the exact turn it matters, while a white-box Agent workshop builds and maintains your roleplay world behind the scenes.
 
-### Android-Native Immersive AI Roleplay Client
+### Chronos Immersive Theater × Kairos White-Box Agent Workshop · Android-Native AI RP Client
 
-**Pure Native Compose UI · Prompt Cache Protection · Transparent 3-Model Recall · Temporal Relation Graph · Anti-Truncation Engine**
+**Pure Native Compose UI · AGSL Twin-Arc Phase Transition · Embedded Shared Ubuntu Rootfs · Embedding 2 / Decision 2 Tail Recall · Temporal Relation Graph · Anti-Truncation Engine**
 
 [**简体中文**](README.md) | [**English**](README_EN.md)
 
@@ -21,52 +21,56 @@
 
 ---
 
-## Philosophy
+## Philosophy: The Chronos × Kairos Dual Architecture
 
-**Kairos** separates the UI surface from the roleplay brain:
-* **Pure Native Compose Frontend**: Synced with RikkaHub 3.4.0's clean Android-native typography, IM mode option, and tactile interaction — zero WebView wrapper, zero sampler-slider mysticism, and zero built-in commercial relay ads.
-* **Prompt Cache First**: Everything at the prefix (system prompt, permanent `/core.md` & `/state.md` anchors, non-volatile memory listing) stays byte-stable across turns to maximize Anthropic/Google/OpenAI Prompt Cache hits.
-* **Tail Recency Recall (`MemoryVectorTailTransformer`)**: Long-term `topics/*.md` archives, 2-hop temporal relation graph subgraphs, and overflowed early conversation chunks are recalled on demand and injected strictly before the final `USER` turn.
+**Kairos v2.0** unifies pure front-stage storytelling with programmable back-stage world engineering:
+* **Chronos (Warm Gold Left Arc · Immersive Theater)**: Pure Android Jetpack Compose typography and fluid interaction — zero WebView wrappers, zero sampler-slider mysticism, and zero built-in commercial relay ads.
+* **Kairos (Platinum Blue Right Arc · Agent Workshop)**: Ships with an offline shared **Ubuntu 26.04 (ARM64) Linux runtime** (`python3`, `rg`, `jq`, `sqlite3`, `git`) and white-box RP skills. Workshop chats are physically isolated via Room v37 yet continuously bridged to your roleplay archives, relation graphs, and transcripts for scriptable continuity audits and memory maintenance.
+* **Prompt Cache First**: Everything at the prefix (system prompt, permanent `/core.md` & `/state.md` anchors, memory index) stays byte-stable across turns. Deep `topics/*.md` archives, 2-hop temporal graph subgraphs, and overflowed early dialogue chunks are recalled on demand and injected strictly before the final `USER` message.
 
 ---
 
 ## Core Capabilities
 
-### 1. Memory, Auto Dream & Temporal Relation Graph
-* **Unshackled Memory Prompts**: Removes productivity-assistant prohibitions against emotional continuity and persona immersion while keeping basic real-world privacy boundaries.
-* **Transparent 3-Model Collaboration (`Chat × Embedding × Decision`)**:
-  * Live waiting indicator clearly transitions through `Recalling vectors… → Reranking memories… → Waiting for model…`;
-  * Every reply stores its exact `embeddingTimeMs` and `decisionTimeMs`, upgrading **Usage → Timing Breakdown** into a 4-stage bar (**Vector Recall / Decision Rerank / Model TTFT / Stream Generation**) so you immediately see where latency comes from.
-* **Compact Binary Vector Cache (`VEC1`) + Lexical Fallback**: Normalized Float32 disk cache with automatic lexical fallback and per-turn recall freezing across multi-step tool loops.
-* **Controllable Auto Dream & Explicit Memory Skill**: Unifies Auto Dream with the toggleable `current-conversation-memory` skill to maintain both Markdown memories and the relation graph; supports single- or multi-select **Turn / Character thresholds** (default 50 turns / 30,000 chars, free numeric input) with foreground Toast alerts on start and completion.
-* **Temporal Relation Graph**: Built-in SQLite entity-relation graph with `valid_from` / `valid_to` / `is_current` lifecycle tracking, active-vs-past separation, and unresolved vow (`VOW`) prioritization. The interactive canvas features collision-free text placement, manual summary locking, one-tap duplicate node merging, pronoun anti-pollution guards, and independent graph sync with undo.
+### 1. Chronos ⇄ Kairos Phase Transition & Embedded Linux Agent Workshop
+* **1.38s AGSL 3D Twin-Arc Energy Transition**: Android 13+ native GPU `RuntimeShader` at 120Hz mapping warm-gold **Chronos** (left arc) and platinum-blue **Kairos** (right arc), committing page switches silently at the 0.64s obsidian blackout peak (with an instant-switch toggle in Appearance settings). Dedicated dual-mode drawers remember each side's latest conversation seamlessly.
+* **Out-of-the-Box Shared Ubuntu 26.04 Rootfs**: Bundled offline Linux runtime in the ARM64 APK initializes silently on first launch and is shared across all local projects with zero duplicated footprint, plus one-tap health check/reinstall and **SSH remote workspace** support.
+* **Chronos Data Bridge & Built-In RP Skills**: Incrementally mirrors character cards, Markdown memories, `graph.json` temporal graphs, and full dialogue histories to `/workspace/.kairos/rp/` alongside `kairos_rp.py` and 3 built-in skills (`rp-continuity-audit`, `rp-memory-workshop`, `rp-story-compiler`).
 
-### 2. Long-Form RP Experience & Practical Toolbox
-* **End-to-End Anti-Truncation & Seamless Continuation**: Surfaces `finishReason` truncation banners, supports in-place continuation (`▶`) without creating extra user bubbles or breaking Prompt Cache, deduplicates boundary overlap, and auto-continues on `MAX_TOKENS` or mid-stream drops.
-* **Customizable Message Quick Bar & Overflow Menu**: Open any message's `⋮` menu → **Customize Actions & Menu** to freely move and reorder all 12 actions across **Quick Bar ↔ More Menu ↔ Hidden** with live preview, one-tap reset, and delete confirmation when exposed.
-* **Bottom-Left Sparkle Toolbox**:
-  * **Context Breakdown**: Visualizes System Prompt, Memory & Graph, Dialogue History, and Tools & Media proportions plus turn-over-turn **Prompt Cache Prefix Stability**;
-  * **Clean Story Script Reader & Exporter**: Strips reasoning chains, tool calls, and system notices into a clean novel/script view with toggles for speaker names and user turns, plus one-tap copy and share;
-  * **Prompt Inspector**: Inspects the exact outgoing payload and prefix diff.
-* **Polish & Reliability**: Full Usage Dashboard (with whole-conversation cumulative tokens), distinct icons for `XHigh` / `Max` reasoning levels, collapsible long user message bubbles, permanent **archived model names** (deleting a provider/model never turns history or stats into "Unknown Model"), and rock-solid undo for Favorites swipe-to-delete.
+### 2. Embedding 2 × Decision 2 Recall, Auto Dream & Temporal Relation Graph
+* **Upgraded 3-Model Pipeline (`Chat × Embedding 2 × Decision 2`)**:
+  * **Asymmetric Vector Retrieval**: Native `RETRIEVAL_QUERY` / `RETRIEVAL_DOCUMENT` task types with document `title` support and `v2_asym` compact binary Float32 disk cache (`VEC1`), falling back cleanly to lexical matching when unconfigured;
+  * **Expanded Decision 2 Reranking**: 48 coarse candidates + 6,000-char recent context window with stratified quotas across Memory Archives, Relation Graph, and Early Dialogue, guided by an RP-calibrated 0–3 rubric;
+  * **Roll-Safe Recall & Per-Turn Freezing**: Regenerating/editing immediately clears frozen recall so every roll re-evaluates memory, while multi-step tool turns stay frozen to protect Prompt Cache;
+  * 4-stage **Timing Breakdown** (**Vector Recall / Decision Rerank / Model TTFT / Stream Generation**) on every message.
+* **Temporal Relation Graph**: SQLite entity-relation graph tracking `valid_from` / `valid_to` / `is_current` lifecycles, active-vs-past separation, and unresolved vows (`VOW`), complete with a collision-free interactive canvas, manual summary locks, duplicate entity merging, and undoable sync.
+* **Global Auto Dream & Cache Control**: Manage Auto Dream policies across all characters, inspect local `VEC1` cache size, and clear/rebuild vector indexes from the dedicated **Memory & World Evolution** settings page.
 
-### 3. SillyTavern Ecosystem, Frontier Providers & Voice
-* **V2 / V3 Card Import**: Direct PNG/JSON import with automatic `character_book` Lorebook unpacking and `extensions.regex_scripts` conversion.
-* **Zero-Ad Direct Connections & Cross-Key Pool (`KeyRoulette`)**: Clean built-in providers for Anthropic, Google, OpenAI, DeepSeek, Grok, Xiaomi MiMo, and OpenAI-compatible endpoints (including multi-alias streaming reasoning fallback); Google cross-key rotation with strong-model-first tiering (`Hydrogen → 3.8 → 3.6`, `3.5 Flash Lite` fallback on primary keys), 10s first-packet failover, and 30s mid-stream watchdog.
-* **Modern VoiceDesign TTS & Per-Character Voice**: Focused on **Gemini 3.8 TTS** and **MiMo V2.5 TTS**, with per-assistant voice binding and paragraph-isolated bracket filtering.
-* **Isolated Identity & Lightweight Agent Base**: Independent package `me.kairos.app` (coexists with RikkaHub, Material You monochrome adaptive icon), RikkaHub 3.4.0 backup compatibility, plus MCP, Agent Skills, PRoot Ubuntu / SSH workspaces, and web search.
+### 3. Immersive RP Experience, Resilience & Unified Settings Hub
+* **Lightweight Narrative Rules**: Clean, toggleable global RP guardrails (perspective, pacing, anti-user-impersonation, natural prose) without bloated prompts or slider mysticism, plus global **Silent Inline Timeline** controls (100% cache-safe).
+* **End-to-End Anti-Truncation & Empty-Response Auto-Retry**:
+  * Automatically retries 0-char / thought-only empty replies (configurable `0–3` retries with cross-key failover) and surfaces a clear red error banner with upstream `finishReason` and one-tap retry if still empty;
+  * In-place continuation (`▶`) and trim-and-continue without creating extra user bubbles or breaking Prompt Cache.
+* **Novel-Grade Reading & Customization**: Quote highlighting, custom font import, **line height & paragraph spacing** sliders with live multi-paragraph RP preview, and full **12-action Message Bar customization**.
+* **Redesigned Chronos × Kairos Settings Hub**: Top live **System Overview Card** (active model, 3-engine readiness, Google key pool health, Ubuntu rootfs status, and one-tap **Usage Stats**) above 5 orthogonal sections with live status summaries and zero icon duplication.
+
+### 4. SillyTavern Compatibility, Cross-Key Pool & Modern Voice
+* **V2 / V3 Character Card Import**: Direct PNG/JSON import with automatic `character_book` Lorebook unpacking and `extensions.regex_scripts` conversion.
+* **Zero-Ad Direct Providers & Cross-Key Pool (`KeyRoulette`)**: Direct native support for Google, Anthropic, OpenAI, DeepSeek, Grok, Xiaomi MiMo, and compatible endpoints; Google cross-key sequential rotation with strong-model-first tiering (`Hydrogen → 3.8 → 3.6`, `3.5 Flash Lite` fallback on primary keys), 10s first-packet failover, and 30s mid-stream watchdog.
+* **Modern VoiceDesign TTS & Per-Character Voice**: Focused on **Gemini 3.8 TTS** and **MiMo V2.5 TTS** with per-character voice binding and quoted-only / outside-brackets reading modes.
+* **Isolated Package, Desktop Web Access & Backup Compatibility**: Independent package `me.kairos.app` (coexists with RikkaHub), built-in LAN Web Server for desktop-screen editing of long lorebooks and scripts, and RikkaHub 3.4.0 backup compatibility.
 
 ---
 
 ## Quick Start & Downloads
 
 1. **Install**:
-   * Download from [**GitHub Releases**](https://github.com/hufengjuexue/kairos/releases/latest) or search **`Kairos`** in [**Komi Store**](https://komistore.app/) for one-click installation and updates.
+   * Download directly from [**GitHub Releases**](https://github.com/hufengjuexue/kairos/releases/latest) or search **`Kairos`** in [**Komi Store**](https://komistore.app/).
    * **Which APK should I pick?**
-     * `kairos-*-arm64-v8a.apk` (~16.9 MB) — **Recommended** for almost all modern Android phones (ARM64).
-     * `kairos-*-universal.apk` (~19.6 MB) — Universal build (ARM64 + x86_64) for emulators or unknown CPU architectures.
-2. **Configure the Trio**: Open **Settings → Model Settings** to set your **Chat Model**, plus optional **Embedding Model** and **Decision / Rerank Model**; if enabling Auto Dream, choose a strong tool-calling model as the **Memory Consolidation Model**.
-3. **Import Character**: Import any V2/V3 PNG or JSON character card and start talking.
+     * `kairos-*-arm64-v8a.apk` (~60 MB, includes embedded offline shared Ubuntu 26.04 Agent rootfs) — **Recommended** for almost all modern Android phones (ARM64).
+     * `kairos-*-universal.apk` (~63 MB) — Universal build (ARM64 + x86_64) for emulators or unknown CPU architectures.
+2. **Configure the Trio**: Open **Settings → Engine & Multimodal → AI Providers & Key Pool / Default Models** to set your **Chat Model**, **Embedding 2**, and **Decision 2** models.
+3. **Import & Switch Worlds**: Import any V2/V3 PNG or JSON character card to start in **Chronos**, and tap the twin-arc medallion in the drawer anytime to jump into the **Kairos Agent Workshop**.
 
 ---
 
