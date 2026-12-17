@@ -4,23 +4,35 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Cancel01
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ChronosSetting
 import me.rerere.rikkahub.data.datastore.GlobalTimelineMode
 import me.rerere.rikkahub.data.datastore.NarrativePacing
@@ -44,6 +56,13 @@ fun SettingNarrativePage(vm: SettingVM = koinViewModel()) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val chronos = settings.chronosSetting
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    var customDirectiveDraft by rememberSaveable { mutableStateOf(chronos.customGlobalDirective) }
+
+    LaunchedEffect(chronos.customGlobalDirective) {
+        if (chronos.customGlobalDirective != customDirectiveDraft.trim().take(ChronosSetting.MAX_CUSTOM_GLOBAL_DIRECTIVE_LENGTH)) {
+            customDirectiveDraft = chronos.customGlobalDirective
+        }
+    }
 
     fun updateChronos(fn: (ChronosSetting) -> ChronosSetting) {
         vm.updateSettings { latest ->
@@ -54,7 +73,7 @@ fun SettingNarrativePage(vm: SettingVM = koinViewModel()) {
     Scaffold(
         topBar = {
             LargeFlexibleTopAppBar(
-                title = { Text("演绎与叙事规范") },
+                title = { Text(stringResource(R.string.kairos_i18n_nar_page_title)) },
                 navigationIcon = { BackButton() },
                 scrollBehavior = scrollBehavior,
                 colors = CustomColors.topBarColors,
@@ -71,11 +90,11 @@ fun SettingNarrativePage(vm: SettingVM = koinViewModel()) {
             item(key = "narrative_rules") {
                 val previewDirective = chronos.buildLightweightNarrativeDirective()
                 CardGroup(
-                    title = { Text("轻量全局叙事基调（仅 Chronos 剧场生效）") },
+                    title = { Text(stringResource(R.string.kairos_i18n_nar_rules_group_title)) },
                 ) {
                     formItem(
-                        headlineContent = { Text("默认叙事视角") },
-                        supportingContent = { Text("未指定时完全遵循各角色卡自身写法") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_nar_perspective_title)) },
+                        supportingContent = { Text(stringResource(R.string.kairos_i18n_nar_perspective_desc)) },
                     ) {
                         ConnectedChoiceButtons(
                             options = NarrativePerspective.entries,
@@ -85,17 +104,17 @@ fun SettingNarrativePage(vm: SettingVM = koinViewModel()) {
                         ) { option, selected ->
                             ConnectedChoiceLabel(
                                 text = when (option) {
-                                    NarrativePerspective.FOLLOW_CHARACTER -> "跟随角色"
-                                    NarrativePerspective.SECOND_PERSON -> "第二人称"
-                                    NarrativePerspective.THIRD_PERSON -> "第三人称"
+                                    NarrativePerspective.FOLLOW_CHARACTER -> stringResource(R.string.kairos_i18n_nar_follow_character)
+                                    NarrativePerspective.SECOND_PERSON -> stringResource(R.string.kairos_i18n_nar_perspective_second)
+                                    NarrativePerspective.THIRD_PERSON -> stringResource(R.string.kairos_i18n_nar_perspective_third)
                                 },
                                 selected = selected,
                             )
                         }
                     }
                     formItem(
-                        headlineContent = { Text("篇幅与叙事节奏") },
-                        supportingContent = { Text("轻量引导回复颗粒度，不强行截断模型发挥") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_nar_pacing_title)) },
+                        supportingContent = { Text(stringResource(R.string.kairos_i18n_nar_pacing_desc)) },
                     ) {
                         ConnectedChoiceButtons(
                             options = NarrativePacing.entries,
@@ -105,9 +124,9 @@ fun SettingNarrativePage(vm: SettingVM = koinViewModel()) {
                         ) { option, selected ->
                             ConnectedChoiceLabel(
                                 text = when (option) {
-                                    NarrativePacing.FREE -> "自由发挥"
-                                    NarrativePacing.CONCISE_DIALOGUE -> "紧凑对话"
-                                    NarrativePacing.IMMERSIVE_NOVEL -> "细腻小说"
+                                    NarrativePacing.FREE -> stringResource(R.string.kairos_i18n_nar_pacing_free)
+                                    NarrativePacing.CONCISE_DIALOGUE -> stringResource(R.string.kairos_i18n_nar_pacing_concise)
+                                    NarrativePacing.IMMERSIVE_NOVEL -> stringResource(R.string.kairos_i18n_nar_pacing_novel)
                                 },
                                 selected = selected,
                             )
@@ -116,19 +135,70 @@ fun SettingNarrativePage(vm: SettingVM = koinViewModel()) {
                     switchItem(
                         checked = chronos.preventUserImpersonation,
                         onCheckedChange = { v -> updateChronos { it.copy(preventUserImpersonation = v) } },
-                        headlineContent = { Text("禁止代写用户台词与动作") },
-                        supportingContent = { Text("约束模型不要替玩家开口说话或越权决定玩家心理反应") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_nar_no_impersonation_title)) },
+                        supportingContent = { Text(stringResource(R.string.kairos_i18n_nar_no_impersonation_desc)) },
                     )
                     switchItem(
                         checked = chronos.reduceTranslationese,
                         onCheckedChange = { v -> updateChronos { it.copy(reduceTranslationese = v) } },
-                        headlineContent = { Text("抑制翻译腔与 AI 套话") },
-                        supportingContent = { Text("鼓励克制自然、有生活颗粒感的现代中文表达") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_nar_reduce_translationese_title)) },
+                        supportingContent = { Text(stringResource(R.string.kairos_i18n_nar_reduce_translationese_desc)) },
                     )
                     formItem(
-                        headlineContent = { Text("实际注入预览") },
+                        headlineContent = { Text(stringResource(R.string.kairos_opt_p1_nar_custom_directive_title)) },
+                        supportingContent = { Text(stringResource(R.string.kairos_opt_p1_nar_custom_directive_desc)) },
+                    ) {
+                        OutlinedTextField(
+                            value = customDirectiveDraft,
+                            onValueChange = { input ->
+                                val clipped = input.take(ChronosSetting.MAX_CUSTOM_GLOBAL_DIRECTIVE_LENGTH)
+                                customDirectiveDraft = clipped
+                                updateChronos { it.copy(customGlobalDirective = clipped) }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 2,
+                            maxLines = 3,
+                            placeholder = {
+                                Text(stringResource(R.string.kairos_opt_p1_nar_custom_directive_placeholder))
+                            },
+                            trailingIcon = if (customDirectiveDraft.isNotEmpty()) {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            customDirectiveDraft = ""
+                                            updateChronos { it.copy(customGlobalDirective = "") }
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = HugeIcons.Cancel01,
+                                            contentDescription = stringResource(R.string.kairos_opt_p1_nar_custom_directive_clear),
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            supportingText = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    Text(
+                                        text = stringResource(
+                                            R.string.kairos_opt_p1_nar_custom_directive_counter,
+                                            customDirectiveDraft.length,
+                                            ChronosSetting.MAX_CUSTOM_GLOBAL_DIRECTIVE_LENGTH,
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            },
+                        )
+                    }
+                    formItem(
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_nar_preview_title)) },
                         supportingContent = {
-                            Text("仅在开启任一项时附带极简一行约束，零冗余、不污染前缀缓存")
+                            Text(stringResource(R.string.kairos_i18n_nar_preview_desc))
                         },
                     ) {
                         Surface(
@@ -137,7 +207,7 @@ fun SettingNarrativePage(vm: SettingVM = koinViewModel()) {
                             color = MaterialTheme.colorScheme.surfaceContainer,
                         ) {
                             Text(
-                                text = previewDirective ?: "当前全部为「跟随角色 / 自由」默认态，不附加额外全局叙事指令。",
+                                text = previewDirective ?: stringResource(R.string.kairos_i18n_nar_preview_empty),
                                 modifier = Modifier.padding(12.dp),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (previewDirective != null) {
@@ -154,12 +224,12 @@ fun SettingNarrativePage(vm: SettingVM = koinViewModel()) {
             item(key = "timeline_anchor") {
                 val intervalPresets = listOf(15, 30, 60, 180, 360)
                 CardGroup(
-                    title = { Text("行内静默时间线时间戳") },
+                    title = { Text(stringResource(R.string.kairos_i18n_nar_timeline_group_title)) },
                 ) {
                     formItem(
-                        headlineContent = { Text("时间线注入策略") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_nar_timeline_policy_title)) },
                         supportingContent = {
-                            Text("在用户消息头部静默固化不可变时间戳，帮角色感知真实时间流逝且 100% 保前缀缓存")
+                            Text(stringResource(R.string.kairos_i18n_nar_timeline_policy_desc))
                         },
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -171,10 +241,10 @@ fun SettingNarrativePage(vm: SettingVM = koinViewModel()) {
                             ) { mode, selected ->
                                 ConnectedChoiceLabel(
                                     text = when (mode) {
-                                        GlobalTimelineMode.FOLLOW_CHARACTER -> "跟随角色"
-                                        GlobalTimelineMode.EVERY_MESSAGE -> "每条消息"
-                                        GlobalTimelineMode.INTERVAL -> "按间隔"
-                                        GlobalTimelineMode.DISABLED -> "全局关闭"
+                                        GlobalTimelineMode.FOLLOW_CHARACTER -> stringResource(R.string.kairos_i18n_nar_follow_character)
+                                        GlobalTimelineMode.EVERY_MESSAGE -> stringResource(R.string.kairos_i18n_nar_timeline_every_message)
+                                        GlobalTimelineMode.INTERVAL -> stringResource(R.string.kairos_i18n_nar_timeline_interval)
+                                        GlobalTimelineMode.DISABLED -> stringResource(R.string.kairos_i18n_nar_timeline_disabled)
                                     },
                                     selected = selected,
                                 )
@@ -191,7 +261,13 @@ fun SettingNarrativePage(vm: SettingVM = koinViewModel()) {
                                                 updateChronos { it.copy(globalTimelineIntervalMinutes = mins) }
                                             },
                                             label = {
-                                                Text(if (mins >= 60) "${mins / 60} 小时" else "${mins} 分钟")
+                                                Text(
+                                                    if (mins >= 60) {
+                                                        stringResource(R.string.kairos_i18n_nar_interval_hours, mins / 60)
+                                                    } else {
+                                                        stringResource(R.string.kairos_i18n_nar_interval_minutes, mins)
+                                                    }
+                                                )
                                             },
                                         )
                                     }
@@ -205,12 +281,12 @@ fun SettingNarrativePage(vm: SettingVM = koinViewModel()) {
             item(key = "empty_response_fallback") {
                 val retryOptions = listOf(0, 1, 2, 3)
                 CardGroup(
-                    title = { Text("异常与空回复兜底") },
+                    title = { Text(stringResource(R.string.kairos_i18n_nar_empty_fallback_group_title)) },
                 ) {
                     formItem(
-                        headlineContent = { Text("空正文自动静默重拉次数") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_nar_empty_retry_title)) },
                         supportingContent = {
-                            Text("遇到策略吞字或只吐思考链无正文时自动换 Key 重拉；全部失败后仍会明牌展示红色报错条")
+                            Text(stringResource(R.string.kairos_i18n_nar_empty_retry_desc))
                         },
                     ) {
                         ConnectedChoiceButtons(
@@ -220,7 +296,11 @@ fun SettingNarrativePage(vm: SettingVM = koinViewModel()) {
                             modifier = Modifier.fillMaxWidth(),
                         ) { count, selected ->
                             ConnectedChoiceLabel(
-                                text = if (count == 0) "不重试" else "$count 次",
+                                text = if (count == 0) {
+                                    stringResource(R.string.kairos_i18n_nar_retry_none)
+                                } else {
+                                    stringResource(R.string.kairos_i18n_nar_retry_times, count)
+                                },
                                 selected = selected,
                             )
                         }

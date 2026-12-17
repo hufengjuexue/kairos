@@ -214,8 +214,8 @@ fun SettingAboutPage() {
                         item(
                             onClick = { showGuide = true },
                             leadingContent = { CardGroupIcon(HugeIcons.Idea01, containerColor = containerColor, contentColor = contentColor) },
-                            supportingContent = { Text("重温 Kairos 核心 3 模型与记忆工作流演示") },
-                            headlineContent = { Text("查看新手引导") },
+                            supportingContent = { Text(stringResource(R.string.kairos_i18n_about_onboarding_desc)) },
+                            headlineContent = { Text(stringResource(R.string.kairos_i18n_about_onboarding_title)) },
                         )
                         item(
                             onClick = { context.openUrl("https://github.com/hufengjuexue/kairos") },

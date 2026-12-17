@@ -184,14 +184,6 @@ fun ChatPage(
     val softwareKeyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
 
-    // Handle back press when drawer is open
-    // IM 模式与工作区后台对话不显示抽屉
-    BackHandler(enabled = !imMode && !isWorkspaceChat && drawerState.isOpen) {
-        scope.launch {
-            drawerState.close()
-        }
-    }
-
     // Clear input focus so popup transitions cannot reopen the keyboard.
     LaunchedEffect(drawerState.isOpen) {
         if (drawerState.isOpen) {
@@ -667,8 +659,25 @@ private fun ChatPageContent(
                 showDeleteConfirm = false
                 scope.launch {
                     vm.deleteConversation(conversation).join()
-                    // IM 模式与工作区对话删完回到上级列表，经典模式开一个新会话
-                    if (imMode || workspaceChatId != null) navController.popBackStack() else navigateToChatPage(navController)
+                    // 有返回栈时退回上级列表，经典模式根页面删完干净新开同类会话
+                    when {
+                        imMode -> {
+                            if (navController.canPopBack) navController.popBackStack() else navigateToChatPage(navController)
+                        }
+                        workspaceChatId != null -> {
+                            if (navController.canPopBack) {
+                                navController.popBackStack()
+                            } else {
+                                navigateToChatPage(
+                                    navigator = navController,
+                                    chatId = Uuid.random(),
+                                    workspaceId = workspaceChatId,
+                                    workspacePreset = conversation.config?.workspacePreset,
+                                )
+                            }
+                        }
+                        else -> navigateToChatPage(navController)
+                    }
                 }
             },
             onDismiss = { showDeleteConfirm = false },

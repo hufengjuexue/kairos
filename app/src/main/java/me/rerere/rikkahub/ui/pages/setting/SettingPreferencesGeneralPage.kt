@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,6 +44,7 @@ import me.rerere.rikkahub.ui.hooks.rememberSharedPreferenceBoolean
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.plus
 import org.koin.androidx.compose.koinViewModel
+import kotlin.math.roundToInt
 
 /**
  * 交互与快捷短语：
@@ -55,9 +57,9 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
     var displaySetting by remember(settings) { mutableStateOf(settings.displaySetting) }
     val navController = LocalNavController.current
 
-    fun updateDisplaySetting(setting: DisplaySetting) {
-        displaySetting = setting
-        vm.updateSettings { it.copy(displaySetting = setting) }
+    fun updateDisplaySetting(transform: (DisplaySetting) -> DisplaySetting) {
+        displaySetting = transform(displaySetting)
+        vm.updateSettings { it.copy(displaySetting = transform(it.displaySetting)) }
     }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -65,7 +67,7 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
     Scaffold(
         topBar = {
             LargeFlexibleTopAppBar(
-                title = { Text("交互与快捷短语") },
+                title = { Text(stringResource(R.string.kairos_i18n_gen_title)) },
                 navigationIcon = { BackButton() },
                 scrollBehavior = scrollBehavior,
                 colors = CustomColors.topBarColors,
@@ -81,7 +83,7 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
         ) {
             item(key = "quick_messages") {
                 CardGroup(
-                    title = { Text("快捷输入") },
+                    title = { Text(stringResource(R.string.kairos_i18n_gen_section_quick_input)) },
                 ) {
                     item(
                         onClick = { navController.navigate(Screen.QuickMessages) },
@@ -95,7 +97,13 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                         headlineContent = { Text(stringResource(R.string.assistant_page_quick_messages)) },
                         supportingContent = {
                             val count = settings.quickMessages.size
-                            Text(if (count > 0) "已配置 $count 条常用短语，在输入框中一键触发" else stringResource(R.string.extensions_page_quick_messages_desc))
+                            Text(
+                                if (count > 0) {
+                                    stringResource(R.string.kairos_i18n_gen_quick_messages_count, count)
+                                } else {
+                                    stringResource(R.string.extensions_page_quick_messages_desc)
+                                }
+                            )
                         },
                         trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
                     )
@@ -109,7 +117,7 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                 )
                 var imMode by rememberSharedPreferenceBoolean(IM_MODE_PREFERENCE, DEFAULT_IM_MODE)
                 CardGroup(
-                    title = { Text("启动与发送") },
+                    title = { Text(stringResource(R.string.kairos_i18n_gen_section_launch_send)) },
                 ) {
                     switchItem(
                         checked = imMode,
@@ -128,7 +136,7 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                     )
                     switchItem(
                         checked = displaySetting.sendOnEnter,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(sendOnEnter = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(sendOnEnter = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_send_on_enter_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_send_on_enter_title)) },
                     )
@@ -137,18 +145,18 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
 
             item(key = "scroll_and_navigation") {
                 CardGroup(
-                    title = { Text("滚动与导航手势") },
+                    title = { Text(stringResource(R.string.kairos_i18n_gen_section_scroll_nav)) },
                 ) {
                     switchItem(
                         checked = displaySetting.showMessageJumper,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(showMessageJumper = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(showMessageJumper = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_show_message_jumper_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_show_message_jumper_title)) },
                     )
                     if (displaySetting.showMessageJumper) {
                         switchItem(
                             checked = displaySetting.messageJumperOnLeft,
-                            onCheckedChange = { updateDisplaySetting(displaySetting.copy(messageJumperOnLeft = it)) },
+                            onCheckedChange = { checked -> updateDisplaySetting { it.copy(messageJumperOnLeft = checked) } },
                             supportingContent = { Text(stringResource(R.string.setting_display_page_message_jumper_position_desc)) },
                             headlineContent = { Text(stringResource(R.string.setting_display_page_message_jumper_position_title)) },
                         )
@@ -160,7 +168,7 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                         ConnectedChoiceButtons(
                             options = ChatScrollMode.entries,
                             selected = displaySetting.chatScrollMode,
-                            onSelect = { updateDisplaySetting(displaySetting.copy(chatScrollMode = it)) },
+                            onSelect = { mode -> updateDisplaySetting { it.copy(chatScrollMode = mode) } },
                         ) { mode, selected ->
                             ConnectedChoiceLabel(
                                 text = when (mode) {
@@ -173,7 +181,7 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                     }
                     switchItem(
                         checked = displaySetting.swipeToConversationMap,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(swipeToConversationMap = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(swipeToConversationMap = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_swipe_to_conversation_map_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_swipe_to_conversation_map_title)) },
                     )
@@ -181,30 +189,36 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
             }
 
             item(key = "input_and_media") {
+                var pendingPasteThreshold by remember(displaySetting.pasteLongTextThreshold) {
+                    mutableIntStateOf(displaySetting.pasteLongTextThreshold.coerceIn(100, 10000))
+                }
                 CardGroup(
-                    title = { Text("粘贴与附件输入") },
+                    title = { Text(stringResource(R.string.kairos_i18n_gen_section_paste_media)) },
                 ) {
                     switchItem(
                         checked = displaySetting.skipCropImage,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(skipCropImage = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(skipCropImage = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_skip_crop_image_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_skip_crop_image_title)) },
                     )
                     switchItem(
                         checked = displaySetting.pasteLongTextAsFile,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(pasteLongTextAsFile = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(pasteLongTextAsFile = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_paste_long_text_as_file_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_paste_long_text_as_file_title)) },
                     )
                     if (displaySetting.pasteLongTextAsFile) {
                         formItem(
                             headlineContent = { Text(stringResource(R.string.setting_display_page_paste_long_text_threshold_title)) },
-                            trailingContent = { CardGroupValue("${displaySetting.pasteLongTextThreshold}") },
+                            trailingContent = { CardGroupValue("$pendingPasteThreshold") },
                         ) {
                             Slider(
-                                value = displaySetting.pasteLongTextThreshold.toFloat(),
-                                onValueChange = {
-                                    updateDisplaySetting(displaySetting.copy(pasteLongTextThreshold = it.toInt()))
+                                value = pendingPasteThreshold.toFloat(),
+                                onValueChange = { raw ->
+                                    pendingPasteThreshold = raw.roundToInt().coerceIn(100, 10000)
+                                },
+                                onValueChangeFinished = {
+                                    updateDisplaySetting { it.copy(pasteLongTextThreshold = pendingPasteThreshold) }
                                 },
                                 valueRange = 100f..10000f,
                                 modifier = Modifier.fillMaxWidth(),
@@ -216,31 +230,34 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
 
             item(key = "hardware_and_haptics") {
                 CardGroup(
-                    title = { Text("翻页与触觉反馈") },
+                    title = { Text(stringResource(R.string.kairos_i18n_gen_section_hardware_haptics)) },
                 ) {
                     switchItem(
                         checked = displaySetting.enableMessageGenerationHapticEffect,
-                        onCheckedChange = {
-                            updateDisplaySetting(displaySetting.copy(enableMessageGenerationHapticEffect = it))
+                        onCheckedChange = { checked ->
+                            updateDisplaySetting { it.copy(enableMessageGenerationHapticEffect = checked) }
                         },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_enable_message_generation_haptic_effect_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_enable_message_generation_haptic_effect_title)) },
                     )
                     switchItem(
                         checked = displaySetting.enableVolumeKeyScroll,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(enableVolumeKeyScroll = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(enableVolumeKeyScroll = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_volume_key_scroll_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_volume_key_scroll_title)) },
                     )
                     if (displaySetting.enableVolumeKeyScroll) {
                         formItem(
                             headlineContent = { Text(stringResource(R.string.setting_display_page_volume_key_scroll_ratio)) },
-                            trailingContent = { CardGroupValue("${(displaySetting.volumeKeyScrollRatio * 100).toInt()}%") },
+                            trailingContent = {
+                                CardGroupValue("${(displaySetting.volumeKeyScrollRatio.coerceIn(0.25f, 1.0f) * 100).roundToInt()}%")
+                            },
                         ) {
                             Slider(
-                                value = displaySetting.volumeKeyScrollRatio,
-                                onValueChange = {
-                                    updateDisplaySetting(displaySetting.copy(volumeKeyScrollRatio = it))
+                                value = displaySetting.volumeKeyScrollRatio.coerceIn(0.25f, 1.0f),
+                                onValueChange = { raw ->
+                                    val snapped = ((raw * 4f).roundToInt() / 4f).coerceIn(0.25f, 1.0f)
+                                    updateDisplaySetting { it.copy(volumeKeyScrollRatio = snapped) }
                                 },
                                 valueRange = 0.25f..1.0f,
                                 steps = 2,

@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.ai.agent.AgentEvent
 import me.rerere.ai.agent.AgentFinishReason
+import me.rerere.ai.agent.EmptyResponseRetryException
 import me.rerere.ai.agent.RetryAttempt
 import me.rerere.ai.agent.runAgent
 import me.rerere.ai.core.MessageRole
@@ -76,6 +77,7 @@ import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.model.getStoredAssistantOf
 import me.rerere.rikkahub.data.model.getWorkspaceDefaultModel
+import me.rerere.rikkahub.data.model.getWorkspaceDefaultReasoningLevel
 import me.rerere.rikkahub.data.model.insertContextCheckpoint
 import me.rerere.rikkahub.data.model.isAwaitingToolApproval
 import me.rerere.rikkahub.data.model.lastContextTokens
@@ -407,21 +409,30 @@ class ChatService(
         val settings = settingsStore.awaitLoaded()
         val normalizedWorkspaceId = workspaceId?.takeIf { it.isNotBlank() }
         if (normalizedWorkspaceId != null) {
-            val defaultModel = settings.getWorkspaceDefaultModel()
-            val builtInSearch = defaultModel != null && BuiltInTools.Search in defaultModel.tools
-            val wsUuid = runCatching { Uuid.parse(normalizedWorkspaceId) }.getOrNull()
-            return Conversation.ofId(
+            val normalizedPreset = workspacePreset?.takeIf { it.isNotBlank() }
+            val base = Conversation.ofId(
                 id = conversationId,
                 assistantId = settings.getCurrentAssistant().id,
                 newConversation = true,
                 workspaceId = normalizedWorkspaceId,
-            ).copy(
+            )
+            // 未指定预设时保持 config = null，使空白工坊会话的模型、思考深度与内置搜索在首次落库前
+            // 全部实时跟随设置页最新配置（首次落库或用户手动调整时再通过 bindConfig 固定）。
+            if (normalizedPreset == null) {
+                return base
+            }
+            val defaultModel = settings.getWorkspaceDefaultModel()
+            val builtInSearch = defaultModel != null && BuiltInTools.Search in defaultModel.tools
+            val wsUuid = runCatching { Uuid.parse(normalizedWorkspaceId) }.getOrNull()
+            val defaultReasoningLevel = settings.getWorkspaceDefaultReasoningLevel()
+            return base.copy(
                 config = ConversationConfig(
-                    chatModelId = defaultModel?.id,
-                    reasoningLevel = settings.memoryModelReasoningLevel,
+                    // 留空 chatModelId，保证带预设的新建空白工坊会话同样实时跟随设置页 workspaceModelId
+                    chatModelId = null,
+                    reasoningLevel = defaultReasoningLevel,
                     builtInSearch = builtInSearch,
                     workspaceId = wsUuid,
-                    workspacePreset = workspacePreset?.takeIf { it.isNotBlank() },
+                    workspacePreset = normalizedPreset,
                 )
             )
         }
@@ -1363,7 +1374,11 @@ class ChatService(
     }
 
     private fun retryStatus(attempt: RetryAttempt): String {
-        val reason = when (attempt.cause) {
+        val cause = attempt.cause
+        if (cause is EmptyResponseRetryException || cause?.message == "empty_response") {
+            return context.getString(R.string.chat_generation_empty_response_retrying)
+        }
+        val reason = when (cause) {
             is UnknownHostException -> R.string.chat_generation_network_unknown_host
             is SocketTimeoutException -> R.string.chat_generation_network_timeout
             is ConnectException, is NoRouteToHostException -> R.string.chat_generation_network_unreachable
@@ -1675,7 +1690,14 @@ class ChatService(
             val updated = update(settings.getAssistantOf(conversation))
             val assistant = updated.withoutConversationFields(conversation, stored)
             session.updateMetadata(
-                transform = { it.withAssistantUpdate(updated, settings) },
+                transform = { latest ->
+                    val target = if (latest.isWorkspaceChat && latest.config == null) {
+                        latest.bindConfig(settings)
+                    } else {
+                        latest
+                    }
+                    target.withAssistantUpdate(updated, settings)
+                },
                 persist = conversationRepo::updateConversationConfig,
             )
             if (!conversation.isWorkspaceChat && assistant != stored) {
@@ -1713,11 +1735,13 @@ class ChatService(
     ) {
         withLoadedSession(conversationId) { session ->
             val conversation = session.state.value
-            if (conversation.config != null) {
+            if (conversation.config != null || conversation.isWorkspaceChat) {
+                val settings = settingsStore.awaitLoaded()
                 session.updateMetadata(
-                    transform = {
-                        it.copy(
-                            config = it.config?.let { config ->
+                    transform = { latest ->
+                        val target = if (latest.config == null) latest.bindConfig(settings) else latest
+                        target.copy(
+                            config = target.config?.let { config ->
                                 config.copy(
                                     enableWebSearch = enableWebSearch ?: config.enableWebSearch,
                                     builtInSearch = builtInSearch ?: config.builtInSearch,
@@ -1897,7 +1921,18 @@ class ChatService(
         val session = sessionManager.getOrCreate(conversationId)
         discardQueuedMessages(session)
         val orphanedUndoUrls = drainUndoRetentionsForConversation(conversationId)
-        session.replace(newConversation(conversationId), existsInDatabase = false) { previous ->
+        val loadedState = session.takeIf { it.isInitialized }?.state?.value
+        val persistedState = if (loadedState == null) conversationRepo.getConversationById(conversationId) else null
+        val existingWorkspaceId = (loadedState ?: persistedState)?.workspaceId
+        val existingWorkspacePreset = (loadedState ?: persistedState)?.config?.workspacePreset
+        session.replace(
+            newConversation(
+                conversationId = conversationId,
+                workspaceId = existingWorkspaceId,
+                workspacePreset = existingWorkspacePreset,
+            ),
+            existsInDatabase = false,
+        ) { previous ->
             conversationRepo.getConversationById(conversationId)?.let { conversationRepo.deleteConversation(it) }
             // 数据库那份不知道只在内存里出现过的附件
             previous?.let { filesManager.deleteChatFiles(it.files) }
@@ -1915,7 +1950,19 @@ class ChatService(
     suspend fun deleteConversationsOfAssistant(assistantId: Uuid) {
         val persisted = conversationRepo.getConversationsOfAssistant(assistantId).first().map { it.id }
         val loaded = sessionManager.snapshot()
-            .filter { it.isInitialized && it.state.value.assistantId == assistantId }
+            .filter {
+                it.isInitialized &&
+                    !it.state.value.isWorkspaceChat &&
+                    it.state.value.assistantId == assistantId
+            }
+            .map { it.id }
+        (persisted + loaded).distinct().forEach { deleteConversation(it) }
+    }
+
+    suspend fun deleteConversationsOfWorkspace(workspaceId: String) {
+        val persisted = conversationRepo.getConversationsOfWorkspace(workspaceId).first().map { it.id }
+        val loaded = sessionManager.snapshot()
+            .filter { it.isInitialized && it.state.value.workspaceId == workspaceId }
             .map { it.id }
         (persisted + loaded).distinct().forEach { deleteConversation(it) }
     }

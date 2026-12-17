@@ -6,6 +6,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -230,15 +232,25 @@ class ChatDrawerVM(
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            val ws = workspaceRepo.create(trimmed)
-            _selectedWorkspaceId.value = ws.id
-            onCreated(ws)
+            try {
+                val ws = workspaceRepo.create(trimmed)
+                _selectedWorkspaceId.value = ws.id
+                onCreated(ws)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
         }
     }
 
     fun togglePinWorkspaceConversation(conversation: Conversation) {
         viewModelScope.launch {
-            conversationRepo.updateConversation(conversation.copy(isPinned = !conversation.isPinned))
+            try {
+                chatService.toggleConversationPinned(conversation.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -246,13 +258,21 @@ class ChatDrawerVM(
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            conversationRepo.updateConversation(conversation.copy(title = trimmed))
+            try {
+                chatService.updateTitle(conversation.id, trimmed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
         }
     }
 
-    fun deleteWorkspaceConversation(conversation: Conversation) {
-        viewModelScope.launch {
-            conversationRepo.deleteConversation(conversation)
+    fun deleteWorkspaceConversation(conversation: Conversation): Job = viewModelScope.launch {
+        try {
+            chatService.deleteConversation(conversation.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
         }
     }
 
@@ -272,6 +292,8 @@ class ChatDrawerVM(
                 val msg = summary.skippedReason
                     ?: "已同步 ${summary.characters.size} 个角色数据（$totalConvs 份对话 / $totalMems 份记忆）"
                 onResult(msg)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 onResult("同步失败：${e.message ?: "未知错误"}")
             } finally {
@@ -282,11 +304,20 @@ class ChatDrawerVM(
 
     fun ensureAgentsFile(workspaceId: String, onReady: () -> Unit) {
         viewModelScope.launch {
-            runCatching {
-                val existing = runCatching { workspaceRepo.readText(workspaceId, "AGENTS.md") }.getOrNull()
+            try {
+                val existing = try {
+                    workspaceRepo.readText(workspaceId, "AGENTS.md")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
                 if (existing == null) {
                     workspaceRepo.writeText(workspaceId, "AGENTS.md", WorkspaceDefaults.DEFAULT_AGENTS_MD, overwrite = false)
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
             }
             onReady()
         }

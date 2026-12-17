@@ -12,12 +12,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -31,6 +35,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.VectorStoreCache
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
@@ -50,27 +55,48 @@ import java.util.concurrent.TimeUnit
 fun SettingDataStoragePage(
     vm: SettingVM = koinViewModel(),
     filesManager: FilesManager = koinInject(),
+    workspaceRepository: WorkspaceRepository = koinInject(),
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val navController = LocalNavController.current
     val context = LocalContext.current
 
-    val storageState by produceState(-1 to 0L) {
-        value = filesManager.countChatFiles()
+    var resumeTick by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) {
+        resumeTick++
+        workspaceRepository.refreshSharedRootfsStatus()
+        onPauseOrDispose {}
     }
-    val vectorCacheStats by produceState<VectorStoreCache.Stats?>(null) {
+
+    val storageState by produceState(-1 to 0L, resumeTick) {
+        value = withContext(Dispatchers.IO) { filesManager.countChatFiles() }
+    }
+    val vectorCacheStats by produceState<VectorStoreCache.Stats?>(null, resumeTick) {
         value = withContext(Dispatchers.IO) { VectorStoreCache.stats(context) }
+    }
+
+    val webdavConfiguredText = stringResource(R.string.kairos_i18n_storage_webdav_configured)
+    val s3ConfiguredText = stringResource(R.string.kairos_i18n_storage_s3_configured)
+    val backedUpTodayText = stringResource(R.string.kairos_i18n_storage_backed_up_today)
+    val lastBackupTime = settings.backupReminderConfig.lastBackupTime
+    val lastBackupDays = if (lastBackupTime > 0L) {
+        TimeUnit.MILLISECONDS.toDays((System.currentTimeMillis() - lastBackupTime).coerceAtLeast(0L))
+    } else {
+        -1L
+    }
+    val backedUpDaysAgoText = if (lastBackupDays > 0L) {
+        stringResource(R.string.kairos_i18n_storage_backed_up_days_ago, lastBackupDays)
+    } else {
+        null
     }
 
     val backupStatusText = run {
         val parts = buildList {
-            if (settings.webDavConfig.url.isNotBlank()) add("WebDAV 已配")
-            if (settings.s3Config.bucket.isNotBlank()) add("S3 已配")
-            val last = settings.backupReminderConfig.lastBackupTime
-            if (last > 0L) {
-                val days = TimeUnit.MILLISECONDS.toDays((System.currentTimeMillis() - last).coerceAtLeast(0L))
-                add(if (days == 0L) "今日已备份" else "${days} 天前备份")
+            if (settings.webDavConfig.url.isNotBlank()) add(webdavConfiguredText)
+            if (settings.s3Config.bucket.isNotBlank()) add(s3ConfiguredText)
+            if (lastBackupTime > 0L) {
+                add(if (lastBackupDays == 0L) backedUpTodayText else backedUpDaysAgoText.orEmpty())
             }
         }
         if (parts.isEmpty()) {
@@ -83,7 +109,7 @@ fun SettingDataStoragePage(
     Scaffold(
         topBar = {
             LargeFlexibleTopAppBar(
-                title = { Text("数据与存储") },
+                title = { Text(stringResource(R.string.kairos_i18n_storage_title)) },
                 navigationIcon = { BackButton() },
                 scrollBehavior = scrollBehavior,
                 colors = CustomColors.topBarColors,
@@ -101,7 +127,7 @@ fun SettingDataStoragePage(
                 val containerColor = MaterialTheme.colorScheme.secondaryContainer
                 val contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                 CardGroup(
-                    title = { Text("备份与本机存储") },
+                    title = { Text(stringResource(R.string.kairos_i18n_storage_section_backup)) },
                 ) {
                     item(
                         onClick = { navController.navigate(Screen.Backup) },
@@ -148,7 +174,7 @@ fun SettingDataStoragePage(
                 val containerColor = MaterialTheme.colorScheme.primaryContainer
                 val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                 CardGroup(
-                    title = { Text("索引缓存与用量统计") },
+                    title = { Text(stringResource(R.string.kairos_i18n_storage_section_cache_stats)) },
                 ) {
                     item(
                         onClick = { navController.navigate(Screen.SettingMemory) },
@@ -159,14 +185,18 @@ fun SettingDataStoragePage(
                                 contentColor = contentColor,
                             )
                         },
-                        headlineContent = { Text("VEC1 本地向量缓存") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_storage_vec1_title)) },
                         supportingContent = {
                             val stats = vectorCacheStats
                             Text(
                                 if (stats == null) {
-                                    "正在统计…"
+                                    stringResource(R.string.kairos_i18n_storage_calculating)
                                 } else {
-                                    "${stats.fileCount} 条向量索引 · ${stats.totalBytes.fileSizeToString()}（前往记忆引擎管理）"
+                                    stringResource(
+                                        R.string.kairos_i18n_storage_vec1_summary,
+                                        stats.fileCount,
+                                        stats.totalBytes.fileSizeToString(),
+                                    )
                                 }
                             )
                         },
@@ -181,8 +211,8 @@ fun SettingDataStoragePage(
                                 contentColor = contentColor,
                             )
                         },
-                        headlineContent = { Text("AI 用量与耗时统计") },
-                        supportingContent = { Text("查看各模型 Token 消耗、调用频次与 3 模型召回耗时拆解") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_storage_ai_stats_title)) },
+                        supportingContent = { Text(stringResource(R.string.kairos_i18n_storage_ai_stats_desc)) },
                         trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
                     )
                 }

@@ -27,6 +27,7 @@ object TimeReminderTransformer : InputMessageTransformer {
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> {
+        if (ctx.isWorkspaceChat) return messages
         val chronos = ctx.settings.chronosSetting
         return when (chronos.globalTimelineMode) {
             GlobalTimelineMode.DISABLED -> messages
@@ -61,6 +62,9 @@ internal fun applyTimeReminder(
     var prevRealInstant: Instant? = null
 
     return messages.map { current ->
+        if (current.isContextCheckpoint || current.isNoticeOnly) {
+            return@map current
+        }
         if (current.role != MessageRole.USER || current.isSynthetic) {
             if (!current.isSynthetic && (current.role == MessageRole.USER || current.role == MessageRole.ASSISTANT)) {
                 prevRealInstant = current.createdAt.toInstant(tz)

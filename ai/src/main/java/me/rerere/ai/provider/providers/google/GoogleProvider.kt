@@ -123,6 +123,7 @@ class GoogleProvider(
         client = client,
         keyRoulette = keyRoulette,
         firstEventTimeoutMs = firstEventTimeoutMs,
+        midStreamStallTimeoutMs = midStreamStallTimeoutMs,
         authorize = { setting, request ->
             if (setting.vertexAI && setting.useServiceAccount) {
                 signRequestWithKey(setting, request, key = null).request
@@ -737,7 +738,7 @@ class GoogleProvider(
                         put(
                             "text",
                             systemMessage.parts.filterIsInstance<UIMessagePart.Text>()
-                                .joinToString { it.text })
+                                .joinToString("\n\n") { it.text })
                     })
                 }
             })
@@ -1121,8 +1122,9 @@ class GoogleProvider(
     }
 
     /**
-     * Gemini 要求 contents 中 user/model 严格交替，连续纯文本 user 轮会触发 400。
-     * 中部 SYSTEM 转 user 轮后若与相邻 user 轮相接，合并两轮 parts 保证请求合法。
+     * Gemini 要求 contents 中 user/model 严格交替，连续 user 轮会触发 400。
+     * 中部 SYSTEM 转 user 轮（如尾部向量记忆注入）后若与相邻 user 轮（含图片/音视频 inlineData 等多模态 part）
+     * 相接，直接合并两轮 parts 数组保证请求合法。
      */
     private fun mergeConsecutiveUserTurns(contents: JsonArray): JsonArray {
         val items = contents.map { it.jsonObject }.toMutableList()
@@ -1130,19 +1132,17 @@ class GoogleProvider(
         while (index < items.size) {
             val current = items[index]
             val previous = items[index - 1]
-            val isMergeablePair = previous["role"]?.jsonPrimitive?.contentOrNull == "user" &&
-                current["role"]?.jsonPrimitive?.contentOrNull == "user" &&
-                current["parts"]?.jsonArray?.all { it.jsonObject.containsKey("text") } == true
-            if (!isMergeablePair) {
+            val isConsecutiveUser = previous["role"]?.jsonPrimitive?.contentOrNull == "user" &&
+                current["role"]?.jsonPrimitive?.contentOrNull == "user"
+            if (!isConsecutiveUser) {
                 index++
                 continue
             }
+            val prevParts = previous["parts"]?.jsonArray.orEmpty()
+            val currParts = current["parts"]?.jsonArray.orEmpty()
             items[index - 1] = buildJsonObject {
                 put("role", "user")
-                putJsonArray("parts") {
-                    previous["parts"]?.jsonArray?.forEach { add(it) }
-                    current["parts"]?.jsonArray?.forEach { add(it) }
-                }
+                put("parts", JsonArray(prevParts + currParts))
             }
             items.removeAt(index)
         }

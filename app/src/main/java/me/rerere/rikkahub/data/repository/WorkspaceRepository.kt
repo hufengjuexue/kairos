@@ -3,14 +3,17 @@ package me.rerere.rikkahub.data.repository
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -25,8 +28,10 @@ import me.rerere.rikkahub.data.model.SshWorkspaceDraft
 import me.rerere.rikkahub.data.model.SshWorkspaceSettings
 import me.rerere.rikkahub.data.model.WorkspaceStorageMount
 import me.rerere.rikkahub.data.model.normalizeStorageMountPath
+import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.utils.SecretCipher
+import org.koin.core.context.GlobalContext
 import me.rerere.workspace.RootfsInstallProgress
 import me.rerere.workspace.RootfsInstallStage
 import me.rerere.workspace.RootfsInstaller
@@ -62,12 +67,26 @@ class WorkspaceRepository(
     private val conversationRepository: ConversationRepository? = null,
 ) {
     private val bootstrapMutex = Mutex()
+    private val statusScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _sharedRootfsReady = MutableStateFlow(false)
+    val sharedRootfsReady: StateFlow<Boolean> = _sharedRootfsReady.asStateFlow()
 
     private val _sharedRootfsProgress = MutableStateFlow<RootfsInstallProgress?>(null)
     val sharedRootfsProgress: StateFlow<RootfsInstallProgress?> = _sharedRootfsProgress.asStateFlow()
 
     private val _sharedRootfsError = MutableStateFlow<String?>(null)
     val sharedRootfsError: StateFlow<String?> = _sharedRootfsError.asStateFlow()
+
+    init {
+        refreshSharedRootfsStatus()
+    }
+
+    fun refreshSharedRootfsStatus() {
+        statusScope.launch {
+            _sharedRootfsReady.value = runCatching { manager.hasSharedRootfs() }.getOrDefault(false)
+        }
+    }
 
     fun dismissSharedRootfsError() {
         _sharedRootfsError.value = null
@@ -122,6 +141,7 @@ class WorkspaceRepository(
         }.getOrDefault("asset:$assetPath")
 
         if (!force && rootfsInstaller.isSharedStampCurrent(pkgStamp)) {
+            _sharedRootfsReady.value = manager.hasSharedRootfs()
             return
         }
 
@@ -137,6 +157,7 @@ class WorkspaceRepository(
                     onProgress = { _sharedRootfsProgress.value = it },
                 )
             }
+            _sharedRootfsReady.value = manager.hasSharedRootfs()
             markAllLocalWorkspacesReadyIfUsable()
         } catch (e: CancellationException) {
             throw e
@@ -145,6 +166,7 @@ class WorkspaceRepository(
             _sharedRootfsError.value = e.message ?: "内置 Linux 底座解压失败"
         } finally {
             _sharedRootfsProgress.value = null
+            _sharedRootfsReady.value = runCatching { manager.hasSharedRootfs() }.getOrDefault(false)
         }
     }
 
@@ -308,6 +330,7 @@ class WorkspaceRepository(
                 updateShellState(workspace.id, WorkspaceShellStatus.DISABLED.name)
             }
         }
+        _sharedRootfsReady.value = manager.hasSharedRootfs()
     }
 
     suspend fun getById(id: String): WorkspaceEntity? = dao.getById(id)
@@ -473,6 +496,7 @@ class WorkspaceRepository(
             if (useOwn) {
                 updateShellState(workspace, WorkspaceShellStatus.READY.name)
             } else {
+                _sharedRootfsReady.value = withContext(Dispatchers.IO) { manager.hasSharedRootfs() }
                 markAllLocalWorkspacesReadyIfUsable()
             }
             return true
@@ -493,6 +517,7 @@ class WorkspaceRepository(
         } finally {
             if (!useOwn) {
                 _sharedRootfsProgress.value = null
+                refreshSharedRootfsStatus()
             }
         }
     }
@@ -649,6 +674,12 @@ class WorkspaceRepository(
 
     suspend fun delete(id: String): Boolean {
         val workspace = dao.getById(id) ?: return false
+        // 删除工作区前先经 ChatService 停止并清理该工作区下的全部活跃会话（避免循环依赖，运行时按需解析），
+        // 防止后台生成中的会话在删库后重新 flush 复活。
+        val chatService = GlobalContext.getOrNull()?.getOrNull<ChatService>()
+        if (chatService != null) {
+            chatService.deleteConversationsOfWorkspace(id)
+        }
         dao.deleteById(id)
         conversationRepository?.deleteConversationsOfWorkspace(id)
         withContext(Dispatchers.IO) {

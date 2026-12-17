@@ -50,11 +50,19 @@ fun classifyFinishReason(finishReason: String?): MessageTruncationKind {
     }
 }
 
+private val THINK_TAG_BLOCK_REGEX = Regex("<think\\b[^>]*>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
+private val LEADING_UNCLOSED_THINK_REGEX = Regex("\\A\\s*<think\\b[^>]*>[\\s\\S]*\\z", RegexOption.IGNORE_CASE)
+
+/** 剥离纯文本中的 `<think>...</think>`（含不区分大小写、多行与开头未闭合的纯思考块），用于判定是否存在有效正文。 */
+fun String.stripThinkTags(): String =
+    replace(THINK_TAG_BLOCK_REGEX, "").replace(LEADING_UNCLOSED_THINK_REGEX, "")
+
 fun UIMessage.hasVisibleAssistantOutput(): Boolean {
-    if (toText().isNotBlank()) return true
+    if (toText().stripThinkTags().isNotBlank()) return true
     if (getTools().isNotEmpty()) return true
     return parts.any {
-        it is UIMessagePart.Image ||
+        it is UIMessagePart.ServerTool ||
+            it is UIMessagePart.Image ||
             it is UIMessagePart.Video ||
             it is UIMessagePart.Audio ||
             it is UIMessagePart.Document
@@ -214,11 +222,22 @@ fun UIMessage.mergeContinuation(delta: UIMessage): UIMessage {
         }
     }
 
+    val deltaHasVisibleOutput = delta.hasVisibleAssistantOutput()
+    val resolvedFinishReason = if (
+        !deltaHasVisibleOutput &&
+        classifyFinishReason(delta.finishReason) == MessageTruncationKind.NONE &&
+        classifyFinishReason(finishReason) != MessageTruncationKind.NONE
+    ) {
+        finishReason
+    } else {
+        delta.finishReason
+    }
+
     return copy(
         parts = mergedParts,
         annotations = (annotations + delta.annotations).distinct(),
         finishedAt = delta.finishedAt ?: finishedAt,
-        finishReason = delta.finishReason,
+        finishReason = resolvedFinishReason,
         modelId = modelId ?: delta.modelId,
         usage = when {
             usage == null -> delta.usage

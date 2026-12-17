@@ -303,4 +303,77 @@ class MemoryVectorTailTransformerTest {
         assertTrue("Memory chunk must survive via stratified quota", memoryChunk in pool)
         assertTrue("Graph chunk must survive via stratified quota", graphChunk in pool)
     }
+
+    @Test
+    fun `buildCoarseCandidatePool reserves lexical blind-spot slots ahead of full vector overflow`() {
+        val dialogChunks = (0 until 55).map { i ->
+            MemoryVectorTailTransformer.RecallChunk(
+                namespace = "dialog_chunk",
+                path = "/history/dialogue",
+                title = "早期对话回顾",
+                order = i,
+                text = "普通寒暄天气聊天片段 $i",
+            )
+        }
+        val lexicalHitChunk = MemoryVectorTailTransformer.RecallChunk(
+            namespace = "mem_chunk",
+            path = "/topics/vow.md",
+            title = "加密暗语",
+            order = 0,
+            text = "绝密暗号是蓝鲸星轨观测站。",
+        )
+        val allChunks = dialogChunks + lexicalHitChunk
+        // 向量全给对话高分，未给词法命中片段高分，验证专属词法补盲席位生效
+        val scoredEmbed = dialogChunks.mapIndexed { idx, c -> c to (0.95f - idx * 0.005f) } +
+            listOf(lexicalHitChunk to 0.05f)
+
+        val pool = MemoryVectorTailTransformer.buildCoarseCandidatePool(
+            query = "还记得蓝鲸星轨观测站的暗号吗",
+            chunks = allChunks,
+            scoredEmbed = scoredEmbed,
+            threshold = 0.25f,
+        )
+
+        assertEquals(48, pool.size)
+        assertTrue("Lexical hit must survive via reserved lexical slots", lexicalHitChunk in pool)
+    }
+
+    @Test
+    fun `buildCoarseCandidatePool applies stratified quotas on pure lexical fallback path`() {
+        val dialogChunks = (0 until 50).map { i ->
+            MemoryVectorTailTransformer.RecallChunk(
+                namespace = "dialog_chunk",
+                path = "/history/dialogue",
+                title = "早期对话回顾",
+                order = i,
+                text = "樱花 咖啡 樱花 咖啡 片段 $i",
+            )
+        }
+        val memoryChunk = MemoryVectorTailTransformer.RecallChunk(
+            namespace = "mem_chunk",
+            path = "/topics/cafe.md",
+            title = "咖啡店记忆",
+            order = 0,
+            text = "第一次在街角见到樱花飘落，还点了一杯苦咖啡，后来聊了整整一下午关于旧书店与雨夜重逢的往事。",
+        )
+        val graphChunk = MemoryVectorTailTransformer.RecallChunk(
+            namespace = "graph",
+            path = "/graph/樱花约定",
+            title = "关系图谱·樱花约定",
+            order = 0,
+            text = "概述：樱花季的咖啡馆重逢约定，记录了双方在旧城区留下的纪念信物与未兑现的承诺。",
+        )
+        val allChunks = dialogChunks + memoryChunk + graphChunk
+
+        val pool = MemoryVectorTailTransformer.buildCoarseCandidatePool(
+            query = "樱花 咖啡",
+            chunks = allChunks,
+            scoredEmbed = null,
+            threshold = 0.25f,
+        )
+
+        assertEquals(48, pool.size)
+        assertTrue("Memory chunk must survive pure lexical stratified quota", memoryChunk in pool)
+        assertTrue("Graph chunk must survive pure lexical stratified quota", graphChunk in pool)
+    }
 }

@@ -220,10 +220,14 @@ private fun SharedLinuxRuntimeCard(
     val statusText = when {
         installing -> {
             val entries = progress?.entriesExtracted ?: 0
-            if (entries > 0) "正在部署内置 Ubuntu 底座（已解压 $entries 项）…" else "正在准备内置 Ubuntu 底座…"
+            if (entries > 0) {
+                stringResource(R.string.kairos_i18n_ws_rootfs_extracting, entries)
+            } else {
+                stringResource(R.string.kairos_i18n_ws_rootfs_preparing)
+            }
         }
-        ready -> "已就绪 · 所有本地项目共享一套 Ubuntu 24.04 + Python 底座"
-        else -> "未就绪 · 点击右侧一键从安装包恢复共享 Linux 环境"
+        ready -> stringResource(R.string.kairos_i18n_ws_rootfs_ready_desc)
+        else -> stringResource(R.string.kairos_i18n_ws_rootfs_not_ready_desc)
     }
     val containerColor = if (ready) {
         MaterialTheme.colorScheme.tertiaryContainer
@@ -262,7 +266,7 @@ private fun SharedLinuxRuntimeCard(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "共享 Linux 运行环境",
+                        text = stringResource(R.string.kairos_i18n_ws_rootfs_card_title),
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Text(
@@ -278,7 +282,15 @@ private fun SharedLinuxRuntimeCard(
                 ) {
                     Icon(HugeIcons.Refresh01, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(if (ready) "重装修复" else "立即部署")
+                    Text(
+                        stringResource(
+                            if (ready) {
+                                R.string.kairos_i18n_ws_rootfs_reinstall
+                            } else {
+                                R.string.kairos_i18n_ws_rootfs_deploy_now
+                            }
+                        )
+                    )
                 }
             }
             if (installing) {
@@ -297,7 +309,7 @@ private fun SharedLinuxRuntimeCard(
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = onDismissError) {
-                        Text("知道了")
+                        Text(stringResource(R.string.kairos_i18n_ws_dismiss_error))
                     }
                 }
             }

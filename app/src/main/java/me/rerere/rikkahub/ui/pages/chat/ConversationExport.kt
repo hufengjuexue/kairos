@@ -697,7 +697,14 @@ private fun ExportedChatMessage(
                         when (val part = block.part) {
                             is UIMessagePart.Text -> {
                                 if (part.text.isNotBlank()) {
-                                    ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                                    val displaySetting = settings.displaySetting
+                                    val lineHeightRatio = displaySetting.lineHeightRatio.coerceIn(0.9f, 1.8f)
+                                    val bodyMedium = MaterialTheme.typography.bodyMedium
+                                    val exportedTextStyle = bodyMedium.copy(
+                                        fontSize = bodyMedium.fontSize * displaySetting.fontSizeRatio,
+                                        lineHeight = bodyMedium.lineHeight * displaySetting.fontSizeRatio * lineHeightRatio,
+                                    )
+                                    ProvideTextStyle(exportedTextStyle) {
                                         if (message.role == MessageRole.USER) {
                                             Card(
                                                 shape = MaterialTheme.shapes.medium,
@@ -817,9 +824,15 @@ private fun ChainOfThoughtScope.ExportedReasoningStep(
         },
         contentVisible = expanded,
         content = {
+            val displaySetting = LocalSettings.current.displaySetting
+            val lineHeightRatio = displaySetting.lineHeightRatio.coerceIn(0.9f, 1.8f)
+            val bodySmall = MaterialTheme.typography.bodySmall
             MarkdownBlock(
                 content = reasoning.reasoning,
-                style = MaterialTheme.typography.bodySmall,
+                style = bodySmall.copy(
+                    fontSize = bodySmall.fontSize * displaySetting.fontSizeRatio,
+                    lineHeight = bodySmall.lineHeight * displaySetting.fontSizeRatio * lineHeightRatio,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
         }

@@ -20,8 +20,14 @@ object VectorStoreCache {
     )
 
     private val MAGIC = byteArrayOf('V'.code.toByte(), 'E'.code.toByte(), 'C'.code.toByte(), '1'.code.toByte())
+    private const val CURRENT_SCHEMA_PREFIX = "v2_asym_"
+    private const val CURRENT_KEY_SCHEMA_HEADER = "v2_asym\n"
     private const val MAX_CACHE_FILES = 2500
     private const val PRUNE_CHECK_INTERVAL = 64
+    // 命中读盘时按 5 分钟节流刷新 mtime，既实现真实 LRU 又避免频繁落盘元数据
+    private const val LRU_TOUCH_INTERVAL_MS = 5 * 60_000L
+    // 未带当前 schema 前缀的旧版无前缀 .vec 若超过 14 天未被命中，在清理时视作死缓存淘汰
+    private const val LEGACY_UNPREFIXED_TTL_MS = 14L * 24 * 60 * 60 * 1000
     private val writeCounter = AtomicInteger(0)
 
     private fun dir(context: Context): File =
@@ -37,26 +43,44 @@ object VectorStoreCache {
     }
 
     fun clearAll(context: Context): Int {
-        val files = dir(context).listFiles { f -> f.isFile && f.name.endsWith(".vec") } ?: return 0
+        val files = dir(context).listFiles { f ->
+            f.isFile && (f.name.endsWith(".vec") || f.name.endsWith(".tmp"))
+        } ?: return 0
         var removed = 0
         for (f in files) {
-            if (f.delete()) removed++
+            val isVec = f.name.endsWith(".vec")
+            if (f.delete() && isVec) removed++
         }
         return removed
     }
 
-    private fun file(context: Context, key: String): File {
+    private fun sha256Hex(key: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
-        val name = digest.joinToString("") { "%02x".format(it) }
-        return File(dir(context), "$name.vec")
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun canonicalFile(context: Context, key: String): File {
+        val hex = sha256Hex(key)
+        val prefix = if (key.startsWith(CURRENT_KEY_SCHEMA_HEADER)) CURRENT_SCHEMA_PREFIX else ""
+        return File(dir(context), "$prefix$hex.vec")
+    }
+
+    private fun legacyUnprefixedFile(context: Context, key: String): File? {
+        if (!key.startsWith(CURRENT_KEY_SCHEMA_HEADER)) return null
+        return File(dir(context), "${sha256Hex(key)}.vec")
     }
 
     fun get(context: Context, key: String): FloatArray? {
-        val f = file(context, key)
-        if (!f.exists()) return null
+        val primary = canonicalFile(context, key)
+        val legacy = if (!primary.exists()) legacyUnprefixedFile(context, key) else null
+        val target = when {
+            primary.exists() -> primary
+            legacy != null && legacy.exists() -> legacy
+            else -> return null
+        }
         return runCatching {
-            val bytes = f.readBytes()
-            if (isBinaryFormat(bytes)) {
+            val bytes = target.readBytes()
+            val decoded = if (isBinaryFormat(bytes)) {
                 decodeBinary(bytes)
             } else {
                 bytes.decodeToString()
@@ -65,22 +89,55 @@ object VectorStoreCache {
                     .toFloatArray()
                     .takeIf { it.isNotEmpty() }
             }
+            if (decoded == null) {
+                // 损坏文件直接清理
+                target.delete()
+                return@runCatching null
+            }
+            var activeFile = target
+            if (target == legacy) {
+                // 无损迁移已命中的旧无前缀 v2_asym 缓存到规范前缀文件名，避免误删有效缓存
+                if (target.renameTo(primary)) {
+                    activeFile = primary
+                }
+            }
+            if (!isBinaryFormat(bytes)) {
+                // 旧版纯文本格式顺手升级为紧凑二进制 VEC1
+                writeBinaryFile(primary, decoded)
+                if (activeFile != primary) activeFile.delete()
+                activeFile = primary
+            }
+            touchMtimeThrottled(activeFile)
+            decoded
         }.getOrNull()
     }
 
     fun put(context: Context, key: String, vector: FloatArray) {
         if (vector.isEmpty()) return
         runCatching {
-            val buffer = ByteBuffer.allocate(8 + vector.size * 4).order(ByteOrder.BIG_ENDIAN)
-            buffer.put(MAGIC)
-            buffer.putInt(vector.size)
-            for (v in vector) {
-                buffer.putFloat(v)
-            }
-            file(context, key).writeBytes(buffer.array())
+            val target = canonicalFile(context, key)
+            writeBinaryFile(target, vector)
+            legacyUnprefixedFile(context, key)?.takeIf { it.exists() }?.delete()
             if (writeCounter.incrementAndGet() % PRUNE_CHECK_INTERVAL == 0) {
                 pruneOverflow(dir(context))
             }
+        }
+    }
+
+    private fun writeBinaryFile(target: File, vector: FloatArray) {
+        val buffer = ByteBuffer.allocate(8 + vector.size * 4).order(ByteOrder.BIG_ENDIAN)
+        buffer.put(MAGIC)
+        buffer.putInt(vector.size)
+        for (v in vector) {
+            buffer.putFloat(v)
+        }
+        target.writeBytes(buffer.array())
+    }
+
+    private fun touchMtimeThrottled(file: File) {
+        val now = System.currentTimeMillis()
+        if (now - file.lastModified() >= LRU_TOUCH_INTERVAL_MS) {
+            file.setLastModified(now)
         }
     }
 
@@ -90,6 +147,16 @@ object VectorStoreCache {
             bytes[1] == MAGIC[1] &&
             bytes[2] == MAGIC[2] &&
             bytes[3] == MAGIC[3]
+
+    private fun hasBinaryHeader(file: File): Boolean = runCatching {
+        if (file.length() < 8L) return@runCatching false
+        val header = ByteArray(4)
+        file.inputStream().use { it.read(header) == 4 } &&
+            header[0] == MAGIC[0] &&
+            header[1] == MAGIC[1] &&
+            header[2] == MAGIC[2] &&
+            header[3] == MAGIC[3]
+    }.getOrDefault(false)
 
     private fun decodeBinary(bytes: ByteArray): FloatArray? {
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
@@ -101,9 +168,25 @@ object VectorStoreCache {
 
     private fun pruneOverflow(cacheDir: File) {
         val files = cacheDir.listFiles { f -> f.isFile && f.name.endsWith(".vec") } ?: return
-        val excess = files.size - MAX_CACHE_FILES
+        val now = System.currentTimeMillis()
+        val remaining = mutableListOf<File>()
+        for (f in files) {
+            val isCurrentSchema = f.name.startsWith(CURRENT_SCHEMA_PREFIX)
+            val isStaleLegacy = !isCurrentSchema &&
+                (!hasBinaryHeader(f) || now - f.lastModified() >= LEGACY_UNPREFIXED_TTL_MS)
+            if (isStaleLegacy) {
+                f.delete()
+            } else {
+                remaining.add(f)
+            }
+        }
+        val excess = remaining.size - MAX_CACHE_FILES
         if (excess <= 0) return
-        files.sortedBy { it.lastModified() }
+        // 优先淘汰未带当前 schema 前缀的遗留缓存，其次按真实 LRU（最近访问时间最旧）淘汰
+        remaining.sortedWith(
+            compareBy<File> { it.name.startsWith(CURRENT_SCHEMA_PREFIX) }
+                .thenBy { it.lastModified() }
+        )
             .take(excess)
             .forEach { it.delete() }
     }

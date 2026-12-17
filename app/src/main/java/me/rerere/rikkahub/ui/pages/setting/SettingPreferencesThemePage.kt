@@ -58,7 +58,7 @@ fun SettingPreferencesThemePage(vm: SettingVM = koinViewModel()) {
     Scaffold(
         topBar = {
             LargeFlexibleTopAppBar(
-                title = { Text("外观与主题") },
+                title = { Text(stringResource(R.string.kairos_i18n_theme_title)) },
                 navigationIcon = { BackButton() },
                 scrollBehavior = scrollBehavior,
                 colors = CustomColors.topBarColors,
@@ -74,7 +74,7 @@ fun SettingPreferencesThemePage(vm: SettingVM = koinViewModel()) {
         ) {
             item(key = "color_and_theme") {
                 CardGroup(
-                    title = { Text("色彩与主题") },
+                    title = { Text(stringResource(R.string.kairos_i18n_theme_section_color)) },
                 ) {
                     formItem(
                         headlineContent = { Text(stringResource(R.string.setting_page_color_mode)) },
@@ -111,7 +111,7 @@ fun SettingPreferencesThemePage(vm: SettingVM = koinViewModel()) {
                     if (!settings.dynamicColor) {
                         formItem(
                             headlineContent = { Text(stringResource(R.string.setting_theme_page_preset_themes)) },
-                            supportingContent = { Text("点选预设配色即时生效，无需钻多层子菜单") },
+                            supportingContent = { Text(stringResource(R.string.kairos_i18n_theme_preset_desc)) },
                         ) {
                             PresetThemeButtonGroup(
                                 themeId = settings.themeId,
@@ -124,10 +124,21 @@ fun SettingPreferencesThemePage(vm: SettingVM = koinViewModel()) {
                     }
                     item(
                         onClick = { navController.navigate(Screen.SettingTheme) },
-                        headlineContent = { Text("自定义主题管理") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_theme_custom_manage_title)) },
                         supportingContent = {
                             val count = settings.customThemes.size
-                            Text(if (count > 0) "已保存 $count 套自定义 HSL 主题，支持导入与导出" else "创建、导入或导出自定义配色方案")
+                            val base = if (count > 0) {
+                                stringResource(R.string.kairos_i18n_theme_custom_manage_count, count)
+                            } else {
+                                stringResource(R.string.kairos_i18n_theme_custom_manage_empty)
+                            }
+                            Text(
+                                if (settings.dynamicColor) {
+                                    stringResource(R.string.kairos_i18n_theme_custom_manage_dynamic_hint, base)
+                                } else {
+                                    base
+                                }
+                            )
                         },
                         trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
                     )
@@ -136,7 +147,7 @@ fun SettingPreferencesThemePage(vm: SettingVM = koinViewModel()) {
 
             item(key = "visual_effects") {
                 CardGroup(
-                    title = { Text("光影与过场动效") },
+                    title = { Text(stringResource(R.string.kairos_i18n_theme_section_effects)) },
                 ) {
                     switchItem(
                         checked = displaySetting.enableBlurEffect,
@@ -179,8 +190,8 @@ fun SettingPreferencesThemePage(vm: SettingVM = koinViewModel()) {
                                 it.copy(displaySetting = it.displaySetting.copy(enablePhaseTransitionAnimation = enabled))
                             }
                         },
-                        headlineContent = { Text("Chronos ⇄ Kairos 双弧切屏动效") },
-                        supportingContent = { Text("在角色剧场与 Agent 工坊之间切换时播放 3D AGSL 能量过场；关闭后瞬间直切") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_theme_phase_transition_title)) },
+                        supportingContent = { Text(stringResource(R.string.kairos_i18n_theme_phase_transition_desc)) },
                     )
                 }
             }

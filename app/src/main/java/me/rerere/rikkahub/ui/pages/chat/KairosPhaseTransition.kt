@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -19,7 +20,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,18 +46,30 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,8 +83,11 @@ import kotlin.math.pow
 
 private val KairosObsidian = Color(0xFF040507)
 private val KairosWarmGold = Color(0xFFF6D28B)
+private val KairosWarmGoldPeak = Color(0xFFFFF4DC)
 private val KairosPlatinumBlue = Color(0xFFB4D2FF)
-private val KairosMetalMid = Color(0xFF3E4049)
+private val KairosPlatinumBluePeak = Color(0xFFEAF4FF)
+private val KairosWarmGoldLight = Color(0xFF9A6700)
+private val KairosPlatinumBlueLight = Color(0xFF1D56B8)
 
 private const val KAIROS_PHASE_DURATION_SEC = 1.38f
 private const val KAIROS_PHASE_COMMIT_SEC = 0.64f
@@ -494,7 +510,6 @@ object KairosPhaseTransitionController {
         onCommit: () -> Unit,
     ) {
         if (_active.value != null) {
-            onCommit()
             return
         }
         _active.value = KairosPhaseTransitionRequest(
@@ -513,28 +528,39 @@ object KairosPhaseTransitionController {
 }
 
 /**
- * 紧贴在角色头像（或工坊详情按钮）正左侧的精致 34dp「Chronos / Kairos 双弧药丸切换钮」：
- * - 严格保持 Logo 真实左右物理朝向，绝不颠倒：
- *   - 角色剧场（Chronos）时：左弧亮暖金，右弧沉静，按钮右侧提示「KAIROS」
- *   - Agent 工坊（Kairos）时：右弧亮铂蓝，左弧沉静，按钮右侧提示「CHRONOS」
- * - 点击即触发机械震感 + 1.38s AGSL 120Hz 左右弧能量跨奇点交接跃迁
+ * 紧贴在角色头像（或工坊详情按钮）正左侧的精致 32dp「Chronos / Kairos 双弧流光胶囊切换钮」：
+ * - 周边灯光严格统一至目标相位色温（切往 KAIROS 为纯正铂蓝扫光，切往 CHRONOS 为纯正香槟暖金扫光），
+ *   通过圆角周缘 360° 丝滑巡游扫光 + 克制外溢氛围柔光呈现高级质感，绝不冷暖硬撞割裂；
+ * - 左侧微缩双弧图腾保留清晰双弧几何本体，去过曝白斑与边缘硬切；
+ * - 点击即触发机械震感 + 1.38s AGSL 120Hz 左右弧能量跨奇点交接跃迁。
  */
 @Composable
 fun KairosPhaseMedallionButton(
     isWorkshopMode: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
     val haptic = LocalHapticFeedback.current
-    val infinite = rememberInfiniteTransition(label = "kairos_medallion_pulse")
+    val infinite = rememberInfiniteTransition(label = "kairos_medallion_lights")
     val pulse by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 3000, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "pulse",
+    )
+    val sweepPhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "sweep_phase",
     )
 
     // 0f = 左弧（Chronos）亮暖金，1f = 右弧（Kairos）亮铂蓝
@@ -553,49 +579,31 @@ fun KairosPhaseMedallionButton(
         animationSpec = tween(320),
         label = "target_color",
     )
+    val targetPeak by animateColorAsState(
+        targetValue = if (isWorkshopMode) KairosWarmGoldPeak else KairosPlatinumBluePeak,
+        animationSpec = tween(320),
+        label = "target_peak",
+    )
     val targetLabel = if (isWorkshopMode) "CHRONOS" else "KAIROS"
+    val accessibilityLabel = if (isWorkshopMode) "切回 Chronos 剧场" else "切入 Kairos 工坊"
 
-    Row(
-        modifier = modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(17.dp))
-            .background(KairosObsidian.copy(alpha = 0.94f))
-            .border(
-                width = 1.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        activeColor.copy(alpha = 0.55f + 0.25f * pulse),
-                        KairosMetalMid.copy(alpha = 0.35f),
-                        targetColor.copy(alpha = 0.35f + 0.20f * (1f - pulse)),
-                    )
-                ),
-                shape = RoundedCornerShape(17.dp),
-            )
-            .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onClick()
-            }
-            .padding(start = 5.dp, end = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        // 微缩双弧图腾：严格保持真实朝向，剧场时左弧亮暖金、工坊时右弧亮铂蓝！
+    val emblem: @Composable (Modifier) -> Unit = { emblemModifier ->
+        // 微缩双弧图腾：保留清晰双弧本体，去过曝白斑与边缘硬切
         Box(
-            modifier = Modifier
-                .size(22.dp)
+            modifier = emblemModifier
                 .clip(CircleShape)
                 .background(KairosObsidian),
             contentAlignment = Alignment.Center,
         ) {
             Image(
                 painter = painterResource(id = R.drawable.kairos_splash_arcs),
-                contentDescription = if (isWorkshopMode) "切回 Chronos 剧场" else "切入 Kairos 工坊",
+                contentDescription = accessibilityLabel,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = 1.22f
-                        scaleY = 1.22f
+                        scaleX = 1.12f
+                        scaleY = 1.12f
                     },
             )
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -603,17 +611,17 @@ fun KairosPhaseMedallionButton(
                 val c = center
                 val w = size.width
                 val h = size.height
-                val dx = h * 0.254f
+                val dx = h * 0.24f
 
-                // 压暗非激活半侧、点亮激活半侧弧光（左=Chronos暖金，右=Kairos铂蓝）
-                val dimLeft = 0.58f * litSide
-                val dimRight = 0.58f * (1f - litSide)
+                // 克制压暗非激活半侧（保留双弧可见度，主次分明）
+                val dimLeft = 0.42f * litSide
+                val dimRight = 0.42f * (1f - litSide)
                 if (dimLeft > 0.02f) {
                     drawRect(
                         brush = Brush.horizontalGradient(
                             colors = listOf(KairosObsidian.copy(alpha = dimLeft), Color.Transparent),
                             startX = 0f,
-                            endX = w * 0.56f,
+                            endX = w * 0.54f,
                         )
                     )
                 }
@@ -621,54 +629,55 @@ fun KairosPhaseMedallionButton(
                     drawRect(
                         brush = Brush.horizontalGradient(
                             colors = listOf(Color.Transparent, KairosObsidian.copy(alpha = dimRight)),
-                            startX = w * 0.44f,
+                            startX = w * 0.46f,
                             endX = w,
                         )
                     )
                 }
 
-                // 激活侧专属边缘辉光：剧场在左侧亮暖金，工坊在右侧亮铂蓝
+                // 柔和内敛的激活侧微光（半径收在圆内，不撞边界硬切）
                 val litCenter = Offset(
-                    x = w * (0.24f + 0.52f * litSide),
-                    y = h * (0.46f + 0.08f * litSide),
+                    x = w * (0.30f + 0.40f * litSide),
+                    y = h * (0.48f + 0.04f * litSide),
                 )
+                val innerR = size.minDimension * 0.40f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            activeColor.copy(alpha = 0.50f + 0.20f * pulse),
+                            activeColor.copy(alpha = 0.18f + 0.10f * pulse),
                             Color.Transparent,
                         ),
                         center = litCenter,
-                        radius = size.minDimension * 0.55f,
+                        radius = innerR,
                     ),
-                    radius = size.minDimension * 0.55f,
+                    radius = innerR,
                     center = litCenter,
                 )
 
-                // 中央 62° 切线与奇点核心
+                // 精致纤细的 62° 切线与克制奇点微光
                 drawLine(
                     brush = Brush.linearGradient(
                         colors = listOf(
                             Color.Transparent,
-                            activeColor.copy(alpha = 0.65f + 0.22f * pulse),
-                            Color.White.copy(alpha = 0.92f),
-                            activeColor.copy(alpha = 0.65f + 0.22f * pulse),
+                            activeColor.copy(alpha = 0.36f + 0.16f * pulse),
+                            Color.White.copy(alpha = 0.62f),
+                            activeColor.copy(alpha = 0.36f + 0.16f * pulse),
                             Color.Transparent,
                         ),
-                        start = Offset(c.x + dx, 0f),
-                        end = Offset(c.x - dx, h),
+                        start = Offset(c.x + dx, h * 0.08f),
+                        end = Offset(c.x - dx, h * 0.92f),
                     ),
-                    start = Offset(c.x + dx, 0f),
-                    end = Offset(c.x - dx, h),
-                    strokeWidth = 0.85.dp.toPx(),
+                    start = Offset(c.x + dx, h * 0.08f),
+                    end = Offset(c.x - dx, h * 0.92f),
+                    strokeWidth = 0.65.dp.toPx(),
                     cap = StrokeCap.Round,
                 )
-                val glowR = size.minDimension * (0.20f + 0.05f * pulse)
+                val glowR = size.minDimension * (0.12f + 0.025f * pulse)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.96f),
-                            activeColor.copy(alpha = 0.55f + 0.18f * pulse),
+                            Color.White.copy(alpha = 0.72f),
+                            activeColor.copy(alpha = 0.28f + 0.12f * pulse),
                             Color.Transparent,
                         ),
                         center = c,
@@ -679,13 +688,142 @@ fun KairosPhaseMedallionButton(
                 )
             }
         }
+    }
+
+    // 统一色温的圆角周缘等速扫光 + 克制外溢柔光（按真实周长 PathMeasure 推进，绝不变形歪框、零接缝）
+    val pillPath = remember { Path() }
+    val segmentPath = remember { Path() }
+    val pathMeasure = remember { PathMeasure() }
+
+    val glowBorderModifier = Modifier.drawBehind {
+        if (size.width <= 2f || size.height <= 2f) return@drawBehind
+        val halfBorder = 0.6.dp.toPx()
+        val r = (size.height / 2f - halfBorder).coerceAtLeast(1f)
+        val cr = CornerRadius(r, r)
+
+        pillPath.reset()
+        pillPath.addRoundRect(
+            RoundRect(
+                left = halfBorder,
+                top = halfBorder,
+                right = size.width - halfBorder,
+                bottom = size.height - halfBorder,
+                cornerRadius = cr,
+            )
+        )
+        pathMeasure.setPath(pillPath, forceClosed = true)
+        val totalLen = pathMeasure.length
+        if (totalLen <= 1f) return@drawBehind
+
+        // 1. 基础暗金属细轮廓（克制低调，定住黑曜石胶囊精致边线）
+        drawPath(
+            path = pillPath,
+            color = targetColor.copy(alpha = if (isLightSurface) 0.30f else 0.22f),
+            style = Stroke(width = 0.8.dp.toPx()),
+        )
+
+        // 2. 沿真实周长等速推进的外溢氛围微光（仅在扫光经过的弧段自然晕开一层柔焦光雾）
+        val auraSteps = 10
+        val auraSpan = 0.30f // 占周长 30%
+        val auraStart = sweepPhase - auraSpan * 0.68f
+        val auraMaxAlpha = if (isLightSurface) 0.14f else 0.20f
+        val auraStroke = Stroke(width = 4.2.dp.toPx(), cap = StrokeCap.Round)
+        for (i in 0 until auraSteps) {
+            val u0 = i.toFloat() / auraSteps
+            val u1 = (i + 1).toFloat() / auraSteps
+            val uMid = (u0 + u1) * 0.5f
+            // 彗星形权重：拖尾平滑、头部 0.72 处最亮后迅速收柔
+            val intensity = cometEnvelope(uMid)
+            if (intensity <= 0.01f) continue
+            drawWrappedSegment(
+                measure = pathMeasure,
+                totalLen = totalLen,
+                normStart = auraStart + u0 * auraSpan,
+                normEnd = auraStart + u1 * auraSpan + 0.004f,
+                dst = segmentPath,
+                color = targetColor.copy(alpha = auraMaxAlpha * intensity),
+                style = auraStroke,
+            )
+        }
+
+        // 3. 沿胶囊圆角边线丝滑巡游的抛光流光芯（前短后长彗星尾，色温纯正不撞色）
+        val coreSteps = 14
+        val coreSpan = 0.28f
+        val coreStart = sweepPhase - coreSpan * 0.72f
+        val coreStroke = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round)
+        for (i in 0 until coreSteps) {
+            val u0 = i.toFloat() / coreSteps
+            val u1 = (i + 1).toFloat() / coreSteps
+            val uMid = (u0 + u1) * 0.5f
+            val intensity = cometEnvelope(uMid)
+            if (intensity <= 0.01f) continue
+            val segColor = lerp(
+                start = targetColor,
+                stop = targetPeak,
+                fraction = ((intensity - 0.55f) / 0.45f).coerceIn(0f, 1f),
+            ).copy(alpha = (0.94f * intensity).coerceIn(0f, 1f))
+            drawWrappedSegment(
+                measure = pathMeasure,
+                totalLen = totalLen,
+                normStart = coreStart + u0 * coreSpan,
+                normEnd = coreStart + u1 * coreSpan + 0.004f,
+                dst = segmentPath,
+                color = segColor,
+                style = coreStroke,
+            )
+        }
+    }
+
+    if (compact) {
+        Box(
+            modifier = modifier
+                .size(34.dp)
+                .then(glowBorderModifier)
+                .semantics { contentDescription = accessibilityLabel }
+                .clip(CircleShape)
+                .background(KairosObsidian.copy(alpha = 0.95f))
+                .clickable {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onClick()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            emblem(Modifier.size(24.dp))
+        }
+        return
+    }
+
+    val pillShape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = modifier
+            .height(32.dp)
+            .then(glowBorderModifier)
+            .semantics { contentDescription = accessibilityLabel }
+            .clip(pillShape)
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(
+                        KairosObsidian.copy(alpha = 0.96f),
+                        Color(0xFF0D0F14).copy(alpha = 0.95f),
+                    )
+                )
+            )
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onClick()
+            }
+            .padding(start = 4.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        emblem(Modifier.size(20.dp))
         Text(
             text = targetLabel,
-            color = targetColor,
-            fontSize = 10.sp,
+            color = targetColor.copy(alpha = 0.94f),
+            fontSize = 9.5.sp,
             fontWeight = FontWeight.Medium,
             fontFamily = FontFamily.Monospace,
-            letterSpacing = 0.8.sp,
+            letterSpacing = 0.55.sp,
             maxLines = 1,
         )
     }
@@ -693,8 +831,10 @@ fun KairosPhaseMedallionButton(
 
 /**
  * 抽屉顶部瑞士腕表级相位眉标：
- * - 左亮暖金 = CHRONOS · 剧场；右亮铂蓝 = KAIROS · 工坊
- * - 点击同样支持直接触发相位跃迁
+ * - CHRONOS（暖金）与 KAIROS（铂蓝）双模式均具备完整对称的动态流光导光条与呼吸圆点；
+ * - 流光首尾平滑衰减至透明，绝不被 Clamp 拖成死实心条；
+ * - 自动适配深色/浅色主题高对比度配色，触控高度 >= 40dp；
+ * - 点击同样支持直接触发相位跃迁。
  */
 @Composable
 fun KairosPhaseHeaderStrip(
@@ -702,29 +842,65 @@ fun KairosPhaseHeaderStrip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isLightSurface = MaterialTheme.colorScheme.surface.luminance() > 0.5f
+    val warmGold = if (isLightSurface) KairosWarmGoldLight else KairosWarmGold
+    val platinumBlue = if (isLightSurface) KairosPlatinumBlueLight else KairosPlatinumBlue
+
     val infinite = rememberInfiniteTransition(label = "kairos_header_strip")
-    val shift by infinite.animateFloat(
-        initialValue = -0.25f,
-        targetValue = 1.25f,
+    // 工坊 3.0s 利落巡游，剧场 3.8s 温润漫游
+    val workshopShift by infinite.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = LinearEasing),
+            animation = tween(durationMillis = 3000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "slash_shift",
+        label = "workshop_shift",
     )
+    val theaterShift by infinite.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "theater_shift",
+    )
+    val dotPulse by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "dot_pulse",
+    )
+
+    val shift = if (isWorkshopMode) workshopShift else theaterShift
     val accent by animateColorAsState(
-        targetValue = if (isWorkshopMode) KairosPlatinumBlue else KairosWarmGold,
+        targetValue = if (isWorkshopMode) platinumBlue else warmGold,
         animationSpec = tween(320),
         label = "header_accent",
+    )
+    val beamPeak by animateColorAsState(
+        targetValue = when {
+            isWorkshopMode && isLightSurface -> Color(0xFF0E3D91)
+            isWorkshopMode -> KairosPlatinumBluePeak
+            isLightSurface -> Color(0xFF6B4200)
+            else -> KairosWarmGoldPeak
+        },
+        animationSpec = tween(320),
+        label = "header_beam_peak",
     )
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -733,63 +909,109 @@ fun KairosPhaseHeaderStrip(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Box(
-                    modifier = Modifier
-                        .size(5.dp)
-                        .clip(CircleShape)
-                        .background(accent),
-                )
+                    modifier = Modifier.size(10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = (if (isLightSurface) 0.14f else 0.18f) + 0.16f * dotPulse)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.85f + 0.15f * dotPulse)),
+                    )
+                }
                 Text(
                     text = if (isWorkshopMode) "K A I R O S" else "C H R O N O S",
-                    color = accent.copy(alpha = 0.92f),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
+                    color = accent.copy(alpha = if (isLightSurface) 1f else 0.92f),
+                    fontSize = 10.5.sp,
+                    fontWeight = if (isLightSurface) FontWeight.SemiBold else FontWeight.Medium,
                     fontFamily = FontFamily.Monospace,
                     letterSpacing = 2.4.sp,
                 )
             }
             Text(
                 text = if (isWorkshopMode) "工坊 · Agent" else "剧场 · 角色",
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (isLightSurface) 0.85f else 0.72f),
+                fontSize = 10.5.sp,
                 letterSpacing = 0.6.sp,
             )
         }
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isWorkshopMode) 1.6.dp else 1.dp)
-                .clip(CircleShape),
+                .height(4.dp),
         ) {
-            if (isWorkshopMode) {
-                // 右侧亮铂蓝流光线
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            KairosMetalMid.copy(alpha = 0.25f),
-                            KairosPlatinumBlue.copy(alpha = 0.85f),
-                            Color.White.copy(alpha = 0.92f),
-                            KairosPlatinumBlue.copy(alpha = 0.85f),
-                        ),
-                        startX = size.width * (shift - 0.35f),
-                        endX = size.width * (shift + 0.55f),
-                    )
-                )
-            } else {
-                // 左侧亮暖金发丝线
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            KairosWarmGold.copy(alpha = 0.52f),
-                            KairosWarmGold.copy(alpha = 0.18f),
-                            Color.Transparent,
-                        )
-                    )
-                )
-            }
+            if (size.width <= 1f) return@Canvas
+            val beamStart = size.width * (shift - 0.34f)
+            val beamEnd = size.width * (shift + 0.34f)
+            val trackH = 1.2.dp.toPx()
+            val trackTop = (size.height - trackH) / 2f
+            val coreH = 1.6.dp.toPx()
+            val coreTop = (size.height - coreH) / 2f
+
+            // 1. 底层精密金属微光轨（两端轻衰减）
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        accent.copy(alpha = if (isLightSurface) 0.10f else 0.06f),
+                        accent.copy(alpha = if (isLightSurface) 0.24f else 0.18f),
+                        accent.copy(alpha = if (isLightSurface) 0.24f else 0.18f),
+                        accent.copy(alpha = if (isLightSurface) 0.10f else 0.06f),
+                    ),
+                    startX = 0f,
+                    endX = size.width,
+                ),
+                topLeft = Offset(0f, trackTop),
+                size = Size(size.width, trackH),
+                cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+            )
+
+            // 2. 上下柔焦漫反射光晕（首尾严格收进 Transparent，绝无 Clamp 拖尾）
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        accent.copy(alpha = if (isLightSurface) 0.10f else 0.14f),
+                        accent.copy(alpha = if (isLightSurface) 0.20f else 0.28f),
+                        accent.copy(alpha = if (isLightSurface) 0.10f else 0.14f),
+                        Color.Transparent,
+                    ),
+                    startX = beamStart,
+                    endX = beamEnd,
+                ),
+                topLeft = Offset(0f, 0f),
+                size = Size(size.width, size.height),
+                cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+            )
+
+            // 3. 居中高密度流光芯（CHRONOS 暖金与 KAIROS 铂蓝对称流动）
+            val midAlpha = if (isLightSurface) 0.78f else 0.86f
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        accent.copy(alpha = 0.24f),
+                        accent.copy(alpha = midAlpha),
+                        beamPeak.copy(alpha = 0.96f),
+                        accent.copy(alpha = midAlpha),
+                        accent.copy(alpha = 0.24f),
+                        Color.Transparent,
+                    ),
+                    startX = beamStart,
+                    endX = beamEnd,
+                ),
+                topLeft = Offset(0f, coreTop),
+                size = Size(size.width, coreH),
+                cornerRadius = CornerRadius(coreH / 2f, coreH / 2f),
+            )
         }
     }
 }
@@ -825,32 +1047,38 @@ fun KairosPhaseTransitionHost() {
     }
 
     val request by KairosPhaseTransitionController.active.collectAsState()
+    BackHandler(enabled = request != null) {
+        // 动画期间吞掉返回键，避免误退或打断遮罩提交
+    }
     val current = request ?: return
 
     val timeline = remember(current.id) { Animatable(0f) }
 
     LaunchedEffect(current.id) {
-        var committed = false
-        withFrameNanos {}
-        timeline.animateTo(
-            targetValue = KAIROS_PHASE_COMMIT_SEC,
-            animationSpec = tween(
-                durationMillis = (KAIROS_PHASE_COMMIT_SEC * 1000f).toInt(),
-                easing = LinearEasing,
-            ),
-        )
-        if (!committed) {
-            committed = true
-            current.onCommit()
+        try {
+            var committed = false
+            withFrameNanos {}
+            timeline.animateTo(
+                targetValue = KAIROS_PHASE_COMMIT_SEC,
+                animationSpec = tween(
+                    durationMillis = (KAIROS_PHASE_COMMIT_SEC * 1000f).toInt(),
+                    easing = LinearEasing,
+                ),
+            )
+            if (!committed) {
+                committed = true
+                current.onCommit()
+            }
+            timeline.animateTo(
+                targetValue = KAIROS_PHASE_DURATION_SEC,
+                animationSpec = tween(
+                    durationMillis = ((KAIROS_PHASE_DURATION_SEC - KAIROS_PHASE_COMMIT_SEC) * 1000f).toInt(),
+                    easing = LinearEasing,
+                ),
+            )
+        } finally {
+            KairosPhaseTransitionController.clear(current.id)
         }
-        timeline.animateTo(
-            targetValue = KAIROS_PHASE_DURATION_SEC,
-            animationSpec = tween(
-                durationMillis = ((KAIROS_PHASE_DURATION_SEC - KAIROS_PHASE_COMMIT_SEC) * 1000f).toInt(),
-                easing = LinearEasing,
-            ),
-        )
-        KairosPhaseTransitionController.clear(current.id)
     }
 
     val tSec = timeline.value
@@ -943,7 +1171,17 @@ private fun KairosPhaseLegacyFallback(
         1.07f + 0.16f * dt + 12f * u.pow(3.2f)
     }
     val dir = if (toWorkshop) 1f else -1f
-    val yaw = dir * 24f * (1f - phaseEaseOutCubic((tSec - 0.36f) / 0.44f))
+    val unfold = phaseEaseOutCubic((tSec - 0.36f) / 0.44f)
+    val yaw = dir * 24f * (1f - unfold)
+    // 从旧弧侧略偏置平滑滑移至新弧侧再归中，强化左右物理方向感
+    val shiftPhase = phaseSmoothstep(0.18f, 0.78f, tSec)
+    val shiftOffsetDp = dir * (-18f + 36f * shiftPhase) * (1f - phaseSmoothstep(0.76f, 1.02f, tSec))
+
+    val sourceColor = if (toWorkshop) KairosWarmGold else KairosPlatinumBlue
+    val targetColor = if (toWorkshop) KairosPlatinumBlue else KairosWarmGold
+    val sourceGlow = (1f - phaseSmoothstep(0.24f, 0.56f, tSec)) * overlayAlpha
+    val targetGlow = phaseSmoothstep(0.42f, 0.72f, tSec) * (1f - phaseSmoothstep(0.96f, 1.30f, tSec)) * overlayAlpha
+    val slashPulse = phaseSmoothstep(0.40f, 0.52f, tSec) * (1f - phaseSmoothstep(0.86f, 1.18f, tSec)) * overlayAlpha
 
     Box(
         modifier = Modifier
@@ -951,6 +1189,82 @@ private fun KairosPhaseLegacyFallback(
             .background(Color.Black.copy(alpha = overlayAlpha)),
         contentAlignment = Alignment.Center,
     ) {
+        // 左右弧冷暖色温渐变光晕（左暖金 Chronos ↔ 右铂蓝 Kairos）
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            if (size.minDimension <= 1f) return@Canvas
+            val minDim = size.minDimension
+            val sourceX = if (toWorkshop) size.width * 0.28f else size.width * 0.72f
+            val targetX = if (toWorkshop) size.width * 0.72f else size.width * 0.28f
+            val cy = size.height * 0.485f
+
+            if (sourceGlow > 0.01f) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            sourceColor.copy(alpha = 0.34f * sourceGlow),
+                            sourceColor.copy(alpha = 0.10f * sourceGlow),
+                            Color.Transparent,
+                        ),
+                        center = Offset(sourceX, cy),
+                        radius = minDim * 0.62f,
+                    ),
+                    radius = minDim * 0.62f,
+                    center = Offset(sourceX, cy),
+                )
+            }
+
+            if (targetGlow > 0.01f) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            targetColor.copy(alpha = 0.42f * targetGlow),
+                            targetColor.copy(alpha = 0.14f * targetGlow),
+                            Color.Transparent,
+                        ),
+                        center = Offset(targetX, cy),
+                        radius = minDim * 0.68f,
+                    ),
+                    radius = minDim * 0.68f,
+                    center = Offset(targetX, cy),
+                )
+            }
+
+            if (slashPulse > 0.01f) {
+                val dx = size.height * 0.254f
+                val centerPt = Offset(size.width * 0.5f, cy)
+                drawLine(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            targetColor.copy(alpha = 0.72f * slashPulse),
+                            Color.White.copy(alpha = 0.90f * slashPulse),
+                            targetColor.copy(alpha = 0.72f * slashPulse),
+                            Color.Transparent,
+                        ),
+                        start = Offset(centerPt.x + dx, 0f),
+                        end = Offset(centerPt.x - dx, size.height),
+                    ),
+                    start = Offset(centerPt.x + dx, 0f),
+                    end = Offset(centerPt.x - dx, size.height),
+                    strokeWidth = (2.2f * density).coerceAtLeast(2f),
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.85f * slashPulse),
+                            targetColor.copy(alpha = 0.45f * slashPulse),
+                            Color.Transparent,
+                        ),
+                        center = centerPt,
+                        radius = minDim * 0.18f,
+                    ),
+                    radius = minDim * 0.18f,
+                    center = centerPt,
+                )
+            }
+        }
+
         Image(
             painter = painterResource(id = R.drawable.kairos_splash_arcs),
             contentDescription = null,
@@ -962,8 +1276,58 @@ private fun KairosPhaseLegacyFallback(
                     scaleX = scale
                     scaleY = scale
                     rotationY = yaw
+                    translationX = shiftOffsetDp.dp.toPx()
                     cameraDistance = 14f * density
                 },
         )
+    }
+}
+
+/**
+ * 彗星形光带强度包络（u ∈ [0, 1]）：
+ * - 尾端 [0, 0.72] 呈柔和二次方爬升，头部 [0.72, 1] 流畅衰减至 0，呈现前短后长的丝滑扫光质感。
+ */
+private fun cometEnvelope(u: Float): Float {
+    val x = u.coerceIn(0f, 1f)
+    val peak = 0.72f
+    return if (x <= peak) {
+        val t = x / peak
+        t * t * (3f - 2f * t) * t
+    } else {
+        val t = (1f - x) / (1f - peak)
+        t * t * (3f - 2f * t)
+    }
+}
+
+/**
+ * 沿闭合路径按归一化周长区间 `[normStart, normEnd]` 无缝绘制一段弧长，跨 0/1 接缝自动折返。
+ */
+private fun DrawScope.drawWrappedSegment(
+    measure: PathMeasure,
+    totalLen: Float,
+    normStart: Float,
+    normEnd: Float,
+    dst: Path,
+    color: Color,
+    style: Stroke,
+) {
+    val span = (normEnd - normStart).coerceIn(0f, 1f)
+    if (span <= 0f) return
+    val s = ((normStart % 1f) + 1f) % 1f
+    val e = s + span
+    if (e <= 1f) {
+        dst.reset()
+        measure.getSegment(s * totalLen, e * totalLen, dst, true)
+        drawPath(path = dst, color = color, style = style)
+    } else {
+        dst.reset()
+        measure.getSegment(s * totalLen, totalLen, dst, true)
+        drawPath(path = dst, color = color, style = style)
+        val rem = (e - 1f) * totalLen
+        if (rem > 0.5f) {
+            dst.reset()
+            measure.getSegment(0f, rem, dst, true)
+            drawPath(path = dst, color = color, style = style)
+        }
     }
 }

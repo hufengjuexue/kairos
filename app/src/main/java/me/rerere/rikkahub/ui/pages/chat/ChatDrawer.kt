@@ -429,48 +429,56 @@ fun ChatDrawerContent(
         .ifBlank { stringResource(R.string.assistant_page_default_assistant) }
     val currentWorkshopName = effectiveWorkspace?.name
         ?: stringResource(R.string.home_page_tab_workshop)
+    var isPhaseJumping by remember { mutableStateOf(false) }
     val triggerPhaseJump: () -> Unit = {
-        val toWorkshop = drawerMode != DrawerMode.WORKSHOP
-        val animatePhase = settings.displaySetting.enablePhaseTransitionAnimation
-        scope.launch {
-            if (toWorkshop) {
-                val (wsId, targetChatId) = drawerVm.resolveWorkshopJumpTarget()
-                val commitAction = {
-                    drawerMode = DrawerMode.WORKSHOP
-                    onCloseDrawer()
-                    navigateToChatPage(
-                        navigator = navController,
-                        chatId = targetChatId,
-                        workspaceId = wsId,
-                    )
-                }
-                if (animatePhase) {
-                    KairosPhaseTransitionController.trigger(
-                        toWorkshop = true,
-                        subtitle = "Agent 工坊 · $currentWorkshopName",
-                        onCommit = commitAction,
-                    )
-                } else {
-                    commitAction()
-                }
-            } else {
-                val targetChatId = drawerVm.resolveCharacterJumpTarget()
-                val commitAction = {
-                    drawerMode = DrawerMode.CHARACTER
-                    onCloseDrawer()
-                    navigateToChatPage(
-                        navigator = navController,
-                        chatId = targetChatId,
-                    )
-                }
-                if (animatePhase) {
-                    KairosPhaseTransitionController.trigger(
-                        toWorkshop = false,
-                        subtitle = "角色剧场 · $currentAssistantName",
-                        onCommit = commitAction,
-                    )
-                } else {
-                    commitAction()
+        if (!isPhaseJumping && KairosPhaseTransitionController.active.value == null) {
+            isPhaseJumping = true
+            val toWorkshop = drawerMode != DrawerMode.WORKSHOP
+            val animatePhase = settings.displaySetting.enablePhaseTransitionAnimation
+            scope.launch {
+                try {
+                    if (toWorkshop) {
+                        val (wsId, targetChatId) = drawerVm.resolveWorkshopJumpTarget()
+                        val commitAction = {
+                            drawerMode = DrawerMode.WORKSHOP
+                            onCloseDrawer()
+                            navigateToChatPage(
+                                navigator = navController,
+                                chatId = targetChatId,
+                                workspaceId = wsId,
+                            )
+                        }
+                        if (animatePhase) {
+                            KairosPhaseTransitionController.trigger(
+                                toWorkshop = true,
+                                subtitle = "Agent 工坊 · $currentWorkshopName",
+                                onCommit = commitAction,
+                            )
+                        } else {
+                            commitAction()
+                        }
+                    } else {
+                        val targetChatId = drawerVm.resolveCharacterJumpTarget()
+                        val commitAction = {
+                            drawerMode = DrawerMode.CHARACTER
+                            onCloseDrawer()
+                            navigateToChatPage(
+                                navigator = navController,
+                                chatId = targetChatId,
+                            )
+                        }
+                        if (animatePhase) {
+                            KairosPhaseTransitionController.trigger(
+                                toWorkshop = false,
+                                subtitle = "角色剧场 · $currentAssistantName",
+                                onCommit = commitAction,
+                            )
+                        } else {
+                            commitAction()
+                        }
+                    }
+                } finally {
+                    isPhaseJumping = false
                 }
             }
         }
@@ -513,6 +521,7 @@ fun ChatDrawerContent(
                             vm.deleteConversation(it).join()
                             conversations.refresh()
                             if (it.id == current.id) {
+                                onCloseDrawer()
                                 navigateToChatPage(navController)
                             }
                         }
@@ -575,15 +584,20 @@ fun ChatDrawerContent(
                         renameWorkspaceTitle = conv.title
                     },
                     onDelete = { conv ->
-                        drawerVm.deleteWorkspaceConversation(conv)
-                        if (conv.id == current.id) {
-                            val wsId = conv.workspaceId ?: effectiveWorkspace?.id
-                            if (wsId != null) {
-                                navigateToChatPage(
-                                    navigator = navController,
-                                    chatId = Uuid.random(),
-                                    workspaceId = wsId,
-                                )
+                        scope.launch {
+                            drawerVm.deleteWorkspaceConversation(conv).join()
+                            if (conv.id == current.id) {
+                                val wsId = conv.workspaceId ?: effectiveWorkspace?.id
+                                onCloseDrawer()
+                                if (wsId != null) {
+                                    navigateToChatPage(
+                                        navigator = navController,
+                                        chatId = Uuid.random(),
+                                        workspaceId = wsId,
+                                    )
+                                } else {
+                                    navigateToChatPage(navController)
+                                }
                             }
                         }
                     },
@@ -1797,7 +1811,7 @@ private fun WorkshopPicker(
                     modifier = Modifier.weight(1f),
                 )
                 if (trailingAction != null) {
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     trailingAction()
                 }
                 if (currentWorkspace != null) {

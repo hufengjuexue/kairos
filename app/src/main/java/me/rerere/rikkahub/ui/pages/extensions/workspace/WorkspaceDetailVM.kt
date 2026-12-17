@@ -31,12 +31,14 @@ import me.rerere.rikkahub.data.repository.WorkspaceDefaults
 import me.rerere.rikkahub.data.repository.WorkspacePresetInfo
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.BackgroundShellManager
+import me.rerere.rikkahub.service.ChatService
 import me.rerere.workspace.RootfsInstallProgress
 import me.rerere.workspace.RootfsInstallStage
 import me.rerere.workspace.WorkspaceCommandResult
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceStorageArea
+import org.koin.core.context.GlobalContext
 import java.io.File
 import java.io.InputStream
 
@@ -48,7 +50,9 @@ class WorkspaceDetailVM(
     private val rpDataExporter: WorkspaceRpDataExporter,
     private val terminalSessionManager: WorkspaceTerminalSessionManager,
     private val backgroundShellManager: BackgroundShellManager,
+    private val chatService: ChatService? = null,
 ) : ViewModel() {
+    private fun resolveChatService(): ChatService = chatService ?: GlobalContext.get().get()
     private val _state = MutableStateFlow(WorkspaceDetailState())
     val state = _state.asStateFlow()
 
@@ -150,13 +154,25 @@ class WorkspaceDetailVM(
 
     fun deleteConversation(conversation: Conversation) {
         viewModelScope.launch {
-            runCatching { conversationRepository.deleteConversation(conversation) }
+            try {
+                resolveChatService().deleteConversation(conversation.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _syncMessage.value = "删除对话失败：${e.message ?: "未知错误"}"
+            }
         }
     }
 
     fun togglePinConversation(conversation: Conversation) {
         viewModelScope.launch {
-            runCatching { conversationRepository.updatePinStatus(conversation.id, !conversation.isPinned) }
+            try {
+                resolveChatService().toggleConversationPinned(conversation.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _syncMessage.value = "更新置顶状态失败：${e.message ?: "未知错误"}"
+            }
         }
     }
 
@@ -164,7 +180,13 @@ class WorkspaceDetailVM(
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            runCatching { conversationRepository.updateTitle(conversation.id, trimmed) }
+            try {
+                resolveChatService().updateTitle(conversation.id, trimmed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _syncMessage.value = "重命名失败：${e.message ?: "未知错误"}"
+            }
         }
     }
 
@@ -517,8 +539,11 @@ class WorkspaceDetailVM(
         viewModelScope.launch {
             val workspace = repository.getById(id)
             val layout = repository.layout(id)
-            val usesShared = workspace?.let { repository.usesSharedRootfs(it) } ?: false
-            val hasOwn = workspace?.let { repository.hasOwnRootfs(it) } ?: false
+            val (usesShared, hasOwn) = withContext(Dispatchers.IO) {
+                val shared = workspace?.let { repository.usesSharedRootfs(it) } ?: false
+                val own = workspace?.let { repository.hasOwnRootfs(it) } ?: false
+                shared to own
+            }
             _state.update {
                 it.copy(
                     workspace = workspace,

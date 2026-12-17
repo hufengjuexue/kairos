@@ -26,7 +26,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
@@ -52,16 +51,15 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.AiBrain01
 import me.rerere.hugeicons.stroke.AiEditing
 import me.rerere.hugeicons.stroke.ArrowDown01
+import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.ArrowUp01
 import me.rerere.hugeicons.stroke.Brain02
 import me.rerere.hugeicons.stroke.BubbleChat
-import me.rerere.hugeicons.stroke.Database02
 import me.rerere.hugeicons.stroke.FolderCode
 import me.rerere.hugeicons.stroke.Idea01
 import me.rerere.hugeicons.stroke.Layers01
 import me.rerere.hugeicons.stroke.ScanText
 import me.rerere.hugeicons.stroke.Settings03
-import me.rerere.hugeicons.stroke.Sparkles
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.Translate
 import me.rerere.hugeicons.stroke.Zap
@@ -69,8 +67,8 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.resolveDecisionModel
 import me.rerere.rikkahub.data.ai.resolveEmbeddingModel
-import me.rerere.rikkahub.data.datastore.AUTO_COMPRESS_THRESHOLD_RANGE
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.findEnabledModelById
 import me.rerere.rikkahub.ui.components.ai.ModelField
 import me.rerere.rikkahub.ui.components.ai.ModelListSheet
 import me.rerere.rikkahub.ui.components.ai.ModelListState
@@ -81,7 +79,6 @@ import me.rerere.rikkahub.ui.components.onboarding.OnboardingGuideOverlay
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
 import me.rerere.rikkahub.ui.components.ui.CardGroupScope
-import me.rerere.rikkahub.ui.components.ui.CardGroupValue
 import me.rerere.rikkahub.ui.components.ui.PagerTab
 import me.rerere.rikkahub.ui.components.ui.PagerTabs
 import me.rerere.rikkahub.ui.components.ui.switchItem
@@ -119,7 +116,7 @@ fun SettingModelPage(vm: SettingVM = koinViewModel()) {
                         IconButton(onClick = { showGuideOverlay = true }) {
                             Icon(
                                 imageVector = HugeIcons.Idea01,
-                                contentDescription = "3 模型配置指引",
+                                contentDescription = stringResource(R.string.kairos_i18n_model_guide_content_desc),
                             )
                         }
                     },
@@ -160,6 +157,7 @@ fun SettingModelPage(vm: SettingVM = koinViewModel()) {
                             vm = vm,
                             contentPadding = contentPadding,
                             onReplayGuide = { showGuideOverlay = true },
+                            onOpenMemory = { navController.navigate(Screen.SettingMemory) },
                         )
 
                         ModelSettingTab.PROMPT -> PromptSettingsPage(
@@ -194,22 +192,12 @@ private fun ModelSettingsPage(
     vm: SettingVM,
     contentPadding: PaddingValues,
     onReplayGuide: () -> Unit,
+    onOpenMemory: () -> Unit,
 ) {
     val chatModel = rememberModelListState(
         modelId = settings.chatModelId,
         providers = settings.providers,
         type = ModelType.CHAT,
-    )
-    val embeddingModel = rememberModelListState(
-        modelId = settings.vectorStorageModelId,
-        providers = settings.providers,
-        type = ModelType.EMBEDDING,
-    )
-    val decisionModel = rememberModelListState(
-        modelId = settings.vectorDecisionModelId,
-        providers = settings.providers,
-        type = ModelType.DECISION,
-        allowedTypes = setOf(ModelType.DECISION, ModelType.CHAT),
     )
     val fastModel = rememberModelListState(
         modelId = settings.fastModelId,
@@ -239,21 +227,55 @@ private fun ModelSettingsPage(
 
     var showUtilityModels by rememberSaveable { mutableStateOf(false) }
 
-    val resolvedEmbedding = remember(settings) { settings.resolveEmbeddingModel()?.second }
-    val resolvedDecision = remember(settings) { settings.resolveDecisionModel()?.second }
+    // 与 SettingPage 完全同口径：仅已启用提供商下的有效模型且对应总开关打开时才计入就绪
+    val effectiveChatModel = remember(settings) { settings.findEnabledModelById(settings.chatModelId) }
+    val resolvedEmbedding = remember(settings) {
+        if (settings.vectorStorageEnabled) settings.resolveEmbeddingModel()?.second else null
+    }
+    val resolvedDecision = remember(settings) {
+        if (settings.vectorStorageEnabled) settings.resolveDecisionModel()?.second else null
+    }
 
-    val effectiveEmbeddingName = embeddingModel.currentModel?.displayName
-        ?: resolvedEmbedding?.displayName?.let { "自动: $it" }
-        ?: if (settings.vectorStorageEnabled) "词法兜底" else null
+    val chatReady = effectiveChatModel != null
+    val embeddingReady = settings.vectorStorageEnabled && resolvedEmbedding != null
+    val decisionReady = settings.vectorStorageEnabled && resolvedDecision != null
+    val coreReadyCount = listOf(chatReady, embeddingReady, decisionReady).count { it }
 
-    val effectiveDecisionName = decisionModel.currentModel?.displayName
-        ?: resolvedDecision?.displayName?.let { "自动: $it" }
+    val embeddingSlotLabel = when {
+        !settings.vectorStorageEnabled -> stringResource(R.string.kairos_i18n_model_slot_disabled)
+        resolvedEmbedding != null -> resolvedEmbedding.displayName
+        else -> stringResource(R.string.kairos_i18n_model_slot_lexical_fallback)
+    }
+    val decisionSlotLabel = when {
+        !settings.vectorStorageEnabled -> stringResource(R.string.kairos_i18n_model_slot_disabled)
+        resolvedDecision != null -> resolvedDecision.displayName
+        else -> stringResource(R.string.kairos_i18n_model_slot_inactive)
+    }
 
-    val coreReadyCount = listOf(
-        chatModel.currentModel != null,
-        effectiveEmbeddingName != null,
-        effectiveDecisionName != null,
-    ).count { it }
+    val recallSummaryPart = if (settings.vectorStorageEnabled) {
+        val embeddingDisplay = resolvedEmbedding?.displayName
+            ?: stringResource(R.string.kairos_i18n_model_lexical_fallback_detail)
+        val decisionDisplay = resolvedDecision?.displayName
+            ?: stringResource(R.string.kairos_i18n_model_slot_inactive)
+        stringResource(
+            R.string.kairos_i18n_model_pipeline_recall_on,
+            embeddingDisplay,
+            decisionDisplay,
+            (settings.vectorStorageThreshold * 100).roundToInt(),
+            settings.vectorStorageScanDepth,
+        )
+    } else {
+        stringResource(R.string.kairos_i18n_model_pipeline_recall_off)
+    }
+    val autoCompressSummaryPart = if (settings.enableAutoCompress) {
+        stringResource(
+            R.string.kairos_i18n_model_pipeline_autocompress_on,
+            (settings.autoCompressThreshold * 100).roundToInt(),
+        )
+    } else {
+        stringResource(R.string.kairos_i18n_model_pipeline_autocompress_off)
+    }
+    val memoryPipelineSummary = "$recallSummaryPart · $autoCompressSummaryPart"
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -264,10 +286,14 @@ private fun ModelSettingsPage(
         item(key = "core_overview") {
             CoreEngineOverviewCard(
                 readyCount = coreReadyCount,
-                chatModelName = chatModel.currentModel?.displayName,
-                embeddingModelName = effectiveEmbeddingName,
-                decisionModelName = effectiveDecisionName,
+                chatModelName = effectiveChatModel?.displayName ?: stringResource(R.string.kairos_i18n_model_pending_select),
+                chatReady = chatReady,
+                embeddingLabel = embeddingSlotLabel,
+                embeddingReady = embeddingReady,
+                decisionLabel = decisionSlotLabel,
+                decisionReady = decisionReady,
                 onOpenGuide = onReplayGuide,
+                onOpenMemory = onOpenMemory,
             )
         }
 
@@ -276,11 +302,12 @@ private fun ModelSettingsPage(
             val containerColor = MaterialTheme.colorScheme.primaryContainer
             val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             val chatModelTitle = stringResource(R.string.setting_model_page_chat_model)
+            val chatModelDesc = stringResource(R.string.kairos_i18n_model_chat_desc)
             CardGroup(
                 title = {
                     CoreSectionHeader(
-                        badge = "01 · 叙事与推理",
-                        title = "主对话模型",
+                        badge = stringResource(R.string.kairos_i18n_model_chat_badge),
+                        title = stringResource(R.string.kairos_i18n_model_chat_section_title),
                         badgeContainerColor = containerColor,
                         badgeContentColor = contentColor,
                     )
@@ -289,7 +316,7 @@ private fun ModelSettingsPage(
                 modelItem(
                     icon = HugeIcons.BubbleChat,
                     title = chatModelTitle,
-                    description = "唯一主力大脑，负责沉浸角色扮演、文风输出与轻量 Agent 工具调度",
+                    description = chatModelDesc,
                     state = chatModel,
                     iconContainerColor = containerColor,
                     iconContentColor = contentColor,
@@ -297,23 +324,22 @@ private fun ModelSettingsPage(
             }
         }
 
-        // 02 向量嵌入模型：一阶段广域海选
-        item(key = "core_embedding") {
+        // 02 & 03 记忆与向量检索配置直达卡（单一真相源位于 SettingMemoryPage，消除重复控件）
+        item(key = "memory_vector_entry") {
             val containerColor = MaterialTheme.colorScheme.secondaryContainer
             val contentColor = MaterialTheme.colorScheme.onSecondaryContainer
             CardGroup(
                 title = {
                     CoreSectionHeader(
-                        badge = "02 · Stage 1 海选",
-                        title = "向量嵌入模型",
+                        badge = stringResource(R.string.kairos_i18n_model_memory_badge),
+                        title = stringResource(R.string.kairos_i18n_model_memory_section_title),
                         badgeContainerColor = containerColor,
                         badgeContentColor = contentColor,
                     )
                 },
             ) {
-                switchItem(
-                    checked = settings.vectorStorageEnabled,
-                    onCheckedChange = { v -> vm.updateSettings { it.copy(vectorStorageEnabled = v) } },
+                item(
+                    onClick = onOpenMemory,
                     leadingContent = {
                         CardGroupIcon(
                             HugeIcons.Layers01,
@@ -321,117 +347,10 @@ private fun ModelSettingsPage(
                             contentColor = contentColor,
                         )
                     },
-                    headlineContent = { Text("启用尾部记忆向量检索") },
-                    supportingContent = {
-                        Text("把 topics 档案与溢出早期对话切片编码；仅在最后一条 User 前尾部注入，100% 死保头部前缀缓存")
-                    },
+                    headlineContent = { Text(stringResource(R.string.kairos_i18n_model_memory_entry_title)) },
+                    supportingContent = { Text(memoryPipelineSummary) },
+                    trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
                 )
-                if (settings.vectorStorageEnabled) {
-                    modelItem(
-                        icon = HugeIcons.Database02,
-                        title = "嵌入模型 (Embedding)",
-                        description = "负责一阶段语义粗召回并持久化本地 VEC1 缓存（推荐 gemini-embedding-2）；留空自动匹配可用嵌入模型或走本地词法兜底",
-                        state = embeddingModel,
-                        iconContainerColor = containerColor,
-                        iconContentColor = contentColor,
-                        placeholder = resolvedEmbedding?.displayName?.let { "自动匹配：$it" }
-                            ?: "自动匹配（无嵌入模型时走词法兜底）",
-                        onClear = { vm.updateSettings { latest -> latest.copy(vectorStorageModelId = null) } },
-                    )
-                }
-            }
-        }
-
-        // 03 决策重排模型：二阶段裁决过滤
-        item(key = "core_decision") {
-            val containerColor = MaterialTheme.colorScheme.tertiaryContainer
-            val contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-            CardGroup(
-                title = {
-                    CoreSectionHeader(
-                        badge = "03 · Stage 2 裁决",
-                        title = "决策重排模型",
-                        badgeContainerColor = containerColor,
-                        badgeContentColor = contentColor,
-                    )
-                },
-            ) {
-                modelItem(
-                    icon = HugeIcons.Sparkles,
-                    title = "决策重排模型 (Decision / Rerank)",
-                    description = "对一阶段捞出的候选记忆结合语境精准裁决过滤误召回（推荐 gemini-decision-2 或轻量快速模型）",
-                    state = decisionModel,
-                    iconContainerColor = containerColor,
-                    iconContentColor = contentColor,
-                    placeholder = resolvedDecision?.displayName?.let { "自动启用：$it" }
-                        ?: "自动匹配 Decision 模型（无则跳过重排）",
-                    onClear = { vm.updateSettings { latest -> latest.copy(vectorDecisionModelId = null) } },
-                )
-                if (settings.vectorStorageEnabled) {
-                    formItem(
-                        headlineContent = { Text("语义相似度阈值") },
-                        trailingContent = { CardGroupValue("${(settings.vectorStorageThreshold * 100).toInt()}%") },
-                    ) {
-                        Slider(
-                            value = settings.vectorStorageThreshold,
-                            onValueChange = { v -> vm.updateSettings { s -> s.copy(vectorStorageThreshold = v) } },
-                            valueRange = 0.1f..0.8f,
-                            steps = 13,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    formItem(
-                        headlineContent = { Text("检索扫描深度") },
-                        supportingContent = { Text("取最近几条非系统消息拼接为本轮检索 Query") },
-                        trailingContent = { CardGroupValue("最近 ${settings.vectorStorageScanDepth} 条") },
-                    ) {
-                        Slider(
-                            value = settings.vectorStorageScanDepth.toFloat().coerceIn(1f, 8f),
-                            onValueChange = { v ->
-                                vm.updateSettings { s -> s.copy(vectorStorageScanDepth = v.roundToInt().coerceIn(1, 8)) }
-                            },
-                            valueRange = 1f..8f,
-                            steps = 6,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-        }
-
-        // 长对话上下文自动压缩（从通用设置迁入，配合尾召回防止上下文溢出）
-        item(key = "context_compress") {
-            CardGroup(
-                title = { Text("长对话上下文保护") },
-            ) {
-                switchItem(
-                    checked = settings.enableAutoCompress,
-                    onCheckedChange = {
-                        vm.updateSettings { latest -> latest.copy(enableAutoCompress = it) }
-                    },
-                    supportingContent = { Text(stringResource(R.string.setting_display_page_auto_compress_desc)) },
-                    headlineContent = { Text(stringResource(R.string.setting_display_page_auto_compress_title)) },
-                )
-                if (settings.enableAutoCompress) {
-                    formItem(
-                        headlineContent = { Text(stringResource(R.string.setting_display_page_auto_compress_threshold_title)) },
-                        supportingContent = { Text(stringResource(R.string.setting_display_page_auto_compress_threshold_desc)) },
-                        trailingContent = {
-                            CardGroupValue("${(settings.autoCompressThreshold * 100).roundToInt()}%")
-                        },
-                    ) {
-                        Slider(
-                            value = settings.autoCompressThreshold,
-                            onValueChange = {
-                                val value = (it * 20).roundToInt() / 20f
-                                vm.updateSettings { latest -> latest.copy(autoCompressThreshold = value) }
-                            },
-                            valueRange = AUTO_COMPRESS_THRESHOLD_RANGE,
-                            steps = 8,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
             }
         }
 
@@ -459,11 +378,11 @@ private fun ModelSettingsPage(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "辅助功能模型与开关（可选）",
+                            text = stringResource(R.string.kairos_i18n_model_utility_toggle_title),
                             style = MaterialTheme.typography.titleSmallEmphasized,
                         )
                         Text(
-                            text = "快速辅助（自动标题 / 建议）· 记忆整理 · 工坊默认 · 翻译 · OCR",
+                            text = stringResource(R.string.kairos_i18n_model_utility_toggle_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -491,8 +410,11 @@ private fun ModelSettingsPage(
                     val memoryModelTitle = stringResource(R.string.setting_model_page_memory_model)
                     val memoryModelDesc = stringResource(R.string.setting_model_page_memory_model_desc)
                     val memoryModelPlaceholder = stringResource(R.string.setting_model_page_memory_model_follow_fast)
+                    val workspaceModelTitle = stringResource(R.string.kairos_i18n_model_workspace_title)
+                    val workspaceModelDesc = stringResource(R.string.kairos_i18n_model_workspace_desc)
+                    val workspaceModelPlaceholder = stringResource(R.string.kairos_i18n_model_workspace_placeholder)
                     CardGroup(
-                        title = { Text("后台辅助与做梦整理") },
+                        title = { Text(stringResource(R.string.kairos_i18n_model_utility_background_title)) },
                     ) {
                         modelItem(
                             icon = HugeIcons.Zap,
@@ -552,14 +474,34 @@ private fun ModelSettingsPage(
                         }
                         modelItem(
                             icon = HugeIcons.FolderCode,
-                            title = "工坊默认模型 (Kairos Agent)",
-                            description = "在 Agent 工坊新建对话时优先使用的模型；留空则自动回退记忆整理模型 / 快速模型 / 主对话模型",
+                            title = workspaceModelTitle,
+                            description = workspaceModelDesc,
                             state = workspaceModel,
                             iconContainerColor = fastBg,
                             iconContentColor = fastFg,
-                            placeholder = "跟随记忆整理 / 快速模型",
+                            placeholder = workspaceModelPlaceholder,
                             onClear = { vm.updateSettings { latest -> latest.copy(workspaceModelId = null) } },
                         )
+                        if (settings.workspaceModelId != null) {
+                            item(
+                                headlineContent = {
+                                    Text(stringResource(R.string.kairos_opt_p1_model_workspace_reasoning_title))
+                                },
+                                supportingContent = {
+                                    Text(stringResource(R.string.kairos_opt_p1_model_workspace_reasoning_desc))
+                                },
+                                trailingContent = {
+                                    ReasoningButton(
+                                        reasoningLevel = settings.workspaceModelReasoningLevel,
+                                        onUpdateReasoningLevel = {
+                                            vm.updateSettings { latest ->
+                                                latest.copy(workspaceModelReasoningLevel = it)
+                                            }
+                                        },
+                                    )
+                                },
+                            )
+                        }
                     }
 
                     val toolBg = MaterialTheme.colorScheme.secondaryContainer
@@ -569,7 +511,7 @@ private fun ModelSettingsPage(
                     val ocrModelTitle = stringResource(R.string.setting_model_page_ocr_model)
                     val ocrModelDesc = stringResource(R.string.setting_model_page_ocr_model_desc)
                     CardGroup(
-                        title = { Text("翻译与识图专项") },
+                        title = { Text(stringResource(R.string.kairos_i18n_model_utility_tools_title)) },
                     ) {
                         modelItem(
                             icon = HugeIcons.Translate,
@@ -596,12 +538,6 @@ private fun ModelSettingsPage(
     ModelListSheet(state = chatModel) {
         vm.updateSettings { latest -> latest.copy(chatModelId = it.id) }
     }
-    ModelListSheet(state = embeddingModel) {
-        vm.updateSettings { latest -> latest.copy(vectorStorageModelId = it.id) }
-    }
-    ModelListSheet(state = decisionModel) {
-        vm.updateSettings { latest -> latest.copy(vectorDecisionModelId = it.id) }
-    }
     ModelListSheet(state = fastModel) {
         vm.updateSettings { latest -> latest.copy(fastModelId = it.id) }
     }
@@ -622,10 +558,14 @@ private fun ModelSettingsPage(
 @Composable
 private fun CoreEngineOverviewCard(
     readyCount: Int,
-    chatModelName: String?,
-    embeddingModelName: String?,
-    decisionModelName: String?,
+    chatModelName: String,
+    chatReady: Boolean,
+    embeddingLabel: String,
+    embeddingReady: Boolean,
+    decisionLabel: String,
+    decisionReady: Boolean,
     onOpenGuide: () -> Unit,
+    onOpenMemory: () -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(24.dp),
@@ -647,11 +587,11 @@ private fun CoreEngineOverviewCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "三模型协作管线 · 只需配好这 3 个",
+                        text = stringResource(R.string.kairos_i18n_model_overview_title),
                         style = MaterialTheme.typography.titleMediumEmphasized,
                     )
                     Text(
-                        text = "主对话演绎 × 嵌入粗召回 × 决策精排保缓存",
+                        text = stringResource(R.string.kairos_i18n_model_overview_subtitle),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -666,7 +606,7 @@ private fun CoreEngineOverviewCard(
                     },
                 ) {
                     Text(
-                        text = "$readyCount / 3 就绪",
+                        text = stringResource(R.string.kairos_i18n_model_overview_ready_badge, readyCount),
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -679,21 +619,23 @@ private fun CoreEngineOverviewCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CoreSlotTile(
-                    index = "01 对话",
-                    value = chatModelName ?: "待选择",
-                    ready = chatModelName != null,
+                    index = stringResource(R.string.kairos_i18n_model_slot_chat_index),
+                    value = chatModelName,
+                    ready = chatReady,
                     modifier = Modifier.weight(1f),
                 )
                 CoreSlotTile(
-                    index = "02 嵌入",
-                    value = embeddingModelName ?: "未开启",
-                    ready = embeddingModelName != null,
+                    index = stringResource(R.string.kairos_i18n_model_slot_embedding_index),
+                    value = embeddingLabel,
+                    ready = embeddingReady,
+                    onClick = onOpenMemory,
                     modifier = Modifier.weight(1f),
                 )
                 CoreSlotTile(
-                    index = "03 决策",
-                    value = decisionModelName ?: "未激活",
-                    ready = decisionModelName != null,
+                    index = stringResource(R.string.kairos_i18n_model_slot_decision_index),
+                    value = decisionLabel,
+                    ready = decisionReady,
+                    onClick = onOpenMemory,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -707,16 +649,14 @@ private fun CoreSlotTile(
     value: String,
     ready: Boolean,
     modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
 ) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = if (ready) {
-            MaterialTheme.colorScheme.surfaceContainerHigh
-        } else {
-            MaterialTheme.colorScheme.surfaceContainer
-        },
-    ) {
+    val containerColor = if (ready) {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
+    }
+    val content: @Composable () -> Unit = {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -756,6 +696,22 @@ private fun CoreSlotTile(
                 },
             )
         }
+    }
+    if (onClick != null) {
+        Surface(
+            onClick = onClick,
+            modifier = modifier,
+            shape = RoundedCornerShape(14.dp),
+            color = containerColor,
+            content = content,
+        )
+    } else {
+        Surface(
+            modifier = modifier,
+            shape = RoundedCornerShape(14.dp),
+            color = containerColor,
+            content = content,
+        )
     }
 }
 
