@@ -1,18 +1,18 @@
 {
-  "version": "2.0.0",
-  "versionCode": 225,
-  "publishedAt": "2026-12-16T14:30:00Z",
-  "changelog": "Kairos v2.0.0（Chronos 沉浸剧场 × Kairos 白盒 Agent 工坊大版本）：\n\n1. 【内置开箱即用共享 Ubuntu 26.04 Linux Agent 底座】ARM64 安装包内置共享离线 Linux + Python3/pip/rg/jq/sqlite3/git 运行环境，静默初始化并自动创建默认工坊；全 App 共享同一底座，新建项目零额外空间，工坊顶部实时显示底座状态与一键重装修复。\n2. 【Chronos ⇄ Kairos 1.38s AGSL 3D 双弧能量切屏与双模式抽屉】Android 13+ 原生 AGSL GPU 着色器 120Hz 渲染，严格对应左弧暖金 Chronos（角色剧场）与右弧铂蓝 Kairos（Agent 工坊），0.64s 黑幕零闪白切页；抽屉顶部配双弧状态眉标、角色头像/工坊详情左侧镶嵌 34dp 双弧徽章；抽屉与设置页全量图标零重复。\n3. 【Gemini Embedding 2 + Decision 2 四项满血召回升级与 Roll 召回修复】接入 RETRIEVAL_QUERY / RETRIEVAL_DOCUMENT 非对称向量与文档标题（VEC1 缓存升级 v2_asym）；Decision 2 扩容至 48 候选 / 6000 字上下文 + 记忆/图谱/对话分层配额 + RP 专属 4 档校准 Rubric；修复重新 Roll 跳过向量与决策重排的问题。\n4. 【NSFW / 空回复自动静默重拉 + 明牌红色报错条】0 字空回复（含只吐思考链无正文）自动换 Key 静默重拉（支持 0~3 次配置），连试仍空则展示带上游 finishReason 的醒目红色错误条与一键重试。\n5. 【全新 Chronos × Kairos 设置中心与全仓库资源打通】顶部新增 Kairos 运行态总览卡（主模型、3 引擎管线、Google 号池健康度、Ubuntu 底座与用量统计直达）；全面梳理为 Chronos 沉浸剧场（新增记忆与世界演进、演绎与叙事规范、沉浸阅读与排版行高/段距/消息操作栏）、Kairos Agent 工坊（新增 Chronos 数据桥接）、引擎与多模态、外观与交互（四层主题合并一页直达 + 切屏动效开关）、连接数据与系统 5 大正交板块，全页动态状态回显。",
+  "version": "2.1.0",
+  "versionCode": 226,
+  "publishedAt": "2026-12-17T15:15:00Z",
+  "changelog": "Kairos v2.1.0（全面稳定化、双弧流光重调与设置体验进阶版）：\n\n1. 【抽屉双弧灯光与切屏动效重调】修复 Chronos 顶眉标静止与 Kairos 流光实心拖尾问题，重做双模式对称柔焦流光导光条与呼吸圆点；重做胶囊周边灯光为统一色温（切往 KAIROS 纯铂蓝、切往 CHRONOS 纯暖金）的 PathMeasure 真实周长等速彗星扫光与微缩双弧去过曝；补齐切屏动画返回键拦截、防连点闪切与取消清理，并适配浅色主题高对比度。\n2. 【设置体验 5 项高价值增强 + 全量中英双语化】设置首页顶栏新增一键搜索（支持二级功能关键词直达）；顶部 Google 号池药丸单提供商一步直达详情页、三药丸独立跳转且支持返回/冷却到期自动刷新；演绎与叙事规范新增 240 字内「全局 1~2 句定调」（保 Prompt Cache）；默认模型页新增独立「工坊默认思考深度」；沉浸阅读与排版新增「标准默认 / 小说剧场 / 轻聊气泡」一键预设与恢复默认；Chronos 数据桥接新增「全部同步」批量按钮与磁盘历史回读；新增与重做的 13 个设置/工坊页面共 343 条文案 100% 完成中英双语国际化。\n3. 【工坊数据安全与生命周期彻底加固】修复工坊抽屉置顶/重命名清空消息、删除生成中对话复活泄漏后台 Shell、经典模式进工坊删会话卡死及删除角色误杀工坊 session 等问题；RP 镜像全面升级原子写盘，修复同轮 rp_sync_data 脏快照与并发删除孤儿目录，SSH 远程工作区明确屏蔽本地镜像同步。\n4. 【Gemini 协议、空回复重试与向量召回深度修复】修复尾部向量注入+发送图片/音视频触发 Gemini HTTP 400、多段 system 漏分隔符，并为 Interactions API 补齐 30s 中途卡死看门狗；补齐 <think> 空正文识别、重试前清理残留预览与专用重试文案、历史空分支分支切换器锁死及 SAFETY 拒答按钮错显；修复停止生成误触 60s 向量熔断、按模型隔离熔断、批量嵌入失败恢复词法兜底与词法补盲专属席位，VEC1 缓存升级真 LRU；时间线与向量召回精准隔离工坊对话；全仓修正内置底座版本文案为 Ubuntu 24.04。",
   "downloads": [
     {
-      "name": "kairos-2.0.0-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.0.0/kairos-2.0.0-arm64-v8a.apk",
-      "size": "约 68 MB"
+      "name": "kairos-2.1.0-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.1.0/kairos-2.1.0-arm64-v8a.apk",
+      "size": "约 60 MB"
     },
     {
-      "name": "kairos-2.0.0-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.0.0/kairos-2.0.0-universal.apk",
-      "size": "约 72 MB"
+      "name": "kairos-2.1.0-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.1.0/kairos-2.1.0-universal.apk",
+      "size": "约 63 MB"
     }
   ]
 }

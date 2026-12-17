@@ -168,7 +168,7 @@ fun ChatMessage(
     val chatFontFamily = LocalChatFontFamily.current ?: rememberChatFontFamily(settings)
     val textStyle = LocalTextStyle.current.copy(
         fontSize = LocalTextStyle.current.fontSize * settings.fontSizeRatio,
-        lineHeight = LocalTextStyle.current.lineHeight * settings.fontSizeRatio * settings.lineHeightRatio.coerceIn(0.85f, 1.8f),
+        lineHeight = LocalTextStyle.current.lineHeight * settings.fontSizeRatio * settings.lineHeightRatio.coerceIn(0.9f, 1.8f),
         fontFamily = chatFontFamily
     )
     var showActionsSheet by remember { mutableStateOf(false) }
@@ -287,20 +287,20 @@ fun ChatMessage(
 
         val truncationKind = if (!loading) message.truncationKind() else MessageTruncationKind.NONE
         if (truncationKind != MessageTruncationKind.NONE) {
+            val blockContinue = truncationKind == MessageTruncationKind.EMPTY ||
+                truncationKind == MessageTruncationKind.SAFETY
             MessageTruncationBanner(
                 kind = truncationKind,
                 finishReason = message.finishReason,
-                onContinue = if (truncationKind == MessageTruncationKind.EMPTY) null else onContinue,
-                onRetry = if (truncationKind == MessageTruncationKind.EMPTY || truncationKind == MessageTruncationKind.SAFETY) {
-                    onRegenerate
-                } else {
-                    null
-                },
+                onContinue = if (blockContinue) null else onContinue,
+                onRetry = if (blockContinue) onRegenerate else null,
             )
         }
 
-        val showActions = if (lastMessage) {
-            !loading
+        val showActions = if (loading) {
+            false
+        } else if (lastMessage || truncationKind != MessageTruncationKind.NONE || node.messages.size > 1) {
+            true
         } else {
             message.parts.isEmptyUIMessage().not()
         }
@@ -730,7 +730,8 @@ private fun MessagePartsBlock(
                                             listOf(content)
                                         }
                                     }
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    val paragraphGap = (4f * settings.displaySetting.paragraphSpacingRatio.coerceIn(0.6f, 2.0f)).dp
+                                    Column(verticalArrangement = Arrangement.spacedBy(paragraphGap)) {
                                         paragraphs.fastForEachIndexed { index, paragraph ->
                                             key(index) {
                                                 ChatMessageBubble(

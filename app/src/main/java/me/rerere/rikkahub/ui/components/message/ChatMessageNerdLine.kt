@@ -61,7 +61,7 @@ import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.MessageTruncationKind
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
-import me.rerere.ai.ui.classifyFinishReason
+import me.rerere.ai.ui.truncationKind
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Layers01
 import me.rerere.hugeicons.stroke.Repeat
@@ -350,7 +350,7 @@ private fun UsageDashboardSheet(
                             contentColor = colorScheme.onSecondaryContainer,
                         )
                     }
-                    FinishStatusBadge(finishReason = stats.finishReason)
+                    FinishStatusBadge(truncationKind = stats.truncationKind)
                 }
             }
 
@@ -801,9 +801,9 @@ private fun DashboardBadge(
 }
 
 @Composable
-private fun FinishStatusBadge(finishReason: String?) {
+private fun FinishStatusBadge(truncationKind: MessageTruncationKind) {
     val colorScheme = MaterialTheme.colorScheme
-    val (labelRes, isWarn) = when (classifyFinishReason(finishReason)) {
+    val (labelRes, isWarn) = when (truncationKind) {
         MessageTruncationKind.NONE -> R.string.chat_message_usage_finish_ok to false
         MessageTruncationKind.LENGTH,
         MessageTruncationKind.INTERRUPTED -> R.string.chat_message_usage_finish_truncated to true
@@ -962,6 +962,7 @@ private data class NerdStats(
     val reasoningChars: Int,
     val toolCounts: Map<String, Int>,
     val finishReason: String?,
+    val truncationKind: MessageTruncationKind,
 ) {
     val preRetrievalMs: Long
         get() = (embeddingTimeMs ?: 0L) + (decisionTimeMs ?: 0L)
@@ -1021,6 +1022,7 @@ private fun UIMessage.nerdStats(usage: TokenUsage): NerdStats {
         reasoningChars = reasoningChars,
         toolCounts = toolCounts,
         finishReason = finishReason,
+        truncationKind = truncationKind(),
     )
 }
 

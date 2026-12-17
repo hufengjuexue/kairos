@@ -112,4 +112,62 @@ class TruncationTest {
         assertEquals("她推开门，走进了漆黑的走廊。", text.text)
         assertEquals("STOP", merged.finishReason)
     }
+
+    @Test
+    fun `think-only text is treated as empty while ServerTool counts as visible output`() {
+        val thinkOnlyLower = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text("<think>先在脑子里推演一下剧情\n第二行思考</think>\n   ")),
+            finishReason = "STOP",
+        )
+        assertFalse(thinkOnlyLower.hasVisibleAssistantOutput())
+        assertEquals(MessageTruncationKind.EMPTY, thinkOnlyLower.truncationKind())
+
+        val thinkOnlyUpper = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text("<THINK>ONLY THOUGHT</THINK>")),
+            finishReason = "STOP",
+        )
+        assertFalse(thinkOnlyUpper.hasVisibleAssistantOutput())
+        assertEquals(MessageTruncationKind.EMPTY, thinkOnlyUpper.truncationKind())
+
+        val thinkWithBody = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text("<think>思考一下</think>\n真正的正文回复。")),
+            finishReason = "STOP",
+        )
+        assertTrue(thinkWithBody.hasVisibleAssistantOutput())
+        assertEquals(MessageTruncationKind.NONE, thinkWithBody.truncationKind())
+
+        val serverToolOnly = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.ServerTool(
+                    toolCallId = "srv-1",
+                    toolName = "google_search",
+                    status = ServerToolStatus.COMPLETED,
+                )
+            ),
+            finishReason = "STOP",
+        )
+        assertTrue(serverToolOnly.hasVisibleAssistantOutput())
+        assertEquals(MessageTruncationKind.NONE, serverToolOnly.truncationKind())
+    }
+
+    @Test
+    fun `mergeContinuation preserves original truncation finishReason when continuation returns empty STOP`() {
+        val base = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text("她推开门，正要开口")),
+            finishReason = "MAX_TOKENS",
+        )
+        val emptyDelta = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(UIMessagePart.Text("<think>想续写但卡住了</think>")),
+            finishReason = "STOP",
+        )
+
+        val merged = base.mergeContinuation(emptyDelta)
+        assertEquals("MAX_TOKENS", merged.finishReason)
+    }
 }

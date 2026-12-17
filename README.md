@@ -25,7 +25,7 @@
 
 **Kairos v2.0** 彻底打通「前台纯粹演戏」与「后台工程化世界施工」：
 * **Chronos（左弧暖金 · 沉浸剧场）**：专注极简流畅的原生 Compose 角色扮演体验，拒绝网页套壳、花哨挂件、玄学采样滑块与一切内置商业广告；前台保持轻提示词、强记忆、小说级阅读排版。
-* **Kairos（右弧铂蓝 · 白盒 Agent 工坊）**：内置开箱即用的离线共享 **Ubuntu 26.04 (ARM64) Linux 底座**，搭载 Python3 / rg / jq / sqlite3 / git 与白盒 RP 技能包；通过 Room v37 与前台对话物理隔离，又通过 `Chronos 数据桥接` 毫秒级增量镜像全量剧场数据，让 Agent 帮你查伏笔、修图谱、编设定、写剧本。
+* **Kairos（右弧铂蓝 · 白盒 Agent 工坊）**：内置开箱即用的离线共享 **Ubuntu 24.04 (ARM64) Linux 底座**，搭载 Python3 / rg / jq / sqlite3 / git 与白盒 RP 技能包；通过 Room v37 与前台对话物理隔离，又通过 `Chronos 数据桥接` 毫秒级增量镜像全量剧场数据，让 Agent 帮你查伏笔、修图谱、编设定、写剧本。
 * **前缀缓存死保（Prompt Caching First）**：头部系统提示词、常驻核心档案（`/core.md`、`/state.md`，兼容 `/profile.md`、`/preferences.md`）与记忆目录保持字节级稳定；长篇档案、2-hop 关系图谱与溢出早年对话仅在最后一条 `USER` 消息前尾部近因注入。
 
 ---
@@ -34,7 +34,7 @@
 
 ### 一、 Chronos ⇄ Kairos 双模式切换与内置 Linux Agent 工坊
 * **1.38s AGSL 3D 双弧能量切屏**：Android 13+ 原生 GPU `RuntimeShader` 120Hz 渲染，严格对应左弧暖金 **Chronos** 与右弧铂蓝 **Kairos**，0.64s 纯黑幕静默换页零闪白（支持在「外观与主题」中自由开关瞬切）；抽屉顶部配双弧状态眉标，角色头像 / 工坊详情钮左侧镶嵌 34dp 双弧圆徽章，一键记忆两边最近会话无缝瞬移。
-* **开箱即用的共享 Ubuntu 26.04 底座**：ARM64 安装包内置离线 Linux 运行环境，首次启动后台静默初始化并自动创建默认工坊；全 App 共享同一底座，新建项目零额外空间，工坊顶部实时展示底座状态并支持一键重装修复；同时支持 **SSH 远端工坊** 接入电脑/服务器算力。
+* **开箱即用的共享 Ubuntu 24.04 底座**：ARM64 安装包内置离线 Linux 运行环境，首次启动后台静默初始化并自动创建默认工坊；全 App 共享同一底座，新建项目零额外空间，工坊顶部实时展示底座状态并支持一键重装修复；同时支持 **SSH 远端工坊** 接入电脑/服务器算力。
 * **Chronos 数据桥接与内置 RP 施工技能包**：自动增量镜像角色卡、记忆 `.md`、时序图谱 `graph.json` 与全量历史对话至 `/workspace/.kairos/rp/`，附带 `kairos_rp.py` 及 3 套开箱即用的白盒技能（`rp-continuity-audit` 伏笔核查、`rp-memory-workshop` 记忆整理、`rp-story-compiler` 剧本编纂），原生写库工具自动同步向量与图谱索引。
 
 ### 二、 Embedding 2 × Decision 2 尾召回、自动做梦与时序关系图谱
@@ -68,7 +68,7 @@
 1. **下载安装**：
    * 前往 [**GitHub Releases**](https://github.com/hufengjuexue/kairos/releases/latest) 直接下载 `.apk`，或在 [**Komi Store**](https://komistore.app/) 搜索 **`Kairos`** 一键安装与跟进更新。
    * **APK 怎么选？**
-     * `kairos-*-arm64-v8a.apk`（约 60 MB，内置离线共享 Ubuntu 26.04 Agent 底座）—— **绝大多数现代安卓手机首选**。
+     * `kairos-*-arm64-v8a.apk`（约 60 MB，内置离线共享 Ubuntu 24.04 Agent 底座）—— **绝大多数现代安卓手机首选**。
      * `kairos-*-universal.apk`（约 63 MB）—— 全架构通用包（ARM64 + x86_64，适合模拟器或不确定手机架构时使用）。
 2. **配齐三引擎**：进入「设置 → 引擎与多模态 → AI 提供商与号池 / 默认模型与提示词」，配置 **主对话模型**、**Embedding 2 嵌入模型** 与 **Decision 2 决策重排模型**。
 3. **导入角色开聊，随时双弧切工坊**：直接导入 V2/V3 规格 PNG/JSON 角色卡在 **Chronos** 开演，点抽屉内双弧徽章即可瞬移至 **Kairos 工坊** 用脚本与技能持续打磨世界观。

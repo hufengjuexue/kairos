@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai.transformers
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.ai.core.MessageRole
@@ -95,6 +96,13 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
 
     fun clearAllFrozenRecalls() {
         frozenTurnRecall.clear()
+        resetFailureCooldowns()
+    }
+
+    /** 清零嵌入与决策模型的熔断冷却状态（例如切换模型、恢复网络或清空缓存后立即生效）。 */
+    fun resetFailureCooldowns() {
+        embedFailureUntilByModel.clear()
+        decisionFailureUntilByModel.clear()
     }
 
     fun consumeTurnTiming(conversationId: Uuid?): TurnRecallTiming? {
@@ -112,6 +120,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
     // Decisions API 原生支持 262K 上下文 + 1000 题单前向 0 输出 token；扩充至 48 条候选 + 6000 字语境充分释放精排眼界
     private const val MAX_DECISION_CANDIDATES = 48
     private const val MAX_LEXICAL_CANDIDATES = 12
+    private const val MAX_LEXICAL_RESERVED = 8
     // 三源分层保底配额：防止长对话早年口水话挤爆候选池，确保记忆档案与关系图谱公平进入二阶段裁判席
     private const val STRATIFIED_MEMORY_QUOTA = 14
     private const val STRATIFIED_GRAPH_QUOTA = 10
@@ -134,22 +143,54 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         "3: Essential continuity for this exact turn (directly referenced or implied, unresolved vow/foreshadowing, active relationship shift, or constraint that prevents OOC/contradiction)",
     )
 
-    @Volatile
-    private var embedFailureUntil = 0L
+    // 熔断冷却按 modelId 隔离，切换模型时旧模型的熔断不会连坐新模型
+    private val embedFailureUntilByModel = ConcurrentHashMap<Uuid, Long>()
+    private val decisionFailureUntilByModel = ConcurrentHashMap<Uuid, Long>()
 
-    @Volatile
-    private var decisionFailureUntil = 0L
+    private fun isEmbedInCooldown(modelId: Uuid, now: Long = System.currentTimeMillis()): Boolean {
+        val until = embedFailureUntilByModel[modelId] ?: return false
+        if (now >= until) {
+            embedFailureUntilByModel.remove(modelId, until)
+            return false
+        }
+        return true
+    }
+
+    private fun markEmbedFailure(modelId: Uuid) {
+        embedFailureUntilByModel[modelId] = System.currentTimeMillis() + EMBED_FAILURE_TTL_MS
+    }
+
+    private fun isDecisionInCooldown(modelId: Uuid, now: Long = System.currentTimeMillis()): Boolean {
+        val until = decisionFailureUntilByModel[modelId] ?: return false
+        if (now >= until) {
+            decisionFailureUntilByModel.remove(modelId, until)
+            return false
+        }
+        return true
+    }
+
+    private fun markDecisionFailure(modelId: Uuid) {
+        decisionFailureUntilByModel[modelId] = System.currentTimeMillis() + DECISION_FAILURE_TTL_MS
+    }
 
     override suspend fun transform(
         ctx: TransformerContext,
         messages: List<UIMessage>,
     ): List<UIMessage> {
+        if (ctx.isWorkspaceChat) return messages
         if (!ctx.settings.vectorStorageEnabled) return messages
 
         val candidateFiles = if (ctx.assistant.enableMemory) {
             val allFiles = ctx.memories.ifEmpty {
                 withContext(Dispatchers.IO) {
-                    runCatching { memoryRepository.getFiles(ctx.assistant.memoryId) }.getOrDefault(emptyList())
+                    try {
+                        memoryRepository.getFiles(ctx.assistant.memoryId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "Failed to load memory files for vector recall", e)
+                        emptyList()
+                    }
                 }
             }
             allFiles.filterNot { MemoryFile.isPinnedPath(it.path) }
@@ -159,7 +200,14 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
 
         val graphSnapshot = if (ctx.assistant.enableMemory) {
             withContext(Dispatchers.IO) {
-                runCatching { memoryGraphRepository.getSnapshot(ctx.assistant.memoryId) }.getOrNull()
+                try {
+                    memoryGraphRepository.getSnapshot(ctx.assistant.memoryId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Failed to load memory graph for vector recall", e)
+                    null
+                }
             } ?: MemoryGraphSnapshot()
         } else {
             MemoryGraphSnapshot()
@@ -177,8 +225,10 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
             graphSnapshot.edges.size * 17 +
             (graphSnapshot.edges.maxOfOrNull { it.updatedAt } ?: graphSnapshot.nodes.maxOfOrNull { it.updatedAt } ?: 0L).hashCode()
         val overflowHash = overflowMessages.size * 31 + (overflowMessages.lastOrNull()?.id?.hashCode() ?: 0)
-        val configHash = (ctx.settings.vectorStorageModelId?.hashCode() ?: 0) * 31 +
-            (ctx.settings.vectorDecisionModelId?.hashCode() ?: 0)
+        val configHash = (((ctx.settings.vectorStorageModelId?.hashCode() ?: 0) * 31 +
+            (ctx.settings.vectorDecisionModelId?.hashCode() ?: 0)) * 31 +
+            ctx.settings.vectorStorageThreshold.toBits()) * 31 +
+            ctx.settings.vectorStorageScanDepth
         val stateHash = (((memoryHash * 31 + graphHash) * 31 + overflowHash) * 31 + configHash) * 31 + lastUserTextHash
 
         val recalledPrompt = if (lastUserMsgId != null) {
@@ -232,7 +282,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         graphSnapshot: MemoryGraphSnapshot,
         overflowMessages: List<UIMessage>,
     ): String = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val settings = ctx.settings
             val nonSystemMessages = messages.filter { it.role != MessageRole.SYSTEM && !it.isSynthetic }
             val recentMessages = nonSystemMessages.takeLast(settings.vectorStorageScanDepth.coerceAtLeast(1))
@@ -242,7 +292,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
             val query = recentMessages
                 .joinToString("\n") { it.toText() }
                 .trim()
-            if (query.isBlank()) return@runCatching ""
+            if (query.isBlank()) return@withContext ""
 
             val graphChunks = chunkMatchedGraph(graphSnapshot, query)
             val allGraphChunks = chunkAllGraphNodes(graphSnapshot)
@@ -251,10 +301,10 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 addAll(chunkOverflowDialogue(overflowMessages, ctx.assistant.name.ifBlank { "角色" }))
                 addAll(allGraphChunks)
             }
-            if (chunks.isEmpty() && graphChunks.isEmpty()) return@runCatching ""
+            if (chunks.isEmpty() && graphChunks.isEmpty()) return@withContext ""
 
             val decisionModel = settings.resolveDecisionModel()
-                ?.takeIf { System.currentTimeMillis() >= decisionFailureUntil }
+                ?.takeIf { !isDecisionInCooldown(it.second.id) }
             val embeddingModel = settings.resolveEmbeddingModel()
 
             var embeddingTimeMs: Long? = null
@@ -262,7 +312,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
             var didUpdateStatus = false
 
             try {
-                val scoredEmbed = if (chunks.isNotEmpty() && embeddingModel != null && System.currentTimeMillis() >= embedFailureUntil) {
+                val scoredEmbed = if (chunks.isNotEmpty() && embeddingModel != null && !isEmbedInCooldown(embeddingModel.second.id)) {
                     ctx.processingStatus.value = context.getString(R.string.chat_processing_vector_recall)
                     didUpdateStatus = true
                     val embedMark = TimeSource.Monotonic.markNow()
@@ -339,7 +389,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                     }
                 }
 
-                if (hits.isEmpty()) return@runCatching ""
+                if (hits.isEmpty()) return@withContext ""
                 Log.d(
                     TAG,
                     "recalled ${hits.size} chunks from ${hits.map { it.path }.distinct()} " +
@@ -363,7 +413,12 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                     ctx.processingStatus.value = context.getString(R.string.chat_processing_waiting_model)
                 }
             }
-        }.getOrDefault("")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "resolveRecalledPrompt failed, skipping vector tail injection", e)
+            ""
+        }
     }
 
     private suspend fun scoreByEmbedding(
@@ -381,7 +436,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
 
         val uncached = chunks.filter { vectorsByKey[cacheKey(model.id, it.namespace, it.embedText)] == null }
 
-        val queryVector = runCatching {
+        val queryVector = try {
             providerHandler.generateEmbedding(
                 providerSetting = providerSetting,
                 params = EmbeddingGenerationParams(
@@ -390,15 +445,20 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                     taskType = EmbeddingTaskType.RETRIEVAL_QUERY,
                 ),
             ).embeddings.firstOrNull()?.toFloatArray()
-        }.getOrElse {
-            embedFailureUntil = System.currentTimeMillis() + EMBED_FAILURE_TTL_MS
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "Query embedding failed, entering cooldown for model ${model.modelId}: ${e.message}")
+            markEmbedFailure(model.id)
             null
         } ?: return null
 
-        if (uncached.isNotEmpty() && System.currentTimeMillis() >= embedFailureUntil) {
-            uncached.chunked(EMBED_BATCH_SIZE).forEach { batch ->
-                runCatching {
-                    providerHandler.generateEmbedding(
+        var anyBatchEmbedded = false
+        if (uncached.isNotEmpty() && !isEmbedInCooldown(model.id)) {
+            for (batch in uncached.chunked(EMBED_BATCH_SIZE)) {
+                if (isEmbedInCooldown(model.id)) break
+                try {
+                    val result = providerHandler.generateEmbedding(
                         providerSetting = providerSetting,
                         params = EmbeddingGenerationParams(
                             model = model,
@@ -407,25 +467,34 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                             titles = batch.map { "${it.title} (${it.path})" },
                         ),
                     )
-                }.onSuccess { result ->
                     batch.forEachIndexed { index, chunk ->
                         result.embeddings.getOrNull(index)?.let { vec ->
                             val floatArr = vec.toFloatArray()
                             val key = cacheKey(model.id, chunk.namespace, chunk.embedText)
                             VectorStoreCache.put(context, key, floatArr)
                             vectorsByKey[key] = floatArr
+                            anyBatchEmbedded = true
                         }
                     }
-                }.onFailure {
-                    embedFailureUntil = System.currentTimeMillis() + EMBED_FAILURE_TTL_MS
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Batch embedding failed, entering cooldown for model ${model.modelId}: ${e.message}")
+                    markEmbedFailure(model.id)
+                    break
                 }
             }
         }
 
-        return chunks.mapNotNull { chunk ->
+        val scored = chunks.mapNotNull { chunk ->
             val vec = vectorsByKey[cacheKey(model.id, chunk.namespace, chunk.embedText)] ?: return@mapNotNull null
             chunk to VectorStoreCache.cosineSimilarity(queryVector, vec)
         }
+        // 当存在未缓存切片、批量嵌入全失败且没有任何可用候选向量分数时，返回 null 让上层降级走词法兜底
+        if (uncached.isNotEmpty() && !anyBatchEmbedded && scored.isEmpty()) {
+            return null
+        }
+        return scored
     }
 
     internal fun chunkMatchedGraph(
@@ -566,25 +635,41 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
             .sortedByDescending { it.second }
             .map { it.first }
             .toList()
-        val lexicalTop = scoreByLexical(query, chunks, minScore = COARSE_LEXICAL_FLOOR)
-            .take(if (scoredEmbed == null) MAX_DECISION_CANDIDATES else MAX_LEXICAL_CANDIDATES)
+        val lexicalRanked = scoreByLexical(query, chunks, minScore = COARSE_LEXICAL_FLOOR)
             .map { it.first }
+        val lexicalTop = lexicalRanked.take(
+            if (scoredEmbed == null) MAX_DECISION_CANDIDATES else MAX_LEXICAL_CANDIDATES
+        )
 
         return buildList {
             val seen = HashSet<String>()
-            fun addUnique(chunk: RecallChunk) {
-                if (size >= MAX_DECISION_CANDIDATES) return
+            fun addUnique(chunk: RecallChunk): Boolean {
+                if (size >= MAX_DECISION_CANDIDATES) return false
                 val key = "${chunk.namespace}\n${chunk.path}\n${chunk.order}"
-                if (seen.add(key)) add(chunk)
+                return if (seen.add(key)) {
+                    add(chunk)
+                    true
+                } else {
+                    false
+                }
             }
             // 1. 直呼实体名/别名的图谱锚点最优先
             priorityChunks.forEach(::addUnique)
-            // 2. 三源分层保底配额：防止大量早年对话挤占全部席位，确保记忆档案、图谱与早年对话各自推选最强候选
-            sortedEmbed.filter { it.namespace == "mem_chunk" }.take(STRATIFIED_MEMORY_QUOTA).forEach(::addUnique)
-            sortedEmbed.filter { it.namespace == "graph" }.take(STRATIFIED_GRAPH_QUOTA).forEach(::addUnique)
-            sortedEmbed.filter { it.namespace == "dialog_chunk" }.take(STRATIFIED_DIALOG_QUOTA).forEach(::addUnique)
-            // 3. 剩余席位按全局向量相似度补满 + 词法命中补盲
-            sortedEmbed.forEach(::addUnique)
+            // 2. 三源分层保底配额：有向量分数走向量三源分层，纯词法降级路径同样走三源分层配额
+            val primaryRanked = if (scoredEmbed != null) sortedEmbed else lexicalRanked
+            primaryRanked.filter { it.namespace == "mem_chunk" }.take(STRATIFIED_MEMORY_QUOTA).forEach(::addUnique)
+            primaryRanked.filter { it.namespace == "graph" }.take(STRATIFIED_GRAPH_QUOTA).forEach(::addUnique)
+            primaryRanked.filter { it.namespace == "dialog_chunk" }.take(STRATIFIED_DIALOG_QUOTA).forEach(::addUnique)
+            // 3. 向量路径下为词法命中预留专属补盲保底席位，防止全量向量把精确词法命中挤出候选池
+            if (scoredEmbed != null) {
+                var reservedLexicalCount = 0
+                for (chunk in lexicalTop) {
+                    if (reservedLexicalCount >= MAX_LEXICAL_RESERVED) break
+                    if (addUnique(chunk)) reservedLexicalCount++
+                }
+                // 4. 剩余席位按全局向量相似度补满
+                sortedEmbed.forEach(::addUnique)
+            }
             lexicalTop.forEach(::addUnique)
         }
     }
@@ -609,7 +694,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         val useDecisionsApi = providerSetting is ProviderSetting.Google &&
             (model.type == ModelType.DECISION || model.modelId.contains("decision", ignoreCase = true))
 
-        return runCatching {
+        return try {
             if (useDecisionsApi) {
                 rerankByDecisionsApi(
                     provider = provider,
@@ -627,9 +712,11 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                     candidates = candidates,
                 )
             }
-        }.getOrElse { error ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (error: Throwable) {
             Log.w(TAG, "Decision rerank failed, falling back to stage-1 recall: ${error.message}")
-            decisionFailureUntil = System.currentTimeMillis() + DECISION_FAILURE_TTL_MS
+            markDecisionFailure(model.id)
             null
         }
     }

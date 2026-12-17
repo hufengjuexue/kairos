@@ -24,6 +24,7 @@ import me.rerere.ai.ui.finishReasoning
 import me.rerere.ai.ui.isAutoContinuableTruncation
 import me.rerere.ai.ui.looksTruncatedMidSentence
 import me.rerere.ai.ui.mergeContinuation
+import me.rerere.ai.ui.stripThinkTags
 import me.rerere.ai.util.json
 import java.io.IOException
 import kotlin.time.Clock
@@ -175,10 +176,12 @@ internal class AgentLoop(
                     break
                 }
                 emptyAttempt++
+                // 清除上一次空回复尝试在流式预览里残留的孤立 Reasoning / usage / ttftMs
+                events.emit(AgentEvent.MessageUpdated(base))
                 events.emit(
                     AgentEvent.Retrying(
                         RetryAttempt(
-                            cause = IllegalStateException(generated.finishReason ?: FINISH_REASON_EMPTY_RESPONSE),
+                            cause = EmptyResponseRetryException(),
                             retry = emptyAttempt,
                             maxRetries = maxEmptyRetries,
                             delay = EMPTY_RESPONSE_RETRY_DELAY_MS.milliseconds,
@@ -194,10 +197,14 @@ internal class AgentLoop(
     private fun isEmptyGeneratedStep(generated: UIMessage, base: UIMessage): Boolean {
         val addedParts = generated.parts.drop(base.parts.size)
         if (addedParts.isEmpty()) return true
+        val combinedText = addedParts
+            .filterIsInstance<UIMessagePart.Text>()
+            .joinToString("") { it.text }
+        if (combinedText.stripThinkTags().isNotBlank()) return false
         return addedParts.none { part ->
             when (part) {
-                is UIMessagePart.Text -> part.text.isNotBlank()
                 is UIMessagePart.Tool,
+                is UIMessagePart.ServerTool,
                 is UIMessagePart.Image,
                 is UIMessagePart.Video,
                 is UIMessagePart.Audio,

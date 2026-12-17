@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.ai
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -80,6 +81,7 @@ class ChatTurnContext(
     val isWorkspaceChat: Boolean = false,
     val workspaceId: String? = null,
     val workspacePreset: String? = null,
+    val rpSyncWarning: String? = null,
 )
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -115,10 +117,17 @@ class ChatRequestFactory(
     suspend fun createContext(settings: Settings, conversation: Conversation): ChatTurnContext {
         val isWorkspaceChat = conversation.isWorkspaceChat
         val workspaceId = conversation.workspaceId
+        var rpSyncWarning: String? = null
         if (isWorkspaceChat && !workspaceId.isNullOrBlank() && settings.chronosSetting.autoSyncRpDataOnWorkshopTurn) {
             // 每轮开始前毫秒级增量刷新只读 RP 数据镜像，保证 python3/rg 看到的是最新对话与记忆
-            runCatching { workspaceRpDataExporter.sync(workspaceId, settings) }
-                .onFailure { Log.w(TAG, "createContext: RP data mirror sync skipped/failed", it) }
+            try {
+                workspaceRpDataExporter.sync(workspaceId, settings)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(TAG, "createContext: RP data mirror sync skipped/failed", e)
+                rpSyncWarning = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+            }
         }
         // 模型、思考级别、搜索、工具等以会话上固定的配置为准
         val assistant = settings.getAssistantOf(conversation)
@@ -150,6 +159,7 @@ class ChatRequestFactory(
             isWorkspaceChat = isWorkspaceChat,
             workspaceId = workspaceId,
             workspacePreset = conversation.config?.workspacePreset,
+            rpSyncWarning = rpSyncWarning,
         )
     }
 
@@ -296,6 +306,15 @@ class ChatRequestFactory(
                         if (isNotEmpty()) appendLine()
                         append(directive)
                     }
+                }
+
+                // 工坊自动镜像同步失败提示（不阻塞对话，告知 Agent 可按需手动调用 rp_sync_data）
+                if (turn.isWorkspaceChat && !turn.rpSyncWarning.isNullOrBlank()) {
+                    if (isNotEmpty()) appendLine()
+                    append(
+                        "[Note] Automatic RP data mirror sync before this turn failed (${turn.rpSyncWarning}). " +
+                            "Files under /workspace/.kairos/rp/ may be stale; call `rp_sync_data` manually if you need a fresh snapshot."
+                    )
                 }
 
                 // 记忆

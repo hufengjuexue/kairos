@@ -27,6 +27,12 @@ data class RetryPolicy(
     }
 }
 
+/**
+ * 模型生成空正文（0 字回复或仅含思考链无正文）触发自动静默重试时的原因标识，
+ * 供上层 UI 区分空回复重试与网络异常重试。
+ */
+class EmptyResponseRetryException : IllegalStateException("empty_response")
+
 /** 第 [retry] 次重试（共 [maxRetries] 次）将在 [delay] 后开始，[cause] 是上一次失败的原因 */
 data class RetryAttempt(
     val cause: Throwable,

@@ -116,6 +116,7 @@ class SettingsStore internal constructor(
         val MEMORY_MODEL = stringPreferencesKey("memory_model")
         val MEMORY_MODEL_REASONING_LEVEL = stringPreferencesKey("memory_model_reasoning_level")
         val WORKSPACE_MODEL = stringPreferencesKey("workspace_model")
+        val WORKSPACE_MODEL_REASONING_LEVEL = stringPreferencesKey("workspace_model_reasoning_level")
         val TRANSLATE_MODEL = stringPreferencesKey("translate_model")
         val ENABLE_SUGGESTION = booleanPreferencesKey("enable_suggestion")
         val ENABLE_AUTO_TITLE = booleanPreferencesKey("enable_auto_title")

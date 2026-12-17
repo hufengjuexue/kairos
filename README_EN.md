@@ -25,7 +25,7 @@
 
 **Kairos v2.0** unifies pure front-stage storytelling with programmable back-stage world engineering:
 * **Chronos (Warm Gold Left Arc · Immersive Theater)**: Pure Android Jetpack Compose typography and fluid interaction — zero WebView wrappers, zero sampler-slider mysticism, and zero built-in commercial relay ads.
-* **Kairos (Platinum Blue Right Arc · Agent Workshop)**: Ships with an offline shared **Ubuntu 26.04 (ARM64) Linux runtime** (`python3`, `rg`, `jq`, `sqlite3`, `git`) and white-box RP skills. Workshop chats are physically isolated via Room v37 yet continuously bridged to your roleplay archives, relation graphs, and transcripts for scriptable continuity audits and memory maintenance.
+* **Kairos (Platinum Blue Right Arc · Agent Workshop)**: Ships with an offline shared **Ubuntu 24.04 (ARM64) Linux runtime** (`python3`, `rg`, `jq`, `sqlite3`, `git`) and white-box RP skills. Workshop chats are physically isolated via Room v37 yet continuously bridged to your roleplay archives, relation graphs, and transcripts for scriptable continuity audits and memory maintenance.
 * **Prompt Cache First**: Everything at the prefix (system prompt, permanent `/core.md` & `/state.md` anchors, memory index) stays byte-stable across turns. Deep `topics/*.md` archives, 2-hop temporal graph subgraphs, and overflowed early dialogue chunks are recalled on demand and injected strictly before the final `USER` message.
 
 ---
@@ -34,7 +34,7 @@
 
 ### 1. Chronos ⇄ Kairos Phase Transition & Embedded Linux Agent Workshop
 * **1.38s AGSL 3D Twin-Arc Energy Transition**: Android 13+ native GPU `RuntimeShader` at 120Hz mapping warm-gold **Chronos** (left arc) and platinum-blue **Kairos** (right arc), committing page switches silently at the 0.64s obsidian blackout peak (with an instant-switch toggle in Appearance settings). Dedicated dual-mode drawers remember each side's latest conversation seamlessly.
-* **Out-of-the-Box Shared Ubuntu 26.04 Rootfs**: Bundled offline Linux runtime in the ARM64 APK initializes silently on first launch and is shared across all local projects with zero duplicated footprint, plus one-tap health check/reinstall and **SSH remote workspace** support.
+* **Out-of-the-Box Shared Ubuntu 24.04 Rootfs**: Bundled offline Linux runtime in the ARM64 APK initializes silently on first launch and is shared across all local projects with zero duplicated footprint, plus one-tap health check/reinstall and **SSH remote workspace** support.
 * **Chronos Data Bridge & Built-In RP Skills**: Incrementally mirrors character cards, Markdown memories, `graph.json` temporal graphs, and full dialogue histories to `/workspace/.kairos/rp/` alongside `kairos_rp.py` and 3 built-in skills (`rp-continuity-audit`, `rp-memory-workshop`, `rp-story-compiler`).
 
 ### 2. Embedding 2 × Decision 2 Recall, Auto Dream & Temporal Relation Graph
@@ -67,7 +67,7 @@
 1. **Install**:
    * Download directly from [**GitHub Releases**](https://github.com/hufengjuexue/kairos/releases/latest) or search **`Kairos`** in [**Komi Store**](https://komistore.app/).
    * **Which APK should I pick?**
-     * `kairos-*-arm64-v8a.apk` (~60 MB, includes embedded offline shared Ubuntu 26.04 Agent rootfs) — **Recommended** for almost all modern Android phones (ARM64).
+     * `kairos-*-arm64-v8a.apk` (~60 MB, includes embedded offline shared Ubuntu 24.04 Agent rootfs) — **Recommended** for almost all modern Android phones (ARM64).
      * `kairos-*-universal.apk` (~63 MB) — Universal build (ARM64 + x86_64) for emulators or unknown CPU architectures.
 2. **Configure the Trio**: Open **Settings → Engine & Multimodal → AI Providers & Key Pool / Default Models** to set your **Chat Model**, **Embedding 2**, and **Decision 2** models.
 3. **Import & Switch Worlds**: Import any V2/V3 PNG or JSON character card to start in **Chronos**, and tap the twin-arc medallion in the drawer anytime to jump into the **Kairos Agent Workshop**.

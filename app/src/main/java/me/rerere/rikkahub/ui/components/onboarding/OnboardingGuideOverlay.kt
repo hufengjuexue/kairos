@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -727,13 +728,13 @@ private val OnboardingSlides = listOf(
         tag = "01 / 07 · 欢迎来到 Kairos",
         title = "基于 RikkaHub 纯净原生\n备份双向兼容 · 随时自由迁移",
         subtitle = "独立包名双开共存 · 零广告零锁死",
-        description = "Kairos 基于开源项目 RikkaHub 的原生 Compose 架构打造，专注现代沉浸式 AI 角色扮演与长线记忆体验，彻底剔除冗余推广中转。支持直接导入官方 RikkaHub 备份无痛迁移，也支持在「设置 → 备份与恢复」一键导出上游 RikkaHub 兼容备份，你的数据始终完全属于你。",
+        description = "Kairos 基于开源项目 RikkaHub 的原生 Compose 架构打造，专注现代沉浸式 AI 角色扮演与长线记忆体验，彻底剔除冗余推广中转。支持直接导入官方 RikkaHub 备份无痛迁移，也支持在「设置 → 数据与存储 → 备份与恢复」一键导出上游 RikkaHub 兼容备份，你的数据始终完全属于你。",
     ),
     OnboardingSlide(
         tag = "02 / 07 · 第一阶：零门槛先聊",
         title = "第一阶：零门槛先聊\n1 把 Key 就能直接开演",
         subtitle = "不限平台 · 先把天聊起来",
-        description = "刚装好 App 别被高阶参数吓到！先选任意一家你能拿到 Key 的平台（DeepSeek、硅基流动、OpenRouter、Google 等），在「设置 → 提供商」填入 1 把 LLM Key 保存，再去「模型设置 → 主对话模型」选好聊天模型，就能立刻开聊。",
+        description = "刚装好 App 别被高阶参数吓到！先选任意一家你能拿到 Key 的平台（DeepSeek、硅基流动、OpenRouter、Google 等），在「设置 → AI 提供商与号池」填入 1 把 LLM Key 保存，再去「默认模型和提示词 → 主对话模型」选好聊天模型，就能立刻开聊。",
     ),
     OnboardingSlide(
         tag = "03 / 07 · 第二阶：核心模型 01",
@@ -781,6 +782,10 @@ fun OnboardingGuideOverlay(
     val scope = rememberCoroutineScope()
     val currentPage = pagerState.currentPage
     val isLastPage = currentPage == OnboardingSlides.lastIndex
+
+    BackHandler {
+        onFinish()
+    }
 
     // 每切换一页，驱动该页内部的阶梯式 PPT 元素入场动画
     var activeBeat by remember { mutableIntStateOf(0) }
@@ -891,23 +896,14 @@ fun OnboardingGuideOverlay(
                         .padding(vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
                 ) {
-                    // 动态可点击演示舞台卡片（点击直接推进到下一张 PPT）
-                    Surface(
-                        onClick = {
-                            if (!isLastPage) {
-                                scope.launch { pagerState.animateScrollToPage(currentPage + 1) }
-                            } else {
-                                onGoToProviders()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(28.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                        ),
-                    ) {
+                    // 动态可点击演示舞台卡片（前几页轻触直接推进到下一张 PPT；末页展示免 API 路线 B，不误跳提供商）
+                    val stageCardShape = RoundedCornerShape(28.dp)
+                    val stageCardColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    val stageCardBorder = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    )
+                    val stageCardContent: @Composable () -> Unit = {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -955,6 +951,26 @@ fun OnboardingGuideOverlay(
                                 )
                             }
                         }
+                    }
+                    if (!isLastPage) {
+                        Surface(
+                            onClick = {
+                                scope.launch { pagerState.animateScrollToPage(currentPage + 1) }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = stageCardShape,
+                            color = stageCardColor,
+                            border = stageCardBorder,
+                            content = stageCardContent,
+                        )
+                    } else {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = stageCardShape,
+                            color = stageCardColor,
+                            border = stageCardBorder,
+                            content = stageCardContent,
+                        )
                     }
 
                     // 标题与精炼说明区
@@ -1085,7 +1101,7 @@ private fun PptDiagramStage(
                     index = "02",
                     icon = HugeIcons.Database02,
                     title = "官方备份直接导入 · 无痛迁移",
-                    detail = "原版 RikkaHub 备份可在「备份与恢复」直接还原",
+                    detail = "原版 RikkaHub 备份可在「设置 → 数据与存储」直接还原",
                     highlighted = beat >= 2,
                     accent = MaterialTheme.colorScheme.secondary,
                 )
@@ -1265,7 +1281,7 @@ private fun PptDiagramStage(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             PptMiniPill(
-                                text = "单独立项目每日：Hydrogen(20) + 3.8(20) + 3.6(20) + Emb2(1K) + Dec1(10K)",
+                                text = "单独立项目每日：Hydrogen(20) + 3.8(20) + 3.6(20) + Emb2(1K) + Decision 2(10K)",
                                 modifier = Modifier.fillMaxWidth(),
                                 active = beat >= 1,
                             )

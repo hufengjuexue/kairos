@@ -110,7 +110,8 @@ fun createWorkspaceRpTools(
             description = "Refresh the read-only RP data mirror at /workspace/.kairos/rp/ (characters, memories, relationship graphs, full conversation transcripts and dream cursors) for python3/rg/jq analysis.",
             parameters = { InputSchema.Obj(properties = buildJsonObject {}) },
             execute = {
-                val summary = exporter.sync(workspaceId, settings)
+                val latestSettings = settingsStore.awaitLoaded()
+                val summary = exporter.sync(workspaceId, latestSettings)
                 val payload = buildJsonObject {
                     put("synced_at", summary.syncedAt)
                     put("base_dir", summary.rootfsBaseDir)

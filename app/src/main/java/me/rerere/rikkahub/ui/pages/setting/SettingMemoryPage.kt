@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeFlexibleTopAppBar
@@ -32,6 +33,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -99,6 +101,7 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
 
     var cacheStats by remember { mutableStateOf<VectorStoreCache.Stats?>(null) }
     var showClearCacheConfirm by remember { mutableStateOf(false) }
+    var isClearing by remember { mutableStateOf(false) }
 
     fun reloadCacheStats() {
         scope.launch {
@@ -109,7 +112,14 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
     LaunchedEffect(Unit) {
         reloadCacheStats()
     }
+    LifecycleResumeEffect(Unit) {
+        reloadCacheStats()
+        onPauseOrDispose {}
+    }
 
+    val memoryEnabledCount = remember(settings.assistants) {
+        settings.assistants.count { it.enableMemory }
+    }
     val dreamEnabledCount = remember(settings.assistants) {
         settings.assistants.count { it.enableMemory && it.autoConsolidateMemory }
     }
@@ -117,7 +127,7 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
     Scaffold(
         topBar = {
             LargeFlexibleTopAppBar(
-                title = { Text("记忆与世界演进") },
+                title = { Text(stringResource(R.string.kairos_i18n_mem_page_title)) },
                 navigationIcon = { BackButton() },
                 scrollBehavior = scrollBehavior,
                 colors = CustomColors.topBarColors,
@@ -135,7 +145,7 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
                 val containerColor = MaterialTheme.colorScheme.secondaryContainer
                 val contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                 CardGroup(
-                    title = { Text("尾部向量召回与精排管线") },
+                    title = { Text(stringResource(R.string.kairos_i18n_mem_vector_pipeline_title)) },
                 ) {
                     switchItem(
                         checked = settings.vectorStorageEnabled,
@@ -147,16 +157,16 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
                                 contentColor = contentColor,
                             )
                         },
-                        headlineContent = { Text("启用尾部记忆向量检索") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_mem_vector_enable_title)) },
                         supportingContent = {
-                            Text("对记忆档案、关系图谱与溢出早年对话做非对称检索，仅尾部注入死保 Prompt Caching")
+                            Text(stringResource(R.string.kairos_i18n_mem_vector_enable_desc))
                         },
                     )
                     if (settings.vectorStorageEnabled) {
                         formItem(
-                            headlineContent = { Text("嵌入模型 (Embedding 2)") },
+                            headlineContent = { Text(stringResource(R.string.kairos_i18n_mem_embedding_model_title)) },
                             supportingContent = {
-                                Text("一阶段语义海选并持久化 VEC1 本地缓存；留空自动匹配可用嵌入模型或词法兜底")
+                                Text(stringResource(R.string.kairos_i18n_mem_embedding_model_desc))
                             },
                             leadingContent = {
                                 CardGroupIcon(
@@ -166,18 +176,22 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
                                 )
                             },
                         ) {
+                            val resolvedEmbeddingName = resolvedEmbedding?.displayName
                             ModelField(
                                 model = embeddingModel.currentModel,
                                 onClick = { embeddingModel.open() },
-                                placeholder = resolvedEmbedding?.displayName?.let { "自动匹配：$it" }
-                                    ?: "自动匹配（无嵌入模型时走词法兜底）",
+                                placeholder = if (resolvedEmbeddingName != null) {
+                                    stringResource(R.string.kairos_i18n_mem_embedding_auto_match, resolvedEmbeddingName)
+                                } else {
+                                    stringResource(R.string.kairos_i18n_mem_embedding_auto_fallback)
+                                },
                                 onClear = { vm.updateSettings { it.copy(vectorStorageModelId = null) } },
                             )
                         }
                         formItem(
-                            headlineContent = { Text("决策重排模型 (Decision 2)") },
+                            headlineContent = { Text(stringResource(R.string.kairos_i18n_mem_decision_model_title)) },
                             supportingContent = {
-                                Text("对 48 条候选记忆结合 6000 字近期语境精排裁决，过滤无关误召回")
+                                Text(stringResource(R.string.kairos_i18n_mem_decision_model_desc))
                             },
                             leadingContent = {
                                 CardGroupIcon(
@@ -187,31 +201,44 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
                                 )
                             },
                         ) {
+                            val resolvedDecisionName = resolvedDecision?.displayName
                             ModelField(
                                 model = decisionModel.currentModel,
                                 onClick = { decisionModel.open() },
-                                placeholder = resolvedDecision?.displayName?.let { "自动启用：$it" }
-                                    ?: "自动匹配 Decision 模型（无则跳过重排）",
+                                placeholder = if (resolvedDecisionName != null) {
+                                    stringResource(R.string.kairos_i18n_mem_decision_auto_enabled, resolvedDecisionName)
+                                } else {
+                                    stringResource(R.string.kairos_i18n_mem_decision_auto_fallback)
+                                },
                                 onClear = { vm.updateSettings { it.copy(vectorDecisionModelId = null) } },
                             )
                         }
                         formItem(
-                            headlineContent = { Text("语义相似度阈值") },
-                            supportingContent = { Text("越低召回越宽松，建议 20%~35% 交给 Decision 2 精排裁决") },
-                            trailingContent = { CardGroupValue("${(settings.vectorStorageThreshold * 100).toInt()}%") },
+                            headlineContent = { Text(stringResource(R.string.kairos_i18n_mem_similarity_threshold_title)) },
+                            supportingContent = { Text(stringResource(R.string.kairos_i18n_mem_similarity_threshold_desc)) },
+                            trailingContent = {
+                                CardGroupValue("${(settings.vectorStorageThreshold.coerceIn(0.1f, 0.8f) * 100).roundToInt()}%")
+                            },
                         ) {
                             Slider(
-                                value = settings.vectorStorageThreshold,
-                                onValueChange = { v -> vm.updateSettings { s -> s.copy(vectorStorageThreshold = v) } },
+                                value = settings.vectorStorageThreshold.coerceIn(0.1f, 0.8f),
+                                onValueChange = { v ->
+                                    val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.1f, 0.8f)
+                                    vm.updateSettings { s -> s.copy(vectorStorageThreshold = snapped) }
+                                },
                                 valueRange = 0.1f..0.8f,
                                 steps = 13,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
                         formItem(
-                            headlineContent = { Text("检索扫描深度") },
-                            supportingContent = { Text("取最近几条非系统消息拼接为本轮 Embedding Query") },
-                            trailingContent = { CardGroupValue("最近 ${settings.vectorStorageScanDepth} 条") },
+                            headlineContent = { Text(stringResource(R.string.kairos_i18n_mem_scan_depth_title)) },
+                            supportingContent = { Text(stringResource(R.string.kairos_i18n_mem_scan_depth_desc)) },
+                            trailingContent = {
+                                CardGroupValue(
+                                    stringResource(R.string.kairos_i18n_mem_scan_depth_value, settings.vectorStorageScanDepth)
+                                )
+                            },
                         ) {
                             Slider(
                                 value = settings.vectorStorageScanDepth.toFloat().coerceIn(1f, 8f),
@@ -231,7 +258,7 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
 
             item(key = "context_compress") {
                 CardGroup(
-                    title = { Text("长剧情上下文保护") },
+                    title = { Text(stringResource(R.string.kairos_i18n_mem_context_protect_title)) },
                 ) {
                     switchItem(
                         checked = settings.enableAutoCompress,
@@ -267,12 +294,18 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
             item(key = "auto_dream_overview") {
                 val defaultAssistantName = stringResource(R.string.assistant_page_default_assistant)
                 CardGroup(
-                    title = { Text("跨角色自动做梦与关系图谱") },
+                    title = { Text(stringResource(R.string.kairos_i18n_mem_auto_dream_group_title)) },
                 ) {
                     formItem(
-                        headlineContent = { Text("全局自动做梦覆盖") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_mem_auto_dream_override_title)) },
                         supportingContent = {
-                            Text("当前 $dreamEnabledCount / ${settings.assistants.size} 个角色已开启记忆与自动做梦整理")
+                            Text(
+                                stringResource(
+                                    R.string.kairos_i18n_mem_auto_dream_override_desc,
+                                    dreamEnabledCount,
+                                    memoryEnabledCount,
+                                )
+                            )
                         },
                         leadingContent = {
                             CardGroupIcon(
@@ -288,18 +321,43 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
                         ) {
                             FilledTonalButton(
                                 onClick = {
-                                    vm.updateSettings { s ->
-                                        s.copy(
-                                            assistants = s.assistants.map {
-                                                it.copy(enableMemory = true, autoConsolidateMemory = true)
-                                            }
+                                    val eligibleCount = settings.assistants.count { it.enableMemory }
+                                    if (eligibleCount == 0) {
+                                        toaster.show(
+                                            context.getString(R.string.kairos_i18n_mem_auto_dream_no_eligible_toast),
+                                            type = ToastType.Info,
                                         )
+                                    } else {
+                                        vm.updateSettings { s ->
+                                            s.copy(
+                                                assistants = s.assistants.map { assistant ->
+                                                    if (assistant.enableMemory) {
+                                                        assistant.copy(autoConsolidateMemory = true)
+                                                    } else {
+                                                        assistant
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        val skipped = settings.assistants.size - eligibleCount
+                                        val msg = if (skipped > 0) {
+                                            context.getString(
+                                                R.string.kairos_i18n_mem_auto_dream_enabled_partial_toast,
+                                                eligibleCount,
+                                                skipped,
+                                            )
+                                        } else {
+                                            context.getString(
+                                                R.string.kairos_i18n_mem_auto_dream_enabled_all_toast,
+                                                eligibleCount,
+                                            )
+                                        }
+                                        toaster.show(msg, type = ToastType.Success)
                                     }
-                                    toaster.show("已为全部角色开启记忆与自动做梦", type = ToastType.Success)
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("全部开启")
+                                Text(stringResource(R.string.kairos_i18n_mem_auto_dream_enable_all))
                             }
                             OutlinedButton(
                                 onClick = {
@@ -310,28 +368,36 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
                                             }
                                         )
                                     }
-                                    toaster.show("已暂停全部角色的后台自动做梦", type = ToastType.Info)
+                                    toaster.show(
+                                        context.getString(R.string.kairos_i18n_mem_auto_dream_paused_all_toast),
+                                        type = ToastType.Info,
+                                    )
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text("全部暂停")
+                                Text(stringResource(R.string.kairos_i18n_mem_auto_dream_pause_all))
                             }
                         }
                     }
                     settings.assistants.forEach { assistant ->
                         val displayName = assistant.name.ifBlank { defaultAssistantName }
-                        val statusText = when {
-                            !assistant.enableMemory -> "记忆已关闭"
-                            assistant.autoConsolidateMemory ->
-                                "自动做梦已开 · 满 ${assistant.autoConsolidateTurnThreshold} 轮 / ${assistant.autoConsolidateCharThreshold} 字触发"
-                            else -> "仅手动整理记忆"
-                        }
                         item(
                             onClick = {
                                 navController.navigate(Screen.AssistantMemory(assistant.id.toString()))
                             },
                             headlineContent = { Text(displayName) },
-                            supportingContent = { Text(statusText) },
+                            supportingContent = {
+                                val statusText = when {
+                                    !assistant.enableMemory -> stringResource(R.string.kairos_i18n_mem_assistant_status_disabled)
+                                    assistant.autoConsolidateMemory -> stringResource(
+                                        R.string.kairos_i18n_mem_assistant_status_auto_dream,
+                                        assistant.autoConsolidateTurnThreshold,
+                                        assistant.autoConsolidateCharThreshold,
+                                    )
+                                    else -> stringResource(R.string.kairos_i18n_mem_assistant_status_manual)
+                                }
+                                Text(statusText)
+                            },
                             trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
                         )
                     }
@@ -341,16 +407,20 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
             item(key = "vector_cache") {
                 val stats = cacheStats
                 CardGroup(
-                    title = { Text("本地 VEC1 向量缓存") },
+                    title = { Text(stringResource(R.string.kairos_i18n_mem_vec_cache_group_title)) },
                 ) {
                     formItem(
-                        headlineContent = { Text("非对称向量索引缓存") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_mem_vec_cache_title)) },
                         supportingContent = {
                             Text(
                                 if (stats == null) {
-                                    "正在统计缓存体积…"
+                                    stringResource(R.string.kairos_i18n_mem_vec_cache_counting)
                                 } else {
-                                    "已持久化 ${stats.fileCount} 条向量切片，占用 ${stats.totalBytes.fileSizeToString()}"
+                                    stringResource(
+                                        R.string.kairos_i18n_mem_vec_cache_stats,
+                                        stats.fileCount,
+                                        stats.totalBytes.fileSizeToString(),
+                                    )
                                 }
                             )
                         },
@@ -362,16 +432,30 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
                         ) {
                             OutlinedButton(
                                 onClick = { reloadCacheStats() },
+                                enabled = !isClearing,
                             ) {
-                                Text("刷新统计")
+                                Text(stringResource(R.string.kairos_i18n_mem_vec_cache_refresh))
                             }
                             FilledTonalButton(
                                 onClick = { showClearCacheConfirm = true },
-                                enabled = (stats?.fileCount ?: 0) > 0,
+                                enabled = !isClearing && (stats?.fileCount ?: 0) > 0,
                             ) {
-                                Icon(HugeIcons.Clean, contentDescription = null, modifier = Modifier.size(18.dp))
+                                if (isClearing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(HugeIcons.Clean, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
                                 Spacer(Modifier.width(6.dp))
-                                Text("清空并重建索引")
+                                Text(
+                                    if (isClearing) {
+                                        stringResource(R.string.kairos_i18n_mem_vec_cache_clearing)
+                                    } else {
+                                        stringResource(R.string.kairos_i18n_mem_vec_cache_clear_rebuild)
+                                    }
+                                )
                             }
                         }
                     }
@@ -389,22 +473,32 @@ fun SettingMemoryPage(vm: SettingVM = koinViewModel()) {
 
     RikkaConfirmDialog(
         show = showClearCacheConfirm,
-        title = "清空本地向量缓存",
+        title = stringResource(R.string.kairos_i18n_mem_vec_cache_clear_dialog_title),
         confirmText = stringResource(R.string.confirm),
         dismissText = stringResource(R.string.cancel),
         onConfirm = {
+            if (isClearing) return@RikkaConfirmDialog
             showClearCacheConfirm = false
+            isClearing = true
             scope.launch {
-                val removed = withContext(Dispatchers.IO) { VectorStoreCache.clearAll(context) }
-                MemoryVectorTailTransformer.clearAllFrozenRecalls()
-                reloadCacheStats()
-                toaster.show("已清理 $removed 条本地向量缓存，下次对话将按最新嵌入模型自动重建", type = ToastType.Success)
+                try {
+                    val removed = withContext(Dispatchers.IO) { VectorStoreCache.clearAll(context) }
+                    MemoryVectorTailTransformer.clearAllFrozenRecalls()
+                    MemoryVectorTailTransformer.resetFailureCooldowns()
+                    cacheStats = withContext(Dispatchers.IO) { VectorStoreCache.stats(context) }
+                    toaster.show(
+                        context.getString(R.string.kairos_i18n_mem_vec_cache_cleared_toast, removed),
+                        type = ToastType.Success,
+                    )
+                } finally {
+                    isClearing = false
+                }
             }
         },
         onDismiss = { showClearCacheConfirm = false },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("仅清理本地向量索引缓存文件，不会删除任何角色记忆档案、关系图谱或聊天记录。")
+            Text(stringResource(R.string.kairos_i18n_mem_vec_cache_clear_dialog_desc))
         }
     }
 }

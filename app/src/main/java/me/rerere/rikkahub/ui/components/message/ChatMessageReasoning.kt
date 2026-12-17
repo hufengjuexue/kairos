@@ -138,11 +138,13 @@ private fun ReasoningContent(
     loading: Boolean,
 ) {
     val isPreview = expandState == ReasoningCardState.Preview
-    val fontSizeRatio = LocalSettings.current.displaySetting.fontSizeRatio
+    val displaySetting = LocalSettings.current.displaySetting
+    val fontSizeRatio = displaySetting.fontSizeRatio
+    val lineHeightRatio = displaySetting.lineHeightRatio.coerceIn(0.9f, 1.8f)
     val bodySmall = MaterialTheme.typography.bodySmall
     val reasoningTextStyle = bodySmall.copy(
         fontSize = bodySmall.fontSize * fontSizeRatio,
-        lineHeight = bodySmall.lineHeight * fontSizeRatio,
+        lineHeight = bodySmall.lineHeight * fontSizeRatio * lineHeightRatio,
         fontFamily = LocalTextStyle.current.fontFamily,
     )
     Column(

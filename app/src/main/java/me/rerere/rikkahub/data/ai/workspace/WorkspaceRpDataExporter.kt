@@ -10,8 +10,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.rikkahub.data.ai.tools.dialogueMessages
@@ -28,6 +28,9 @@ import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.utils.JsonInstantPretty
 import me.rerere.workspace.WorkspaceManager
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -120,14 +123,26 @@ class WorkspaceRpDataExporter(
             )
         }
 
-        workspaceManager.ensureWorkspace(workspace.root)
+        val wsDir = workspaceManager.workspaceDir(workspace.root)
+        // 先确认工作区目录在磁盘上真实存在，避免与删除并发重新建出孤儿目录
+        if (!wsDir.isDirectory) {
+            return RpSyncSummary(
+                workspaceId = workspaceId,
+                syncedAt = now,
+                isBoundSubset = scope.isBoundSubset,
+                rootfsBaseDir = rootfsBaseDir,
+                characters = emptyList(),
+                skippedReason = "Workspace directory does not exist",
+            )
+        }
+        val filesDir = workspaceManager.filesDir(workspace.root).apply { mkdirs() }
         // 老工作区首次同步时顺手补齐白盒微底座 kairos_rp.py，绝不覆盖用户已有修改
-        val scriptsDir = File(workspaceManager.filesDir(workspace.root), "scripts").apply { mkdirs() }
+        val scriptsDir = File(filesDir, "scripts").apply { mkdirs() }
         val sdkFile = File(scriptsDir, "kairos_rp.py")
         if (!sdkFile.exists()) {
-            sdkFile.writeText(WorkspaceDefaults.DEFAULT_KAIROS_RP_PY)
+            writeTextAtomic(sdkFile, WorkspaceDefaults.DEFAULT_KAIROS_RP_PY)
         }
-        val rpDir = File(workspaceManager.filesDir(workspace.root), WorkspaceDefaults.RP_DATA_RELATIVE_DIR).apply {
+        val rpDir = File(filesDir, WorkspaceDefaults.RP_DATA_RELATIVE_DIR).apply {
             mkdirs()
         }
         val charsRootDir = File(rpDir, "characters").apply { mkdirs() }
@@ -137,11 +152,32 @@ class WorkspaceRpDataExporter(
         val activeSlugSet = HashSet<String>()
 
         for (assistant in scope.assistants) {
+            if (workspaceRepository.getById(workspaceId) == null || !wsDir.isDirectory) {
+                return RpSyncSummary(
+                    workspaceId = workspaceId,
+                    syncedAt = now,
+                    isBoundSubset = scope.isBoundSubset,
+                    rootfsBaseDir = rootfsBaseDir,
+                    characters = summaries,
+                    skippedReason = "Workspace deleted during sync",
+                )
+            }
             val slug = uniqueSlug(assistant, usedSlugs)
             activeSlugSet += slug
             val charDir = File(charsRootDir, slug).apply { mkdirs() }
             val summary = syncCharacter(assistant, slug, charDir, "$rootfsBaseDir/characters/$slug")
             summaries += summary
+        }
+
+        if (workspaceRepository.getById(workspaceId) == null || !wsDir.isDirectory) {
+            return RpSyncSummary(
+                workspaceId = workspaceId,
+                syncedAt = now,
+                isBoundSubset = scope.isBoundSubset,
+                rootfsBaseDir = rootfsBaseDir,
+                characters = summaries,
+                skippedReason = "Workspace deleted during sync",
+            )
         }
 
         // 清理已移出当前范围的旧角色镜像目录
@@ -184,7 +220,7 @@ class WorkspaceRpDataExporter(
                 }
             })
         }
-        File(rpDir, "lorebooks.json").writeText(JsonInstantPretty.encodeToString(lorebooksJson))
+        writeTextAtomic(File(rpDir, "lorebooks.json"), JsonInstantPretty.encodeToString(lorebooksJson))
 
         val personasJson = buildJsonObject {
             put("active_persona_id", settings.activePersonaId?.toString() ?: "")
@@ -202,7 +238,7 @@ class WorkspaceRpDataExporter(
                 }
             })
         }
-        File(rpDir, "personas.json").writeText(JsonInstantPretty.encodeToString(personasJson))
+        writeTextAtomic(File(rpDir, "personas.json"), JsonInstantPretty.encodeToString(personasJson))
 
         val manifestJson = buildJsonObject {
             put("workspace_id", workspaceId)
@@ -231,7 +267,7 @@ class WorkspaceRpDataExporter(
                 }
             })
         }
-        File(rpDir, "manifest.json").writeText(JsonInstantPretty.encodeToString(manifestJson))
+        writeTextAtomic(File(rpDir, "manifest.json"), JsonInstantPretty.encodeToString(manifestJson))
 
         return RpSyncSummary(
             workspaceId = workspaceId,
@@ -261,7 +297,7 @@ class WorkspaceRpDataExporter(
             put("card_creator_notes", assistant.cardCreatorNotes)
             put("system_prompt", assistant.systemPrompt)
         }
-        File(charDir, "profile.json").writeText(JsonInstantPretty.encodeToString(profileJson))
+        writeTextAtomic(File(charDir, "profile.json"), JsonInstantPretty.encodeToString(profileJson))
 
         // 2. 记忆文件镜像
         val memoriesDir = File(charDir, "memories").apply { mkdirs() }
@@ -273,7 +309,7 @@ class WorkspaceRpDataExporter(
             expectedMemoryPaths += target.canonicalPath
             target.parentFile?.mkdirs()
             if (!target.exists() || target.readText() != mem.content) {
-                target.writeText(mem.content)
+                writeTextAtomic(target, mem.content)
             }
         }
         pruneStaleFiles(memoriesDir, expectedMemoryPaths)
@@ -319,13 +355,13 @@ class WorkspaceRpDataExporter(
                 }
             })
         }
-        File(charDir, "graph.json").writeText(JsonInstantPretty.encodeToString(graphJson))
+        writeTextAtomic(File(charDir, "graph.json"), JsonInstantPretty.encodeToString(graphJson))
 
         // 4. 对话原文增量镜像 (.md + .jsonl) 与做梦水位线
         val convsDir = File(charDir, "conversations").apply { mkdirs() }
         val syncMetaFile = File(convsDir, ".sync_meta.json")
-        val previousTimestamps = readSyncMeta(syncMetaFile)
-        val nextTimestamps = LinkedHashMap<String, Long>()
+        val previousStamps = readSyncMeta(syncMetaFile)
+        val nextStamps = LinkedHashMap<String, String>()
         val conversations = conversationRepository.getAllConversationsOfAssistantFull(assistant.id)
         val expectedConvFiles = HashSet<String>()
         var updatedCount = 0
@@ -342,9 +378,10 @@ class WorkspaceRpDataExporter(
 
                 expectedConvFiles += mdFile.canonicalPath
                 expectedConvFiles += jsonlFile.canonicalPath
-                nextTimestamps[convId] = updatedAt
+                val stamp = conversationStamp(updatedAt, conv.title)
+                nextStamps[convId] = stamp
 
-                val needsWrite = previousTimestamps[convId] != updatedAt || !mdFile.exists() || !jsonlFile.exists()
+                val needsWrite = previousStamps[convId] != stamp || !mdFile.exists() || !jsonlFile.exists()
                 if (needsWrite) {
                     writeConversationMirror(conv, mdFile, jsonlFile)
                     updatedCount++
@@ -370,7 +407,8 @@ class WorkspaceRpDataExporter(
         val indexFile = File(convsDir, "index.json")
         expectedConvFiles += indexFile.canonicalPath
         expectedConvFiles += syncMetaFile.canonicalPath
-        indexFile.writeText(
+        writeTextAtomic(
+            indexFile,
             JsonInstantPretty.encodeToString(
                 buildJsonObject {
                     put("assistant_id", assistant.id.toString())
@@ -380,7 +418,7 @@ class WorkspaceRpDataExporter(
                 }
             )
         )
-        writeSyncMeta(syncMetaFile, nextTimestamps)
+        writeSyncMeta(syncMetaFile, nextStamps)
         pruneStaleFiles(convsDir, expectedConvFiles)
 
         return RpSyncCharacterSummary(
@@ -412,7 +450,7 @@ class WorkspaceRpDataExporter(
                 appendLine()
             }
         }
-        mdFile.writeText(md)
+        writeTextAtomic(mdFile, md)
 
         val jsonl = buildString {
             dialogue.forEachIndexed { idx, msg ->
@@ -425,25 +463,57 @@ class WorkspaceRpDataExporter(
                 appendLine(lineObj.toString())
             }
         }
-        jsonlFile.writeText(jsonl)
+        writeTextAtomic(jsonlFile, jsonl)
     }
 
-    private fun readSyncMeta(file: File): Map<String, Long> {
+    private fun conversationStamp(updatedAt: Long, title: String): String =
+        "$updatedAt:${title.ifBlank { "Untitled" }}"
+
+    private fun readSyncMeta(file: File): Map<String, String> {
         if (!file.isFile) return emptyMap()
         return runCatching {
             val obj = Json.parseToJsonElement(file.readText()).jsonObject
-            obj.mapValues { (_, v) -> v.jsonPrimitive.longOrNull ?: 0L }
+            obj.mapValues { (_, v) -> v.jsonPrimitive.contentOrNull.orEmpty() }
         }.getOrElse {
             Log.w(TAG, "readSyncMeta failed, will rewrite mirrors", it)
             emptyMap()
         }
     }
 
-    private fun writeSyncMeta(file: File, map: Map<String, Long>) {
+    private fun writeSyncMeta(file: File, map: Map<String, String>) {
         val obj: JsonObject = buildJsonObject {
             map.forEach { (k, v) -> put(k, v) }
         }
-        file.writeText(obj.toString())
+        writeTextAtomic(file, obj.toString())
+    }
+
+    /** 原子写盘：先落同目录临时 `.tmp`，再原子替换目标文件，防止并发读到半截 JSON/MD。 */
+    private fun writeTextAtomic(file: File, text: String) {
+        val parent = file.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val tmp = File(parent, ".${file.name}.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(text)
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: UnsupportedOperationException) {
+                if (!tmp.renameTo(file)) {
+                    Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        }
     }
 
     private fun pruneStaleFiles(rootDir: File, keepCanonicalPaths: Set<String>) {

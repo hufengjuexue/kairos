@@ -33,6 +33,25 @@ fun List<ProviderSetting>.findModelById(uuid: Uuid): Model? {
     return null
 }
 
+/** 仅在已启用的提供商中按 ID 查找模型；提供商被禁用或未找到时返回 null。 */
+fun Settings.findEnabledModelById(id: Uuid?): Model? {
+    if (id == null) return null
+    return providers.findEnabledModelById(id)
+}
+
+/** 仅在已启用的提供商列表里按 ID 查找模型。 */
+fun List<ProviderSetting>.findEnabledModelById(id: Uuid): Model? {
+    this.forEach { setting ->
+        if (!setting.enabled) return@forEach
+        setting.models.forEach { model ->
+            if (model.id == id) {
+                return model
+            }
+        }
+    }
+    return null
+}
+
 /**
  * 从历史归档 [Settings.archivedModels] 里按 ID 还原展示用 [Model]（仅用于显示名称与图标）。
  */

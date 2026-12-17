@@ -106,6 +106,17 @@ private fun Settings.withValuesInRange(): Settings = copy(
     defaultTTSPlaybackSpeed = defaultTTSPlaybackSpeed.coerceIn(0.5f, 2.0f),
     autoCompressThreshold = autoCompressThreshold.coerceIn(AUTO_COMPRESS_THRESHOLD_RANGE),
     proactiveMessageSetting = proactiveMessageSetting.normalized(),
+    chronosSetting = chronosSetting.copy(
+        customGlobalDirective = chronosSetting.customGlobalDirective
+            .trim()
+            .take(ChronosSetting.MAX_CUSTOM_GLOBAL_DIRECTIVE_LENGTH),
+        globalTimelineIntervalMinutes = chronosSetting.globalTimelineIntervalMinutes.coerceAtLeast(1),
+        emptyResponseMaxRetries = chronosSetting.emptyResponseMaxRetries.coerceIn(0, 3),
+    ),
+    displaySetting = displaySetting.copy(
+        lineHeightRatio = displaySetting.lineHeightRatio.coerceIn(0.9f, 1.8f),
+        paragraphSpacingRatio = displaySetting.paragraphSpacingRatio.coerceIn(0.4f, 2.0f),
+    ),
 )
 
 /** 自动压缩触发比例的可选范围，设置页的滑块也用它 */

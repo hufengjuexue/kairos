@@ -48,6 +48,7 @@ data class Settings(
     val memoryModelReasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
     // Agent 工坊默认模型，没设置时回退记忆整理模型 -> 快速模型 -> 主对话模型
     val workspaceModelId: Uuid? = null,
+    val workspaceModelReasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
     val enableAutoTitle: Boolean = true,
     val titlePrompt: String = DEFAULT_TITLE_PROMPT,
     val translateModeId: Uuid = Uuid.random(),
@@ -313,6 +314,7 @@ data class ChronosSetting(
     val pacing: NarrativePacing = NarrativePacing.FREE,
     val preventUserImpersonation: Boolean = false,
     val reduceTranslationese: Boolean = false,
+    val customGlobalDirective: String = "",
     val globalTimelineMode: GlobalTimelineMode = GlobalTimelineMode.FOLLOW_CHARACTER,
     val globalTimelineIntervalMinutes: Int = 60,
     val emptyResponseMaxRetries: Int = 2,
@@ -334,10 +336,20 @@ data class ChronosSetting(
                 add("严禁替用户发言、代写用户台词或越权决定用户的行动与心理反应")
             }
             if (reduceTranslationese) {
-                add("使用自然地道、克制有颗粒感的现代中文表达，避免生硬翻译腔与刻板套话")
+                add("保持与当前对话一致的语言，使用自然地道、克制有颗粒感的表达，避免生硬翻译腔与套话")
+            }
+            val customClause = customGlobalDirective
+                .trim()
+                .take(MAX_CUSTOM_GLOBAL_DIRECTIVE_LENGTH)
+            if (customClause.isNotEmpty()) {
+                add(customClause.trimEnd('。', '；', ';').ifEmpty { customClause })
             }
         }
         if (clauses.isEmpty()) return null
         return "[叙事规范] ${clauses.joinToString("；")}。"
+    }
+
+    companion object {
+        const val MAX_CUSTOM_GLOBAL_DIRECTIVE_LENGTH = 240
     }
 }

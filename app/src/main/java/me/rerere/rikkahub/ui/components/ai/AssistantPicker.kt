@@ -81,7 +81,7 @@ fun AssistantPicker(
                 )
 
                 if (trailingAction != null) {
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
                     trailingAction()
                 }
 

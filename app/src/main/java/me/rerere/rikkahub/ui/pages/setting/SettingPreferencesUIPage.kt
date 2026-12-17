@@ -14,16 +14,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.LocalTextStyle
@@ -36,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,6 +57,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ui.toast.ToastType
 import java.io.File
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,6 +67,7 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.Delete02
 import me.rerere.hugeicons.stroke.FileImport
+import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.data.datastore.ChatFontFamily
@@ -77,6 +82,7 @@ import me.rerere.rikkahub.ui.components.ui.CardGroupValue
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceButtons
 import me.rerere.rikkahub.ui.components.ui.ConnectedChoiceLabel
 import me.rerere.rikkahub.ui.components.ui.switchItem
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.ui.theme.rememberChatFontFamily
@@ -93,13 +99,17 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
     val chatFontFamily = rememberChatFontFamily(displaySetting)
     var showActionsEditor by remember { mutableStateOf(false) }
 
-    fun updateDisplaySetting(setting: DisplaySetting) {
-        displaySetting = setting
-        vm.updateSettings { it.copy(displaySetting = setting) }
+    fun updateDisplaySetting(transform: (DisplaySetting) -> DisplaySetting) {
+        displaySetting = transform(displaySetting)
+        vm.updateSettings { it.copy(displaySetting = transform(it.displaySetting)) }
     }
 
     val importSuccessMsg = stringResource(R.string.setting_display_page_custom_font_import_success)
     val importFailedMsg = stringResource(R.string.setting_display_page_custom_font_import_failed)
+    val resetSuccessMsg = stringResource(R.string.kairos_opt_p2_typography_reset_toast)
+    val activeTypographyPreset = remember(displaySetting) {
+        TypographyPreset.match(displaySetting)
+    }
     val fontPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -110,13 +120,13 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                     importCustomChatFontInternal(context, uri)
                 }
             }.onSuccess { importedFont ->
-                updateDisplaySetting(
-                    displaySetting.copy(
+                updateDisplaySetting {
+                    it.copy(
                         chatFontFamily = ChatFontFamily.CUSTOM,
                         chatCustomFontPath = importedFont.relativePath,
                         chatCustomFontName = importedFont.displayName,
                     )
-                )
+                }
                 toaster.show(importSuccessMsg, type = ToastType.Success)
             }.onFailure { error ->
                 toaster.show(importFailedMsg.format(error.message.orEmpty()), type = ToastType.Error)
@@ -130,7 +140,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
         topBar = {
             LargeFlexibleTopAppBar(
                 title = {
-                    Text("沉浸阅读与排版")
+                    Text(stringResource(R.string.kairos_i18n_ui_title))
                 },
                 navigationIcon = {
                     BackButton()
@@ -147,27 +157,74 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
             contentPadding = contentPadding + PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            item(key = "typography_presets") {
+                CardGroup(
+                    title = { Text(stringResource(R.string.kairos_opt_p2_typography_preset_section)) },
+                ) {
+                    formItem(
+                        headlineContent = { Text(stringResource(R.string.kairos_opt_p2_typography_preset_title)) },
+                        supportingContent = { Text(stringResource(R.string.kairos_opt_p2_typography_preset_desc)) },
+                        trailingContent = {
+                            TextButton(
+                                onClick = {
+                                    updateDisplaySetting { current -> current.resetTypographyDefaults() }
+                                    toaster.show(resetSuccessMsg, type = ToastType.Success)
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = HugeIcons.Refresh01,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.kairos_opt_p2_typography_preset_reset))
+                            }
+                        },
+                    ) {
+                        ConnectedChoiceButtons<TypographyPreset?>(
+                            options = TypographyPreset.entries,
+                            selected = activeTypographyPreset,
+                            onSelect = { preset ->
+                                preset?.let { target ->
+                                    updateDisplaySetting { current -> target.applyTo(current) }
+                                }
+                            },
+                        ) { preset, selected ->
+                            ConnectedChoiceLabel(
+                                text = when (preset) {
+                                    TypographyPreset.STANDARD -> stringResource(R.string.kairos_opt_p2_typography_preset_standard)
+                                    TypographyPreset.NOVEL -> stringResource(R.string.kairos_opt_p2_typography_preset_novel)
+                                    TypographyPreset.CHAT_BUBBLE -> stringResource(R.string.kairos_opt_p2_typography_preset_bubble)
+                                    null -> ""
+                                },
+                                selected = selected,
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
                 CardGroup(
                     title = { Text(stringResource(R.string.setting_page_message_display_settings)) },
                 ) {
                     switchItem(
                         checked = displaySetting.showUserAvatar,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(showUserAvatar = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(showUserAvatar = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_show_user_avatar_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_show_user_avatar_title)) },
                     )
                     switchItem(
                         checked = displaySetting.showAssistantBubble,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(showAssistantBubble = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(showAssistantBubble = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_show_assistant_bubble_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_show_assistant_bubble_title)) },
                     )
                     if (displaySetting.showAssistantBubble) {
                         switchItem(
                             checked = displaySetting.splitAssistantBubbleByParagraph,
-                            onCheckedChange = {
-                                updateDisplaySetting(displaySetting.copy(splitAssistantBubbleByParagraph = it))
+                            onCheckedChange = { checked ->
+                                updateDisplaySetting { it.copy(splitAssistantBubbleByParagraph = checked) }
                             },
                             supportingContent = { Text(stringResource(R.string.setting_display_page_split_assistant_bubble_desc)) },
                             headlineContent = { Text(stringResource(R.string.setting_display_page_split_assistant_bubble_title)) },
@@ -175,12 +232,15 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                     }
                     formItem(
                         headlineContent = { Text(stringResource(R.string.setting_display_page_bubble_opacity_title)) },
-                        trailingContent = { CardGroupValue("${(displaySetting.bubbleOpacity * 100).roundToInt()}%") },
+                        trailingContent = {
+                            CardGroupValue("${(displaySetting.bubbleOpacity.coerceIn(0.1f, 1.0f) * 100).roundToInt()}%")
+                        },
                     ) {
                         Slider(
-                            value = displaySetting.bubbleOpacity,
-                            onValueChange = {
-                                updateDisplaySetting(displaySetting.copy(bubbleOpacity = it))
+                            value = displaySetting.bubbleOpacity.coerceIn(0.1f, 1.0f),
+                            onValueChange = { raw ->
+                                val snapped = ((raw * 10f).roundToInt() / 10f).coerceIn(0.1f, 1.0f)
+                                updateDisplaySetting { it.copy(bubbleOpacity = snapped) }
                             },
                             valueRange = 0.1f..1.0f,
                             steps = 8,
@@ -192,29 +252,29 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
 
             item {
                 CardGroup(
-                    title = { Text("消息元信息") },
+                    title = { Text(stringResource(R.string.kairos_i18n_ui_section_metadata)) },
                 ) {
                     switchItem(
                         checked = displaySetting.showModelIcon,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(showModelIcon = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(showModelIcon = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_chat_list_model_icon_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_chat_list_model_icon_title)) },
                     )
                     switchItem(
                         checked = displaySetting.showModelName,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(showModelName = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(showModelName = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_show_model_name_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_show_model_name_title)) },
                     )
                     switchItem(
                         checked = displaySetting.showDateTimeInMessage,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(showDateTimeInMessage = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(showDateTimeInMessage = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_show_datetime_in_message_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_show_datetime_in_message_title)) },
                     )
                     switchItem(
                         checked = displaySetting.showTokenUsage,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(showTokenUsage = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(showTokenUsage = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_show_token_usage_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_show_token_usage_title)) },
                     )
@@ -223,17 +283,17 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
 
             item {
                 CardGroup(
-                    title = { Text("RP 阅读高亮与操作栏") },
+                    title = { Text(stringResource(R.string.kairos_i18n_ui_section_rp_actions)) },
                 ) {
                     switchItem(
                         checked = displaySetting.showThinkingContent,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(showThinkingContent = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(showThinkingContent = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_show_thinking_content_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_show_thinking_content_title)) },
                     )
                     switchItem(
                         checked = displaySetting.autoCloseThinking,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(autoCloseThinking = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(autoCloseThinking = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_auto_collapse_thinking_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_auto_collapse_thinking_title)) },
                     )
@@ -243,7 +303,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                         ConnectedChoiceButtons(
                             options = ChainOfThoughtStyle.entries,
                             selected = displaySetting.chainOfThoughtStyle,
-                            onSelect = { updateDisplaySetting(displaySetting.copy(chainOfThoughtStyle = it)) },
+                            onSelect = { style -> updateDisplaySetting { it.copy(chainOfThoughtStyle = style) } },
                         ) { style, selected ->
                             ConnectedChoiceLabel(
                                 text = when (style) {
@@ -256,17 +316,18 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                     }
                     switchItem(
                         checked = displaySetting.enableLatexRendering,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(enableLatexRendering = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(enableLatexRendering = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_enable_latex_rendering_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_enable_latex_rendering_title)) },
                     )
                     switchItem(
                         checked = displaySetting.enableQuoteHighlight,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(enableQuoteHighlight = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(enableQuoteHighlight = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_enable_quote_highlight_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_enable_quote_highlight_title)) },
                     )
                     if (displaySetting.enableQuoteHighlight) {
+                        val isQuoteHexError = !isValidHexColorInput(displaySetting.quoteColorHex)
                         formItem(
                             headlineContent = { Text(stringResource(R.string.setting_display_page_quote_color)) },
                             supportingContent = { Text(stringResource(R.string.setting_display_page_rp_colors_desc)) },
@@ -277,10 +338,16 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                             ) {
                                 OutlinedTextField(
                                     value = displaySetting.quoteColorHex,
-                                    onValueChange = { updateDisplaySetting(displaySetting.copy(quoteColorHex = it.take(9))) },
+                                    onValueChange = { raw -> updateDisplaySetting { it.copy(quoteColorHex = raw.take(9)) } },
                                     label = { Text(stringResource(R.string.setting_display_page_quote_color)) },
                                     placeholder = { Text("#E18A24") },
                                     singleLine = true,
+                                    isError = isQuoteHexError,
+                                    supportingText = if (isQuoteHexError) {
+                                        { Text(stringResource(R.string.kairos_i18n_ui_quote_hex_error)) }
+                                    } else {
+                                        null
+                                    },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                                 val presets = remember {
@@ -312,15 +379,15 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                                                     shape = CircleShape,
                                                 )
                                                 .clickable {
-                                                    updateDisplaySetting(displaySetting.copy(quoteColorHex = hex))
+                                                    updateDisplaySetting { it.copy(quoteColorHex = hex) }
                                                 },
                                         )
                                     }
                                     if (displaySetting.quoteColorHex.isNotBlank()) {
                                         TextButton(
-                                            onClick = { updateDisplaySetting(displaySetting.copy(quoteColorHex = "")) },
+                                            onClick = { updateDisplaySetting { it.copy(quoteColorHex = "") } },
                                         ) {
-                                            Text("恢复默认")
+                                            Text(stringResource(R.string.kairos_i18n_ui_reset_default))
                                         }
                                     }
                                 }
@@ -329,7 +396,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                     }
                     switchItem(
                         checked = displaySetting.enableBracketButton,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(enableBracketButton = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(enableBracketButton = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_bracket_button_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_bracket_button_title)) },
                     )
@@ -351,7 +418,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                                         FilterChip(
                                             selected = displaySetting.bracketButtonSymbol == preset,
                                             onClick = {
-                                                updateDisplaySetting(displaySetting.copy(bracketButtonSymbol = preset))
+                                                updateDisplaySetting { it.copy(bracketButtonSymbol = preset) }
                                             },
                                             label = { Text(preset) },
                                         )
@@ -359,7 +426,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                                 }
                                 OutlinedTextField(
                                     value = displaySetting.bracketButtonSymbol,
-                                    onValueChange = { updateDisplaySetting(displaySetting.copy(bracketButtonSymbol = it.take(8))) },
+                                    onValueChange = { raw -> updateDisplaySetting { it.copy(bracketButtonSymbol = raw.take(8)) } },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
@@ -368,10 +435,16 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                     }
                     item(
                         onClick = { showActionsEditor = true },
-                        headlineContent = { Text("自定义消息操作栏") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_ui_custom_actions_title)) },
                         supportingContent = {
                             val normalized = displaySetting.messageActionsConfig.normalized()
-                            Text("底栏直显 ${normalized.quickActions.size} 项 · 菜单折叠 ${normalized.menuActions.size} 项")
+                            Text(
+                                stringResource(
+                                    R.string.kairos_i18n_ui_custom_actions_summary,
+                                    normalized.quickActions.size,
+                                    normalized.menuActions.size,
+                                )
+                            )
                         },
                         trailingContent = { Icon(HugeIcons.ArrowRight01, contentDescription = null) },
                     )
@@ -380,7 +453,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
 
             item {
                 CardGroup(
-                    title = { Text("小说级字体与间距排版") },
+                    title = { Text(stringResource(R.string.kairos_i18n_ui_section_typography)) },
                 ) {
                     formItem(
                         headlineContent = { Text(stringResource(R.string.setting_display_page_chat_font_family_title)) },
@@ -392,7 +465,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                                 if (family == ChatFontFamily.CUSTOM && displaySetting.chatCustomFontPath.isBlank()) {
                                     fontPickerLauncher.launch(CustomFontMimeTypesUI)
                                 } else {
-                                    updateDisplaySetting(displaySetting.copy(chatFontFamily = family))
+                                    updateDisplaySetting { it.copy(chatFontFamily = family) }
                                 }
                             },
                             minHeight = 64.dp,
@@ -443,13 +516,13 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                                     IconButton(
                                         onClick = {
                                             deleteCustomChatFontInternal(context, displaySetting.chatCustomFontPath)
-                                            updateDisplaySetting(
-                                                displaySetting.copy(
+                                            updateDisplaySetting {
+                                                it.copy(
                                                     chatFontFamily = ChatFontFamily.DEFAULT,
                                                     chatCustomFontPath = "",
                                                     chatCustomFontName = "",
                                                 )
-                                            )
+                                            }
                                         }
                                     ) {
                                         Icon(
@@ -465,28 +538,33 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                     )
                     formItem(
                         headlineContent = { Text(stringResource(R.string.setting_display_page_font_size_title)) },
-                        trailingContent = { CardGroupValue("${(displaySetting.fontSizeRatio * 100).toInt()}%") },
+                        trailingContent = {
+                            CardGroupValue("${(displaySetting.fontSizeRatio.coerceIn(0.5f, 2.0f) * 100).roundToInt()}%")
+                        },
                     ) {
                         Slider(
-                            value = displaySetting.fontSizeRatio,
-                            onValueChange = {
-                                updateDisplaySetting(displaySetting.copy(fontSizeRatio = it))
+                            value = displaySetting.fontSizeRatio.coerceIn(0.5f, 2.0f),
+                            onValueChange = { raw ->
+                                val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(0.5f, 2.0f)
+                                updateDisplaySetting { it.copy(fontSizeRatio = snapped) }
                             },
-                            valueRange = 0.5f..2f,
-                            steps = 11,
+                            valueRange = 0.5f..2.0f,
+                            steps = 29,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                     formItem(
-                        headlineContent = { Text("正文行高") },
-                        supportingContent = { Text("拉大行高可显著减轻长段 RP 文本的阅读拥挤感") },
-                        trailingContent = { CardGroupValue("${"%.2f".format(displaySetting.lineHeightRatio)}x") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_ui_line_height_title)) },
+                        supportingContent = { Text(stringResource(R.string.kairos_i18n_ui_line_height_desc)) },
+                        trailingContent = {
+                            CardGroupValue("${String.format(Locale.US, "%.2f", displaySetting.lineHeightRatio.coerceIn(0.9f, 1.8f))}x")
+                        },
                     ) {
                         Slider(
                             value = displaySetting.lineHeightRatio.coerceIn(0.9f, 1.8f),
-                            onValueChange = {
-                                val snapped = (it * 20).roundToInt() / 20f
-                                updateDisplaySetting(displaySetting.copy(lineHeightRatio = snapped))
+                            onValueChange = { raw ->
+                                val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(0.9f, 1.8f)
+                                updateDisplaySetting { it.copy(lineHeightRatio = snapped) }
                             },
                             valueRange = 0.9f..1.8f,
                             steps = 17,
@@ -494,35 +572,43 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                         )
                     }
                     formItem(
-                        headlineContent = { Text("段落间距") },
-                        supportingContent = { Text("调节台词与动作旁白段落之间的呼吸留白") },
-                        trailingContent = { CardGroupValue("${"%.1f".format(displaySetting.paragraphSpacingRatio)}x") },
+                        headlineContent = { Text(stringResource(R.string.kairos_i18n_ui_paragraph_spacing_title)) },
+                        supportingContent = { Text(stringResource(R.string.kairos_i18n_ui_paragraph_spacing_desc)) },
+                        trailingContent = {
+                            CardGroupValue("${String.format(Locale.US, "%.1f", displaySetting.paragraphSpacingRatio.coerceIn(0.6f, 2.0f))}x")
+                        },
                     ) {
                         Slider(
                             value = displaySetting.paragraphSpacingRatio.coerceIn(0.6f, 2.0f),
-                            onValueChange = {
-                                val snapped = (it * 10).roundToInt() / 10f
-                                updateDisplaySetting(displaySetting.copy(paragraphSpacingRatio = snapped))
+                            onValueChange = { raw ->
+                                val snapped = ((raw * 10f).roundToInt() / 10f).coerceIn(0.6f, 2.0f)
+                                updateDisplaySetting { it.copy(paragraphSpacingRatio = snapped) }
                             },
                             valueRange = 0.6f..2.0f,
                             steps = 13,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        // 实时 RP 排版预览（同步反映字体、字号、行高、段间距与引号高亮色）
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.large,
-                            color = MaterialTheme.colorScheme.surfaceContainer,
+                        // 实时 RP 排版预览（同步反映字体、字号、行高、段间距与引号高亮色，拖动零滞后）
+                        CompositionLocalProvider(
+                            LocalSettings provides settings.copy(displaySetting = displaySetting)
                         ) {
-                            MarkdownBlock(
-                                content = "（雨点敲在玻璃窗上，她偏过头看你，指尖轻轻摩挲着温热的杯沿。）\n\n“这么晚还没睡，是在等我把昨晚没讲完的那一段接着说完吗？”\n\n灯光沿着桌面斜斜铺开，屋里安静得只剩下钟摆轻轻走动的声音。",
-                                modifier = Modifier.padding(12.dp),
-                                style = LocalTextStyle.current.copy(
-                                    fontSize = LocalTextStyle.current.fontSize * displaySetting.fontSizeRatio,
-                                    lineHeight = LocalTextStyle.current.lineHeight * displaySetting.fontSizeRatio * displaySetting.lineHeightRatio.coerceIn(0.85f, 1.8f),
-                                    fontFamily = chatFontFamily,
-                                ),
-                            )
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.large,
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                            ) {
+                                val fontRatio = displaySetting.fontSizeRatio.coerceIn(0.5f, 2.0f)
+                                val lineRatio = displaySetting.lineHeightRatio.coerceIn(0.9f, 1.8f)
+                                MarkdownBlock(
+                                    content = stringResource(R.string.kairos_i18n_ui_rp_preview_sample),
+                                    modifier = Modifier.padding(12.dp),
+                                    style = LocalTextStyle.current.copy(
+                                        fontSize = LocalTextStyle.current.fontSize * fontRatio,
+                                        lineHeight = LocalTextStyle.current.lineHeight * fontRatio * lineRatio,
+                                        fontFamily = chatFontFamily,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -534,19 +620,19 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                 ) {
                     switchItem(
                         checked = displaySetting.codeBlockAutoWrap,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(codeBlockAutoWrap = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(codeBlockAutoWrap = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_code_block_auto_wrap_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_code_block_auto_wrap_title)) },
                     )
                     switchItem(
                         checked = displaySetting.codeBlockAutoCollapse,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(codeBlockAutoCollapse = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(codeBlockAutoCollapse = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_code_block_auto_collapse_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_code_block_auto_collapse_title)) },
                     )
                     switchItem(
                         checked = displaySetting.showLineNumbers,
-                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(showLineNumbers = it)) },
+                        onCheckedChange = { checked -> updateDisplaySetting { it.copy(showLineNumbers = checked) } },
                         supportingContent = { Text(stringResource(R.string.setting_display_page_show_line_numbers_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_show_line_numbers_title)) },
                     )
@@ -559,11 +645,98 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
         MessageActionsEditorSheet(
             config = displaySetting.messageActionsConfig,
             onConfigChange = { updatedConfig ->
-                updateDisplaySetting(displaySetting.copy(messageActionsConfig = updatedConfig.normalized()))
+                updateDisplaySetting { it.copy(messageActionsConfig = updatedConfig.normalized()) }
             },
             onDismissRequest = { showActionsEditor = false },
         )
     }
+}
+
+private val DefaultTypographyDisplaySetting = DisplaySetting()
+
+private enum class TypographyPreset(
+    val chatFontFamily: ChatFontFamily,
+    val fontSizeRatio: Float,
+    val lineHeightRatio: Float,
+    val paragraphSpacingRatio: Float,
+    val showAssistantBubble: Boolean,
+    val splitAssistantBubbleByParagraph: Boolean,
+    val enableQuoteHighlight: Boolean,
+) {
+    STANDARD(
+        chatFontFamily = DefaultTypographyDisplaySetting.chatFontFamily,
+        fontSizeRatio = DefaultTypographyDisplaySetting.fontSizeRatio,
+        lineHeightRatio = DefaultTypographyDisplaySetting.lineHeightRatio,
+        paragraphSpacingRatio = DefaultTypographyDisplaySetting.paragraphSpacingRatio,
+        showAssistantBubble = DefaultTypographyDisplaySetting.showAssistantBubble,
+        splitAssistantBubbleByParagraph = DefaultTypographyDisplaySetting.splitAssistantBubbleByParagraph,
+        enableQuoteHighlight = DefaultTypographyDisplaySetting.enableQuoteHighlight,
+    ),
+    NOVEL(
+        chatFontFamily = ChatFontFamily.SERIF,
+        fontSizeRatio = 1.05f,
+        lineHeightRatio = 1.45f,
+        paragraphSpacingRatio = 1.35f,
+        showAssistantBubble = false,
+        splitAssistantBubbleByParagraph = false,
+        enableQuoteHighlight = true,
+    ),
+    CHAT_BUBBLE(
+        chatFontFamily = ChatFontFamily.DEFAULT,
+        fontSizeRatio = 1.0f,
+        lineHeightRatio = 1.15f,
+        paragraphSpacingRatio = 1.05f,
+        showAssistantBubble = true,
+        splitAssistantBubbleByParagraph = true,
+        enableQuoteHighlight = false,
+    );
+
+    fun applyTo(setting: DisplaySetting): DisplaySetting = setting.copy(
+        chatFontFamily = chatFontFamily,
+        fontSizeRatio = fontSizeRatio,
+        lineHeightRatio = lineHeightRatio,
+        paragraphSpacingRatio = paragraphSpacingRatio,
+        showAssistantBubble = showAssistantBubble,
+        splitAssistantBubbleByParagraph = splitAssistantBubbleByParagraph,
+        enableQuoteHighlight = enableQuoteHighlight,
+    )
+
+    companion object {
+        fun match(setting: DisplaySetting): TypographyPreset? = entries.firstOrNull { preset ->
+            setting.chatFontFamily == preset.chatFontFamily &&
+                abs(setting.fontSizeRatio - preset.fontSizeRatio) < 0.001f &&
+                abs(setting.lineHeightRatio - preset.lineHeightRatio) < 0.001f &&
+                abs(setting.paragraphSpacingRatio - preset.paragraphSpacingRatio) < 0.001f &&
+                setting.showAssistantBubble == preset.showAssistantBubble &&
+                setting.splitAssistantBubbleByParagraph == preset.splitAssistantBubbleByParagraph &&
+                setting.enableQuoteHighlight == preset.enableQuoteHighlight
+        }
+    }
+}
+
+private fun DisplaySetting.resetTypographyDefaults(): DisplaySetting {
+    val defaults = DefaultTypographyDisplaySetting
+    return copy(
+        chatFontFamily = defaults.chatFontFamily,
+        fontSizeRatio = defaults.fontSizeRatio,
+        lineHeightRatio = defaults.lineHeightRatio,
+        paragraphSpacingRatio = defaults.paragraphSpacingRatio,
+        showAssistantBubble = defaults.showAssistantBubble,
+        splitAssistantBubbleByParagraph = defaults.splitAssistantBubbleByParagraph,
+        bubbleOpacity = defaults.bubbleOpacity,
+        enableQuoteHighlight = defaults.enableQuoteHighlight,
+        quoteColorHex = defaults.quoteColorHex,
+        enableBracketButton = defaults.enableBracketButton,
+        bracketButtonSymbol = defaults.bracketButtonSymbol,
+    )
+}
+
+private fun isValidHexColorInput(input: String): Boolean {
+    val trimmed = input.trim()
+    if (trimmed.isEmpty()) return true
+    val clean = trimmed.removePrefix("#")
+    return (clean.length == 6 || clean.length == 8) &&
+        clean.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
 }
 
 private val CustomFontMimeTypesUI = arrayOf(

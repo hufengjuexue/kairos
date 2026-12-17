@@ -112,6 +112,7 @@ internal class InteractionsAPI(
     private val client: OkHttpClient,
     private val keyRoulette: KeyRoulette = KeyRoulette.default(),
     private val firstEventTimeoutMs: Long = DEFAULT_GOOGLE_FIRST_EVENT_TIMEOUT_MS,
+    private val midStreamStallTimeoutMs: Long = DEFAULT_GOOGLE_MID_STREAM_STALL_TIMEOUT_MS,
     private val authorize: suspend (ProviderSetting.Google, Request) -> Request = { _, request -> request },
 ) {
     private fun isFailoverStatusCode(code: Int): Boolean =
@@ -231,6 +232,7 @@ internal class InteractionsAPI(
         val hasEmittedEvent = AtomicBoolean(false)
         val activeEventSource = AtomicReference<EventSource?>(null)
         val activeWatchdog = AtomicReference<Job?>(null)
+        val activeStallWatchdog = AtomicReference<Job?>(null)
         val triedCandidates = ConcurrentHashMap.newKeySet<GoogleDispatchCandidate>()
         val scope = this
 
@@ -267,9 +269,36 @@ internal class InteractionsAPI(
                 val successReported = AtomicBoolean(false)
                 val attemptEventSource = AtomicReference<EventSource?>(null)
                 val attemptWatchdog = AtomicReference<Job?>(null)
+                val attemptStallWatchdog = AtomicReference<Job?>(null)
 
                 fun cancelAttemptWatchdog() {
                     attemptWatchdog.getAndSet(null)?.cancel()
+                    attemptStallWatchdog.getAndSet(null)?.cancel()
+                }
+
+                fun resetMidStreamStallWatchdog() {
+                    if (midStreamStallTimeoutMs <= 0L) return
+                    val stallJob = scope.launch {
+                        delay(midStreamStallTimeoutMs)
+                        if (listenerSuperseded.compareAndSet(false, true)) {
+                            if (usedKey.isNotBlank()) {
+                                keyRoulette.reportGoogleError(
+                                    key = usedKey,
+                                    statusCode = 504,
+                                    responseBody = "Mid-stream stall timeout after ${midStreamStallTimeoutMs}ms",
+                                    modelId = effectiveModel,
+                                )
+                            }
+                            Log.w(
+                                TAG,
+                                "Interactions stream ($effectiveModel) stalled mid-response >${midStreamStallTimeoutMs}ms, aborting for checkpoint continuation"
+                            )
+                            attemptEventSource.get()?.cancel()
+                            close(IOException("Stream stalled mid-response after ${midStreamStallTimeoutMs}ms"))
+                        }
+                    }
+                    attemptStallWatchdog.getAndSet(stallJob)?.cancel()
+                    activeStallWatchdog.getAndSet(stallJob)?.takeIf { it != stallJob }?.cancel()
                 }
 
                 val listener = object : EventSourceListener() {
@@ -280,7 +309,7 @@ internal class InteractionsAPI(
                         data: String
                     ) {
                         if (listenerSuperseded.get()) return
-                        cancelAttemptWatchdog()
+                        attemptWatchdog.getAndSet(null)?.cancel()
                         hasEmittedEvent.set(true)
                         if (successReported.compareAndSet(false, true) && usedKey.isNotBlank()) {
                             keyRoulette.reportSuccess(usedKey, effectiveModel)
@@ -289,8 +318,14 @@ internal class InteractionsAPI(
                         try {
                             val result = decoder.accept(SseEvent(id = id, event = type, data = data))
                             sendChunks(result.chunks)
-                            if (result.completed) close()
+                            if (result.completed) {
+                                cancelAttemptWatchdog()
+                                close()
+                            } else {
+                                resetMidStreamStallWatchdog()
+                            }
                         } catch (e: Throwable) {
+                            cancelAttemptWatchdog()
                             Log.e(TAG, "Failed to parse stream event: $data", e)
                             close(e)
                         }
@@ -412,6 +447,7 @@ internal class InteractionsAPI(
 
         awaitClose {
             activeWatchdog.getAndSet(null)?.cancel()
+            activeStallWatchdog.getAndSet(null)?.cancel()
             activeEventSource.get()?.cancel()
         }
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界

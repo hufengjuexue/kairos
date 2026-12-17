@@ -6,6 +6,7 @@ import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.rikkahub.data.datastore.DEFAULT_ASSISTANT_ID
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.findEnabledModelById
 import me.rerere.rikkahub.data.datastore.findModelById
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
@@ -95,12 +96,24 @@ fun Assistant.withoutConversationFields(conversation: Conversation, stored: Assi
         )
     }
 
-/** 工作区/项目后台对话的默认模型：优先走独立的工坊默认模型，未设时回退记忆整理模型 -> 快速模型 -> 全局聊天模型 */
+/** 工作区/项目后台对话的默认模型：优先在已启用提供商中按独立工坊模型 -> 记忆整理模型 -> 快速模型 -> 全局聊天模型查找 */
 fun Settings.getWorkspaceDefaultModel(): Model? =
-    findModelById(workspaceModelId)
-        ?: findModelById(memoryModelId)
-        ?: findModelById(fastModelId)
-        ?: findModelById(chatModelId)
+    findEnabledModelById(workspaceModelId)
+        ?: findEnabledModelById(memoryModelId)
+        ?: findEnabledModelById(fastModelId)
+        ?: findEnabledModelById(chatModelId)
+
+/**
+ * 工坊默认思考深度：
+ * 显式配置了独立可用 `workspaceModelId` 时使用 `workspaceModelReasoningLevel`；
+ * 未配置独立工坊模型而回退到 `memoryModelId` 时沿用 `memoryModelReasoningLevel`；
+ * 其余回退分支使用 `ReasoningLevel.AUTO`。
+ */
+fun Settings.getWorkspaceDefaultReasoningLevel(): ReasoningLevel {
+    if (findEnabledModelById(workspaceModelId) != null) return workspaceModelReasoningLevel
+    if (findEnabledModelById(memoryModelId) != null) return memoryModelReasoningLevel
+    return ReasoningLevel.AUTO
+}
 
 /** 会话所属助手自身的设置，不含会话上固定的配置；助手被删除后退回当前助手。 */
 fun Settings.getStoredAssistantOf(conversation: Conversation): Assistant =
@@ -118,7 +131,7 @@ fun Settings.buildWorkspaceAgentAssistant(conversation: Conversation): Assistant
         id = DEFAULT_ASSISTANT_ID,
         name = "Kairos 工坊",
         chatModelId = config?.chatModelId ?: defaultModel?.id,
-        reasoningLevel = config?.reasoningLevel ?: memoryModelReasoningLevel,
+        reasoningLevel = config?.reasoningLevel ?: getWorkspaceDefaultReasoningLevel(),
         systemPrompt = "",
         streamOutput = true,
         enableMemory = false,
@@ -158,7 +171,7 @@ fun Settings.getChatModelOf(conversation: Conversation): Model? {
     if (conversation.isWorkspaceChat) {
         val fallback = getWorkspaceDefaultModel()
         val config = conversation.config ?: return fallback
-        val model = findModelById(config.chatModelId) ?: return fallback
+        val model = findEnabledModelById(config.chatModelId) ?: return fallback
         return model.copy(
             tools = if (config.builtInSearch) model.tools + BuiltInTools.Search else model.tools - BuiltInTools.Search
         )
@@ -189,7 +202,7 @@ fun Conversation.bindConfig(settings: Settings): Conversation {
         return copy(
             config = ConversationConfig(
                 chatModelId = model?.id,
-                reasoningLevel = settings.memoryModelReasoningLevel,
+                reasoningLevel = settings.getWorkspaceDefaultReasoningLevel(),
                 builtInSearch = builtInSearch,
                 workspaceId = wsUuid,
             ),
