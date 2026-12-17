@@ -145,6 +145,7 @@ class TruncationTest {
                 UIMessagePart.ServerTool(
                     toolCallId = "srv-1",
                     toolName = "google_search",
+                    status = ServerToolStatus.COMPLETED,
                 )
             ),
             finishReason = "STOP",
