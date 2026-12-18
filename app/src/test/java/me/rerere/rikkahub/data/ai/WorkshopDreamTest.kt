@@ -5,7 +5,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import me.rerere.rikkahub.data.model.Conversation
@@ -115,7 +114,7 @@ class WorkshopDreamTest {
         runCurrent()
 
         scheduler.onTurnFinished(Conversation.ofId(id = convId, assistantId = Uuid.random()))
-        advanceUntilIdle()
+        runCurrent()
         collectJob.cancel()
 
         assertFalse(silentConsolidateCalled)
@@ -161,7 +160,7 @@ class WorkshopDreamTest {
 
         val scheduler = MemoryConsolidationScheduler(scope = backgroundScope, worker = worker)
         scheduler.onTurnFinished(Conversation.ofId(id = convId, assistantId = Uuid.random()))
-        advanceUntilIdle()
+        runCurrent()
 
         assertEquals(12, scheduler.statusOf("mem-ext").first().pendingTurns)
 
@@ -217,13 +216,62 @@ class WorkshopDreamTest {
         )
 
         scheduler.onTurnFinished(Conversation.ofId(id = convId, assistantId = Uuid.random()))
-        startedGate.await()
+        runCurrent()
+        assertTrue(startedGate.isCompleted)
         assertTrue(scheduler.statusOf("mem-stop").first().running)
 
         scheduler.cancel("mem-stop")
-        advanceUntilIdle()
+        runCurrent()
 
         assertTrue(cancelledByScheduler)
         assertFalse(scheduler.statusOf("mem-stop").first().running)
+    }
+
+    @Test
+    fun `workshop manual stop suppresses immediate re-trigger on app hidden until next turn`() = runTest {
+        val convId = Uuid.random()
+        var runs = 0
+
+        val worker = object : MemoryConsolidationWorker {
+            override suspend fun pendingOf(conversation: Conversation) = PendingMemoryConversation(
+                conversationId = conversation.id,
+                memoryId = "mem-manual-stop",
+                turns = 50,
+                automatic = true,
+                minTurnsToAutoDream = 50,
+                displayName = "角色C",
+            )
+
+            override suspend fun memoryIdsWithUpdates(): List<String> = emptyList()
+            override suspend fun findPending(memoryId: String): List<PendingMemoryConversation> = emptyList()
+            override suspend fun markConsolidated(conversation: Conversation) = Unit
+            override suspend fun consolidate(
+                memoryId: String,
+                conversationIds: Set<Uuid>,
+                fullReview: Boolean,
+            ): MemoryConsolidationRun? = null
+        }
+
+        val runner = WorkshopDreamRunner { _, _, _, _, _, _, _, _ ->
+            runs += 1
+            throw CancellationException("user stopped in workshop")
+        }
+
+        val scheduler = MemoryConsolidationScheduler(
+            scope = backgroundScope,
+            worker = worker,
+            workshopDreamRunner = { runner },
+        )
+
+        scheduler.onTurnFinished(Conversation.ofId(id = convId, assistantId = Uuid.random()))
+        runCurrent()
+        assertEquals(1, runs)
+        assertFalse(scheduler.statusOf("mem-manual-stop").first().running)
+
+        // 切后台或离页不应立刻死循环重拉
+        scheduler.onAppHidden()
+        scheduler.onConversationLeft(convId)
+        runCurrent()
+        assertEquals(1, runs)
     }
 }
