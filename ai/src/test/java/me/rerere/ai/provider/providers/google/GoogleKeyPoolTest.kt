@@ -427,7 +427,11 @@ class GoogleKeyPoolTest {
 
         val provider = GoogleProvider(client)
         val keysRaw = "AIzaKeyOne00001\nAIzaKeyTwo00002"
-        val setting = ProviderSetting.Google(apiKey = keysRaw, keyRotationMode = KeyRotationMode.SEQUENTIAL)
+        val setting = ProviderSetting.Google(
+            apiKey = keysRaw,
+            keyRotationMode = KeyRotationMode.SEQUENTIAL,
+            enableKeyPool = true,
+        )
 
         // Exhaust Hydrogen on Key 1 -> switches across keys to Key 2 Hydrogen (strong-model-first!)
         val firstResult = provider.generateText(
@@ -528,7 +532,11 @@ class GoogleKeyPoolTest {
 
         val provider = GoogleProvider(client)
         val keysRaw = "AIzaSingleKey0001"
-        val setting = ProviderSetting.Google(apiKey = keysRaw, keyRotationMode = KeyRotationMode.SEQUENTIAL)
+        val setting = ProviderSetting.Google(
+            apiKey = keysRaw,
+            keyRotationMode = KeyRotationMode.SEQUENTIAL,
+            enableKeyPool = true,
+        )
 
         val chunks = provider.streamText(
             setting,
@@ -1119,6 +1127,6 @@ class GoogleKeyPoolTest {
         // 不污染号池冷却监控状态
         val snap = KeyPoolMonitor.inspectPool("proxy-key-only").first()
         assertEquals(0L, snap.globalCooldownUntilMs)
-        assertTrue(snap.bucketUsage.isEmpty())
+        assertTrue(snap.bucketUsage.values.all { it.used == 0 && it.cooldownUntilMs == 0L })
     }
 }
