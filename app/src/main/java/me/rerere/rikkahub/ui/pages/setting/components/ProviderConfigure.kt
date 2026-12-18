@@ -281,7 +281,7 @@ internal fun normalizeGoogleBaseUrlOnInput(oldValue: String, newValue: String): 
 
     val parsed = newClean.toHttpUrlOrNull() ?: return trimmed
     if (parsed.query != null || parsed.fragment != null) return trimmed
-    val normalizedPath = normalizePath(parsed.encodedPath)
+    val normalizedPath = parsed.encodedPath.normalizePath()
     return when {
         normalizedPath.endsWith(V1_BETA_SUFFIX) -> newClean
         normalizedPath.endsWith(V1_SUFFIX) -> "${newClean}beta"
