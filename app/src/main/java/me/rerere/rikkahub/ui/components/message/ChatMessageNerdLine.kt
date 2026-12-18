@@ -48,7 +48,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -275,27 +274,30 @@ fun ChatMessageNerdLine(
 
 @Composable
 internal fun rememberSheetScrollGuard(scrollState: ScrollState): NestedScrollConnection = remember(scrollState) {
-    object : NestedScrollConnection {
-        override fun onPostScroll(
-            consumed: Offset,
-            available: Offset,
-            source: NestedScrollSource,
-        ): Offset {
-            // 内容溢出可滚动时，彻底隔断内层滚动余量向 ModalBottomSheet 泄漏，避免两者抢手势引发抖动和拖不动；
-            // 短内容未溢出时全部透传，保留卡片区直接下拉关闭。
-            if (scrollState.maxValue <= 0) return Offset.Zero
-            return Offset(0f, available.y)
-        }
+    createSheetScrollGuard(isScrollable = { scrollState.maxValue > 0 })
+}
 
+/**
+ * 协调可滚底部弹窗与外层 ModalBottomSheet 的嵌套手势：
+ * - onPostScroll 不拦截任何拖动余量：内容滑到顶（scrollState.value == 0）后手指继续下拉，
+ *   剩余向下位移无缝透传给 ModalBottomSheet，直接下滑关闭弹窗；
+ * - onPostFling 仅在本次惯性滚动确实消费了内部向下滚动（consumed.y > 0）时吸收撞顶余速，
+ *   防止“从底部快速甩回顶部”误把弹窗甩关；若本就在顶部或已滑到顶继续下拉后松手（consumed.y == 0），
+ *   全部余速透传给 ModalBottomSheet 顺滑关闭。
+ */
+internal fun createSheetScrollGuard(isScrollable: () -> Boolean): NestedScrollConnection =
+    object : NestedScrollConnection {
         override suspend fun onPostFling(
             consumed: Velocity,
             available: Velocity,
         ): Velocity {
-            if (scrollState.maxValue <= 0) return Velocity.Zero
-            return Velocity(0f, available.y)
+            if (!isScrollable()) return Velocity.Zero
+            if (consumed.y > 0f && available.y > 0f) {
+                return Velocity(0f, available.y)
+            }
+            return Velocity.Zero
         }
     }
-}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable

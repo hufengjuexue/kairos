@@ -38,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,9 +57,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.hugeicons.stroke.Sparkles
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
-import me.rerere.rikkahub.utils.base64Encode
-import kotlin.uuid.Uuid
+import me.rerere.rikkahub.data.ai.DreamThreadRef
 import me.rerere.rikkahub.data.ai.MemoryConsolidationStatus
+import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.data.model.AUTO_DREAM_CHAR_PRESETS
 import me.rerere.rikkahub.data.model.AUTO_DREAM_TURN_PRESETS
 import me.rerere.rikkahub.data.model.Assistant
@@ -108,6 +109,7 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
     val memories by vm.memories.collectAsStateWithLifecycle()
     val memoryGraph by vm.memoryGraph.collectAsStateWithLifecycle()
     val consolidation by vm.memoryConsolidation.collectAsStateWithLifecycle()
+    val dreamThread by vm.dreamThread.collectAsStateWithLifecycle()
     val graphSync by vm.graphSync.collectAsStateWithLifecycle()
     val navController = LocalNavController.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -116,6 +118,33 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
     ) { MemoryTab.entries.size }
     val scope = rememberCoroutineScope()
     var showAddGraphDialog by remember { mutableStateOf(false) }
+    var isLaunchingDream by remember { mutableStateOf(false) }
+
+    LaunchedEffect(assistant.id) {
+        vm.findExistingDreamThread()
+    }
+
+    val openDreamConversation: (DreamThreadRef) -> Unit = { ref ->
+        navigateToChatPage(
+            navigator = navController,
+            chatId = ref.conversationId,
+            workspaceId = ref.workspaceId,
+        )
+    }
+
+    val launchDreamInWorkshop: (forceNew: Boolean) -> Unit = { forceNew ->
+        if (!isLaunchingDream) {
+            isLaunchingDream = true
+            scope.launch {
+                try {
+                    val ref = vm.startManualDreamInWorkshop(forceNew = forceNew)
+                    openDreamConversation(ref)
+                } finally {
+                    isLaunchingDream = false
+                }
+            }
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -172,32 +201,34 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
                     MemoryTab.FILES -> MemoryFilesTab(
                         memories = memories,
                         consolidation = consolidation.takeIf { assistant.enableMemory },
+                        dreamThread = dreamThread.takeIf { assistant.enableMemory },
                         autoDreamThreshold = assistant.autoConsolidateTurnThreshold.takeIf {
                             assistant.enableMemory && assistant.autoConsolidateMemory && it > 0
                         },
                         autoDreamCharThreshold = assistant.autoConsolidateCharThreshold.takeIf {
                             assistant.enableMemory && assistant.autoConsolidateMemory && it > 0
                         },
-                        onOrganizeMemory = {
-                            scope.launch {
-                                val targetWorkspaceId = vm.resolveDreamWorkspaceId()
-                                val charName = assistant.name.ifBlank { "当前角色" }
-                                val dreamPrompt = buildString {
-                                    appendLine("请按 rp-memory-workshop 技能为角色「$charName」(assistant_id=${assistant.id}) 做一次记忆与关系图谱整理：")
-                                    appendLine("1. 检查该角色近期未整理的新增对话与楼层；")
-                                    appendLine("2. 对照现有记忆与时序图谱，通过 rp_memory_* 和 rp_graph_* 安全更新；")
-                                    appendLine("3. 整理完毕后调用 rp_mark_dream_done，并给我一份清晰的变更汇报，方便我核对或提出修改。")
-                                }.trim()
-                                navController.navigate(
-                                    Screen.Chat(
-                                        id = Uuid.random().toString(),
-                                        text = dreamPrompt.base64Encode(),
-                                        workspaceId = targetWorkspaceId,
-                                        autoSend = true,
-                                    )
-                                )
+                        onOpenDreamThread = {
+                            if (!isLaunchingDream) {
+                                isLaunchingDream = true
+                                scope.launch {
+                                    try {
+                                        val activeConvId = consolidation.activeDreamConversationId
+                                        val activeWsId = consolidation.activeDreamWorkspaceId
+                                        val target = if (activeConvId != null && !activeWsId.isNullOrBlank()) {
+                                            DreamThreadRef(activeConvId, activeWsId)
+                                        } else {
+                                            vm.findExistingDreamThread() ?: vm.openOrPrepareDreamThread()
+                                        }
+                                        openDreamConversation(target)
+                                    } finally {
+                                        isLaunchingDream = false
+                                    }
+                                }
                             }
                         },
+                        onOrganizeMemory = { launchDreamInWorkshop(false) },
+                        onOrganizeInNewThread = { launchDreamInWorkshop(true) },
                         onBackgroundOrganizeMemory = { vm.organizeMemory() },
                         onCancelOrganizeMemory = { vm.cancelOrganizeMemory() },
                         onOpenMemory = { path -> navController.navigate(Screen.MemoryFile(vm.memoryId, path)) },
@@ -592,9 +623,12 @@ private fun MemoryFilesTab(
     memories: List<MemoryFile>,
     // 为 null 时不显示整理入口
     consolidation: MemoryConsolidationStatus?,
+    dreamThread: DreamThreadRef?,
     autoDreamThreshold: Int?,
     autoDreamCharThreshold: Int?,
+    onOpenDreamThread: () -> Unit,
     onOrganizeMemory: () -> Unit,
+    onOrganizeInNewThread: () -> Unit,
     onBackgroundOrganizeMemory: () -> Unit,
     onCancelOrganizeMemory: () -> Unit,
     onOpenMemory: (path: String) -> Unit,
@@ -615,9 +649,12 @@ private fun MemoryFilesTab(
             if (consolidation != null) {
                 MemoryConsolidationSection(
                     status = consolidation,
+                    hasDreamThread = dreamThread != null || consolidation.activeDreamConversationId != null,
                     autoDreamThreshold = autoDreamThreshold,
                     autoDreamCharThreshold = autoDreamCharThreshold,
+                    onOpenThread = onOpenDreamThread,
                     onOrganize = onOrganizeMemory,
+                    onOrganizeInNewThread = onOrganizeInNewThread,
                     onBackgroundOrganize = onBackgroundOrganizeMemory,
                     onCancel = onCancelOrganizeMemory,
                 )
@@ -651,9 +688,12 @@ private fun MemoryFilesTab(
         if (consolidation != null) {
             MemoryConsolidationSection(
                 status = consolidation,
+                hasDreamThread = dreamThread != null || consolidation.activeDreamConversationId != null,
                 autoDreamThreshold = autoDreamThreshold,
                 autoDreamCharThreshold = autoDreamCharThreshold,
+                onOpenThread = onOpenDreamThread,
                 onOrganize = onOrganizeMemory,
+                onOrganizeInNewThread = onOrganizeInNewThread,
                 onBackgroundOrganize = onBackgroundOrganizeMemory,
                 onCancel = onCancelOrganizeMemory,
             )
@@ -730,30 +770,44 @@ private fun MemoryFilesTab(
     )
 }
 
-/** 记忆整理的状态与工坊对话直达入口（保留后台静默整理备选） */
+/** 记忆整理的状态与工坊对话直达入口（默认续接同一白盒对话，用户自主决定是否开新对话） */
 @Composable
 private fun MemoryConsolidationSection(
     status: MemoryConsolidationStatus,
+    hasDreamThread: Boolean,
     autoDreamThreshold: Int?,
     autoDreamCharThreshold: Int?,
+    onOpenThread: () -> Unit,
     onOrganize: () -> Unit,
+    onOrganizeInNewThread: () -> Unit,
     onBackgroundOrganize: () -> Unit,
     onCancel: () -> Unit,
 ) {
     val lastRun = status.lastRun
+    val hasActiveWorkshopThread = status.activeDreamConversationId != null && !status.activeDreamWorkspaceId.isNullOrBlank()
     CardGroup {
         item(
-            onClick = if (status.running) null else onOrganize,
+            onClick = when {
+                status.running && hasActiveWorkshopThread -> onOpenThread
+                status.running -> null
+                hasDreamThread -> onOpenThread
+                else -> onOrganize
+            },
             headlineContent = { Text(stringResource(R.string.memory_dream_title)) },
-            supportingContent = { Text(memoryConsolidationSummary(status, autoDreamThreshold, autoDreamCharThreshold)) },
+            supportingContent = { Text(memoryConsolidationSummary(status, autoDreamThreshold, autoDreamCharThreshold, hasDreamThread)) },
             trailingContent = {
                 if (status.running) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        ContainedLoadingIndicator(modifier = Modifier.size(28.dp))
-                        FilledTonalButton(onClick = onCancel) {
+                        ContainedLoadingIndicator(modifier = Modifier.size(24.dp))
+                        if (hasActiveWorkshopThread) {
+                            FilledTonalButton(onClick = onOpenThread) {
+                                Text(stringResource(R.string.assistant_page_memory_dream_view_chat))
+                            }
+                        }
+                        TextButton(onClick = onCancel) {
                             Text(stringResource(R.string.assistant_page_memory_dream_stop))
                         }
                     }
@@ -773,15 +827,32 @@ private fun MemoryConsolidationSection(
                                 )
                             )
                         }
-                        ItemActionMenu(
-                            actions = listOf(
+                        val menuActions = buildList {
+                            if (hasDreamThread) {
+                                add(
+                                    ItemAction(
+                                        text = stringResource(R.string.assistant_page_memory_dream_open_thread),
+                                        icon = HugeIcons.Brain02,
+                                        onClick = onOpenThread,
+                                    )
+                                )
+                            }
+                            add(
                                 ItemAction(
-                                    text = "后台静默整理",
+                                    text = stringResource(R.string.assistant_page_memory_dream_new_thread),
+                                    icon = HugeIcons.Add01,
+                                    onClick = onOrganizeInNewThread,
+                                )
+                            )
+                            add(
+                                ItemAction(
+                                    text = stringResource(R.string.assistant_page_memory_dream_background_silent),
                                     icon = HugeIcons.Sparkles,
                                     onClick = onBackgroundOrganize,
-                                ),
+                                )
                             )
-                        )
+                        }
+                        ItemActionMenu(actions = menuActions)
                     }
                 }
             },
@@ -794,6 +865,7 @@ private fun memoryConsolidationSummary(
     status: MemoryConsolidationStatus,
     autoDreamThreshold: Int?,
     autoDreamCharThreshold: Int?,
+    hasDreamThread: Boolean,
 ): String {
     val lastRun = status.lastRun
     return when {
@@ -814,6 +886,11 @@ private fun memoryConsolidationSummary(
                 }
             },
             lastRun?.let { "${relativeTimeOf(it.finishedAt)}: ${it.resultText()} (${durationTextOf(it.duration)})" },
+            if (lastRun == null && hasDreamThread) {
+                stringResource(R.string.assistant_page_memory_dream_open_thread_hint)
+            } else {
+                null
+            },
         ).joinToString("\n").ifEmpty { stringResource(R.string.assistant_page_memory_dream_hint) }
     }
 }

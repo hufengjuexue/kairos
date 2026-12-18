@@ -126,4 +126,42 @@ class ProviderConfigureConvertToTest {
         assertEquals("https://api.openai.com/v1", converted.baseUrl)
         assertEquals(ProviderSetting.OpenAI().quotaQuery, converted.quotaQuery)
     }
+
+    @Test
+    fun `normalizeGoogleBaseUrlOnInput auto upgrades pasted v1 and bare host to v1beta without fighting manual edits`() {
+        val defaultGoogle = "https://generativelanguage.googleapis.com/v1beta"
+
+        assertEquals(
+            "https://relay.example.com/v1beta",
+            normalizeGoogleBaseUrlOnInput(defaultGoogle, "https://relay.example.com/v1"),
+        )
+        assertEquals(
+            "https://relay.example.com/v1beta",
+            normalizeGoogleBaseUrlOnInput("", "https://relay.example.com/v1/"),
+        )
+        assertEquals(
+            "https://relay.example.com/gemini/v1beta",
+            normalizeGoogleBaseUrlOnInput(defaultGoogle, "https://relay.example.com/gemini/v1"),
+        )
+        assertEquals(
+            "https://relay.example.com/v1beta",
+            normalizeGoogleBaseUrlOnInput(defaultGoogle, "https://relay.example.com"),
+        )
+        assertEquals(
+            "https://relay.example.com/v1beta",
+            normalizeGoogleBaseUrlOnInput("", "https://relay.example.com/"),
+        )
+        assertEquals(
+            "https://relay.example.com/v1beta",
+            normalizeGoogleBaseUrlOnInput("", "https://relay.example.com/v1beta/"),
+        )
+        assertEquals(
+            "https://relay.example.com/v1",
+            normalizeGoogleBaseUrlOnInput("https://relay.example.com/v", "https://relay.example.com/v1"),
+        )
+        assertEquals(
+            "https://relay.example.com/v1",
+            normalizeGoogleBaseUrlOnInput("https://relay.example.com/v1b", "https://relay.example.com/v1"),
+        )
+    }
 }

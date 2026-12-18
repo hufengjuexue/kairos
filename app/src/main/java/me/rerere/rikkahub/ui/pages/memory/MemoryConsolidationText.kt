@@ -10,6 +10,7 @@ import me.rerere.rikkahub.data.model.memoryTitleOf
 @Composable
 internal fun MemoryConsolidationRun.resultText(): String = when {
     error != null -> stringResource(R.string.assistant_page_memory_dream_failed, error)
+    viaWorkshop -> stringResource(R.string.assistant_page_memory_dream_workshop_done)
     !hasChanges -> stringResource(R.string.assistant_page_memory_dream_no_changes)
     else -> {
         val fileSummary = (changedPaths.map { titles[it] ?: memoryFileTitle(it) } +

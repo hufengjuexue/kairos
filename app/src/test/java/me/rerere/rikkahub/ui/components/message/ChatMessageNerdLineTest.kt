@@ -1,5 +1,9 @@
 package me.rerere.rikkahub.ui.components.message
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.runBlocking
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.TokenUsage
 import me.rerere.ai.ui.UIMessage
@@ -117,5 +121,63 @@ class ChatMessageNerdLineTest {
         assertTrue(96_659L.formatCompactOrExact().contains("96"))
         assertEquals("1.25M", 1_250_000L.formatCompactOrExact())
         assertEquals("2.50B", 2_500_000_000L.formatCompactOrExact())
+    }
+
+    @Test
+    fun `sheet scroll guard passes downward post-scroll through so reaching top continues dismissing sheet`() {
+        val guard = createSheetScrollGuard(isScrollable = { true })
+
+        val consumedAtTop = guard.onPostScroll(
+            consumed = Offset(0f, 120f),
+            available = Offset(0f, 80f),
+            source = NestedScrollSource.UserInput,
+        )
+
+        assertEquals(Offset.Zero, consumedAtTop)
+    }
+
+    @Test
+    fun `sheet scroll guard passes downward fling through when already at top`() = runBlocking {
+        val guard = createSheetScrollGuard(isScrollable = { true })
+
+        val consumed = guard.onPostFling(
+            consumed = Velocity.Zero,
+            available = Velocity(0f, 1500f),
+        )
+
+        assertEquals(Velocity.Zero, consumed)
+    }
+
+    @Test
+    fun `sheet scroll guard absorbs leftover downward fling velocity after scrolling back to top`() = runBlocking {
+        val guard = createSheetScrollGuard(isScrollable = { true })
+
+        val consumed = guard.onPostFling(
+            consumed = Velocity(0f, 900f),
+            available = Velocity(0f, 600f),
+        )
+
+        assertEquals(Velocity(0f, 600f), consumed)
+    }
+
+    @Test
+    fun `sheet scroll guard stays transparent when content is not scrollable`() = runBlocking {
+        val guard = createSheetScrollGuard(isScrollable = { false })
+
+        assertEquals(
+            Offset.Zero,
+            guard.onPostScroll(
+                consumed = Offset.Zero,
+                available = Offset(0f, 60f),
+                source = NestedScrollSource.UserInput,
+            ),
+        )
+        assertEquals(
+            Velocity.Zero,
+            guard.onPostFling(
+                consumed = Velocity(0f, 300f),
+                available = Velocity(0f, 500f),
+            ),
+        )
     }
 }

@@ -14,7 +14,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.ResponseBody
-import okhttp3.internal.http.RealResponseBody
 
 fun List<CustomHeader>.toHeaders(): Headers {
     return Headers.Builder().apply {
@@ -68,10 +67,9 @@ internal suspend fun OkHttpClient.fetchBody(request: Request): String = withCont
 }
 
 fun ResponseBody.stringSafe(): String? {
-    return when (this) {
-        is RealResponseBody -> string()
-        else -> null
-    }
+    // OkHttp 对空/已卸载响应体可能返回 UnreadableResponseBody（读 source 会抛 IllegalStateException），
+    // 不硬编码 is RealResponseBody，确保拦截器包装的 ResponseBody（如 TeeResponseBody）同样可安全读取。
+    return runCatching { string() }.getOrNull()
 }
 
 fun JsonObject.mergeCustomBody(bodies: List<CustomBody>): JsonObject {

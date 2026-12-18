@@ -1,17 +1,17 @@
 {
-  "version": "2.1.0",
-  "versionCode": 226,
-  "publishedAt": "2026-12-17T15:15:00Z",
-  "changelog": "Kairos v2.1.0（全面稳定化、双弧流光重调与设置体验进阶版）：\n\n1. 【抽屉双弧灯光与切屏动效重调】修复 Chronos 顶眉标静止与 Kairos 流光实心拖尾问题，重做双模式对称柔焦流光导光条与呼吸圆点；重做胶囊周边灯光为统一色温（切往 KAIROS 纯铂蓝、切往 CHRONOS 纯暖金）的 PathMeasure 真实周长等速彗星扫光与微缩双弧去过曝；补齐切屏动画返回键拦截、防连点闪切与取消清理，并适配浅色主题高对比度。\n2. 【设置体验 5 项高价值增强 + 全量中英双语化】设置首页顶栏新增一键搜索（支持二级功能关键词直达）；顶部 Google 号池药丸单提供商一步直达详情页、三药丸独立跳转且支持返回/冷却到期自动刷新；演绎与叙事规范新增 240 字内「全局 1~2 句定调」（保 Prompt Cache）；默认模型页新增独立「工坊默认思考深度」；沉浸阅读与排版新增「标准默认 / 小说剧场 / 轻聊气泡」一键预设与恢复默认；Chronos 数据桥接新增「全部同步」批量按钮与磁盘历史回读；新增与重做的 13 个设置/工坊页面共 343 条文案 100% 完成中英双语国际化。\n3. 【工坊数据安全与生命周期彻底加固】修复工坊抽屉置顶/重命名清空消息、删除生成中对话复活泄漏后台 Shell、经典模式进工坊删会话卡死及删除角色误杀工坊 session 等问题；RP 镜像全面升级原子写盘，修复同轮 rp_sync_data 脏快照与并发删除孤儿目录，SSH 远程工作区明确屏蔽本地镜像同步。\n4. 【Gemini 协议、空回复重试与向量召回深度修复】修复尾部向量注入+发送图片/音视频触发 Gemini HTTP 400、多段 system 漏分隔符，并为 Interactions API 补齐 30s 中途卡死看门狗；补齐 <think> 空正文识别、重试前清理残留预览与专用重试文案、历史空分支分支切换器锁死及 SAFETY 拒答按钮错显；修复停止生成误触 60s 向量熔断、按模型隔离熔断、批量嵌入失败恢复词法兜底与词法补盲专属席位，VEC1 缓存升级真 LRU；时间线与向量召回精准隔离工坊对话；全仓修正内置底座版本文案为 Ubuntu 24.04。",
+  "version": "2.2.0",
+  "versionCode": 227,
+  "publishedAt": "2026-12-18T12:31:00Z",
+  "changelog": "Kairos v2.2.0（白盒工坊做梦升级、全协议请求抓包与 Google 号池按需切换版）：\n\n1. 【自动与手动做梦彻底白盒化 · 直达 Kairos Agent 对话框】告别旧后台黑盒摘要：达到自动做梦轮次或字数门槛后，直接在 Kairos Agent 工坊自动开启/续接该角色的专属做梦对话线程（「做梦整理 · 角色名」），思考过程、工具调用与完整变更汇报全程可见，随时可直接在对话框里回复让 Agent 调整修改；默认续接同一对话，由你决定何时在三点菜单点「新开对话做梦」。顶部通知 Toast 升级为带可点击按钮的传送门，抽屉「做梦中…」与角色记忆页卡片全部一键直达工坊对话框；同时加固做梦前水位线快照（绝不误吞期间新聊剧情）、全入口取消停止生效、工坊正忙/等审批防死锁与游标同步。\n2. 【请求日志补齐原始 Usage 账单 JSON 与响应正文】开启「记录请求」后，零阻塞透明捕获 OpenAI / DeepSeek / Responses / Google Gemini / Interactions / Anthropic Claude / Ollama NDJSON 及 Codex 无头 SSE 的原始 `usage` / `usageMetadata` 账单 JSON（彩色可展开 JSON 树 + 卡片 `Usage` 徽章）与响应正文（含 4xx/5xx 报错 JSON，防大图/Multipart OOM 与 UTF-8 截断乱码）；同步修复 `ResponseBody.stringSafe()` 兼容拦截器包装体，确保 4xx/5xx 报错与号池风控识别 100% 正常。\n3. 【Google 号池可按需切换 & Base URL 智能补全 `/v1beta`】新建 Google 提供商默认采用清爽单 Key 直连模式（不自动降级模型、不触发 10s 首包秒切、不混入顶部号池计数），需要多 Key 号池时在详情页一键打开「启用谷歌号池」（老用户的多 Key 号池自动保活）；在 Google Base URL 粘贴中转站的 `/v1` 或纯域名时自动转为 `/v1beta`，手动退格改回 `/v1` 时不反弹且不再红框报错。\n4. 【用量页与 4 个底部弹窗下滑无缝关闭】重构 `rememberSheetScrollGuard`：在用量详情、消息更多菜单、操作栏自定义、上下文构成分析、故事实录阅读页的下半部分向下滑到顶后，手指不松开直接继续下滑即可无缝关闭页面，同时保留底部快甩回顶防误关保护。",
   "downloads": [
     {
-      "name": "kairos-2.1.0-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.1.0/kairos-2.1.0-arm64-v8a.apk",
+      "name": "kairos-2.2.0-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.2.0/kairos-2.2.0-arm64-v8a.apk",
       "size": "约 60 MB"
     },
     {
-      "name": "kairos-2.1.0-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.1.0/kairos-2.1.0-universal.apk",
+      "name": "kairos-2.2.0-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.2.0/kairos-2.2.0-universal.apk",
       "size": "约 63 MB"
     }
   ]

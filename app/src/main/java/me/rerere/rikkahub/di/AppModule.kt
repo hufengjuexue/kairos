@@ -132,6 +132,7 @@ val appModule = module {
             backgroundShellManager = get(),
             workspaceRpDataExporter = get(),
             memoryConsolidationDAO = get(),
+            memoryConsolidationScheduler = get(),
             settingsStore = get(),
         )
     }

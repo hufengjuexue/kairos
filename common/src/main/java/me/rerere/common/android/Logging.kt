@@ -1,5 +1,8 @@
 package me.rerere.common.android
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlin.uuid.Uuid
 
@@ -30,6 +33,8 @@ sealed class LogEntry {
         val requestBody: String? = null,
         val responseCode: Int? = null,
         val responseHeaders: Map<String, String> = emptyMap(),
+        val responseUsage: String? = null,
+        val responseBody: String? = null,
         val durationMs: Long? = null,
         val error: String? = null
     ) : LogEntry()
@@ -37,6 +42,9 @@ sealed class LogEntry {
 
 object Logging {
     private val recentLogs = arrayListOf<LogEntry>()
+    private val _logsFlow = MutableStateFlow<List<LogEntry>>(emptyList())
+    val logsFlow: StateFlow<List<LogEntry>> = _logsFlow.asStateFlow()
+
     @Volatile
     private var requestLoggingEnabled = false
 
@@ -47,6 +55,16 @@ object Logging {
     fun logRequest(entry: LogEntry.RequestLog) {
         if (!requestLoggingEnabled) return
         addLog(entry)
+    }
+
+    fun updateRequest(id: Uuid, transform: (LogEntry.RequestLog) -> LogEntry.RequestLog) {
+        synchronized(recentLogs) {
+            val index = recentLogs.indexOfFirst { it.id == id && it is LogEntry.RequestLog }
+            if (index < 0) return
+            val current = recentLogs[index] as LogEntry.RequestLog
+            recentLogs[index] = transform(current)
+            _logsFlow.value = recentLogs.toList()
+        }
     }
 
     fun isRequestLoggingEnabled(): Boolean = requestLoggingEnabled
@@ -61,6 +79,7 @@ object Logging {
             if (recentLogs.size > MAX_RECENT_LOGS) {
                 recentLogs.removeLastOrNull()
             }
+            _logsFlow.value = recentLogs.toList()
         }
     }
 
@@ -85,6 +104,7 @@ object Logging {
     fun clear() {
         synchronized(recentLogs) {
             recentLogs.clear()
+            _logsFlow.value = emptyList()
         }
     }
 }

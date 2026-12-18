@@ -13,9 +13,11 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import me.rerere.rikkahub.data.ai.DreamThreadRef
 import me.rerere.rikkahub.data.ai.GraphSyncStatus
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.MemoryConsolidationStatus
+import me.rerere.rikkahub.data.ai.WorkshopDreamCoordinator
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
@@ -45,6 +47,7 @@ class AssistantDetailVM(
     private val filesManager: FilesManager,
     private val skillManager: SkillManager,
     private val workspaceRepository: WorkspaceRepository,
+    private val workshopDreamCoordinator: WorkshopDreamCoordinator,
 ) : ViewModel() {
     private val assistantId = Uuid.parse(id)
 
@@ -99,6 +102,15 @@ class AssistantDetailVM(
             scope = viewModelScope, started = SharingStarted.Eagerly, initialValue = MemoryConsolidationStatus()
         )
 
+    /** 当前角色在 Kairos Agent 工坊里绑定的活跃做梦对话线程（存在时支持一键跳入看汇报/继续沟通） */
+    val dreamThread: StateFlow<DreamThreadRef?> = assistant
+        .flatMapLatest { currentAssistant ->
+            workshopDreamCoordinator.observeThread(memoryIdOf(currentAssistant))
+        }
+        .stateIn(
+            scope = viewModelScope, started = SharingStarted.Eagerly, initialValue = null
+        )
+
     val graphSync: StateFlow<GraphSyncStatus> = assistant
         .flatMapLatest { currentAssistant ->
             memoryConsolidationScheduler.graphSyncStatusOf(memoryIdOf(currentAssistant))
@@ -134,6 +146,27 @@ class AssistantDetailVM(
     /** 解析角色记忆整理要跳转的目标工作区（有绑定进专属，未绑定直达默认 Kairos 工坊） */
     suspend fun resolveDreamWorkspaceId(): String =
         workspaceRepository.resolveWorkspaceForAssistant(assistant.value).id
+
+    /** 校验已保存的做梦对话是否仍存在（若已被用户在工坊删除会自动清理绑定） */
+    suspend fun findExistingDreamThread(): DreamThreadRef? =
+        workshopDreamCoordinator.findExistingThread(memoryIdOf(assistant.value))
+
+    /** 仅打开/准备当前角色的做梦工坊对话，不自动发送消息（供用户只查看历史或自由开聊）。 */
+    suspend fun openOrPrepareDreamThread(): DreamThreadRef =
+        workshopDreamCoordinator.prepareManualDreamThread(assistant.value, forceNew = false)
+
+    /** 直接在工坊做梦对话中发起手动整理（默认续接同一对话；[forceNew] = true 时按用户意愿新开对话） */
+    suspend fun startManualDreamInWorkshop(forceNew: Boolean = false): DreamThreadRef {
+        val currentAssistant = assistant.value
+        memoryConsolidationScheduler.cancelPendingTimer(memoryIdOf(currentAssistant))
+        val status = memoryConsolidation.value
+        return workshopDreamCoordinator.startManualDreamInWorkshop(
+            assistant = currentAssistant,
+            pendingTurns = status.pendingTurns,
+            pendingChars = status.pendingChars,
+            forceNew = forceNew,
+        )
+    }
 
     fun updateTags(tagIds: List<Uuid>, tags: List<Tag>) {
         viewModelScope.launch {

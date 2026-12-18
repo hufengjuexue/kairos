@@ -163,6 +163,8 @@ import me.rerere.rikkahub.ui.pages.stats.StatsPage
 import me.rerere.rikkahub.ui.pages.translator.TranslatorPage
 import me.rerere.rikkahub.ui.pages.webview.WebViewPage
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
+import me.rerere.rikkahub.utils.navigateToChatPage
+import kotlin.time.Duration.Companion.seconds
 import me.rerere.rikkahub.utils.CrashHandler
 import me.rerere.rikkahub.utils.openUrl
 import me.rerere.rikkahub.utils.openUsageAccessSettings
@@ -331,15 +333,70 @@ class RouteActivity : ComponentActivity() {
             memoryScheduler.dreamEvents.collect { event ->
                 if (!event.automatic) return@collect
                 val label = event.displayName.ifBlank { context.getString(R.string.memory_dream_title) }
+                val targetConvId = event.conversationId
+                val targetWsId = event.workspaceId
+                val openDreamDialogAction: (() -> Unit)? = if (targetConvId != null && !targetWsId.isNullOrBlank()) {
+                    {
+                        navStack?.let { stack ->
+                            val navigator = Navigator(stack)
+                            if (navigator.currentChat?.id == targetConvId.toString()) {
+                                return@let
+                            }
+                            // 若当前停留在编辑记忆/设置等二级子页，保留返回栈直接推进工坊对话，避免误丢未保存编辑；
+                            // 若当前已在聊天页或首页，则走标准切会话逻辑
+                            val top = stack.lastOrNull()
+                            if (top is Screen.Chat || top is Screen.Home) {
+                                navigateToChatPage(
+                                    navigator = navigator,
+                                    chatId = targetConvId,
+                                    workspaceId = targetWsId,
+                                )
+                            } else {
+                                navigator.navigate(
+                                    Screen.Chat(
+                                        id = targetConvId.toString(),
+                                        workspaceId = targetWsId,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    null
+                }
                 when (event) {
                     is MemoryDreamEvent.Started -> {
-                        toastState.show(
-                            message = context.getString(
+                        val startedMsg = if (openDreamDialogAction != null) {
+                            if (event.pendingChars > 0 && event.pendingTurns <= 3) {
+                                context.getString(
+                                    R.string.memory_dream_toast_workshop_started_chars,
+                                    label,
+                                    event.pendingChars,
+                                )
+                            } else {
+                                context.getString(
+                                    R.string.memory_dream_toast_workshop_started,
+                                    label,
+                                    event.pendingTurns,
+                                )
+                            }
+                        } else {
+                            context.getString(
                                 R.string.memory_dream_toast_started,
                                 label,
                                 event.pendingTurns,
-                            ),
+                            )
+                        }
+                        toastState.show(
+                            message = startedMsg,
                             type = ToastType.Info,
+                            duration = if (openDreamDialogAction != null) 6.seconds else 4.seconds,
+                            actionLabel = if (openDreamDialogAction != null) {
+                                context.getString(R.string.memory_dream_toast_action_view)
+                            } else {
+                                null
+                            },
+                            onAction = openDreamDialogAction,
                         )
                     }
 
@@ -353,6 +410,28 @@ class RouteActivity : ComponentActivity() {
                                     run.error,
                                 ),
                                 type = ToastType.Error,
+                                duration = if (openDreamDialogAction != null) 6.seconds else 4.seconds,
+                                actionLabel = if (openDreamDialogAction != null) {
+                                    context.getString(R.string.memory_dream_toast_action_view)
+                                } else {
+                                    null
+                                },
+                                onAction = openDreamDialogAction,
+                            )
+
+                            run.viaWorkshop -> toastState.show(
+                                message = context.getString(
+                                    R.string.memory_dream_toast_workshop_finished,
+                                    label,
+                                ),
+                                type = ToastType.Success,
+                                duration = 6.seconds,
+                                actionLabel = if (openDreamDialogAction != null) {
+                                    context.getString(R.string.memory_dream_toast_action_report)
+                                } else {
+                                    null
+                                },
+                                onAction = openDreamDialogAction,
                             )
 
                             !run.hasChanges -> toastState.show(

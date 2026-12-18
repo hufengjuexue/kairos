@@ -22,6 +22,7 @@ data class QueuedMessage(
     val isEditing: Boolean = false,
     // Optional in-memory observer; null result means the queued message was withdrawn.
     val reply: CompletableDeferred<String?>? = null,
+    val isWorkshopDream: Boolean = false,
 ) : InboxItem
 
 /**
@@ -75,18 +76,26 @@ class ConversationInbox {
     val state = mutableState.asStateFlow()
 
     @Synchronized
-    fun enqueue(parts: List<UIMessagePart>, answer: Boolean = true, reply: CompletableDeferred<String?>? = null) {
+    fun enqueue(
+        parts: List<UIMessagePart>,
+        answer: Boolean = true,
+        reply: CompletableDeferred<String?>? = null,
+        isWorkshopDream: Boolean = false,
+    ): Uuid? {
         if (parts.isEmptyInputMessage()) {
             reply?.complete(null)
-            return
+            return null
         }
-        mutableState.value = state.value.copy(
-            items = state.value.items + QueuedMessage(
-                parts = parts.toList(),
-                answer = answer,
-                reply = reply,
-            ),
+        val queued = QueuedMessage(
+            parts = parts.toList(),
+            answer = answer,
+            reply = reply,
+            isWorkshopDream = isWorkshopDream,
         )
+        mutableState.value = state.value.copy(
+            items = state.value.items + queued,
+        )
+        return queued.id
     }
 
     /** 放入一条通知；同一来源已有没发出的通知时原地替换 */

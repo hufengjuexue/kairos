@@ -186,7 +186,8 @@ fun ProviderSetting.convertTo(type: KClass<out ProviderSetting>): ProviderSettin
             id = this.id, enabled = this.enabled, name = this.name, models = this.models,
             customHeaders = this.customHeaders, builtIn = this.builtIn,
             description = this.description, shortDescription = this.shortDescription,
-            apiKey = apiKey, baseUrl = convertedBaseUrl
+            apiKey = apiKey, baseUrl = convertedBaseUrl,
+            enableKeyPool = false,
         )
         ProviderSetting.Claude::class -> ProviderSetting.Claude(
             id = this.id, enabled = this.enabled, name = this.name, models = this.models,
@@ -259,6 +260,35 @@ private fun String.normalizePath(): String {
 }
 
 private fun String.isValidBaseUrl(): Boolean = this.toHttpUrlOrNull() != null
+
+/**
+ * 在 Google 提供商 Base URL 输入框中，智能识别一次性粘贴的 `/v1` 或纯域名并自动转为 `/v1beta`：
+ * - 粘贴 `https://xxx.com/v1` 或 `https://xxx.com/v1/` -> 自动改为 `https://xxx.com/v1beta`；
+ * - 粘贴纯域名 `https://xxx.com` 或 `https://xxx.com/` -> 自动补全为 `https://xxx.com/v1beta`；
+ * - 手动逐字打字（如在 `/v` 后敲 `1`）或退格删除 `beta`（从 `/v1beta` 删回 `/v1`）时绝不干涉，保留用户手改自由。
+ */
+internal fun normalizeGoogleBaseUrlOnInput(oldValue: String, newValue: String): String {
+    val trimmed = newValue.trim()
+    if (trimmed.isEmpty()) return trimmed
+    val oldClean = oldValue.trim().trimEnd('/')
+    val newClean = trimmed.trimEnd('/')
+
+    val isSingleCharAppend = oldClean.isNotEmpty() && newClean.startsWith(oldClean) && (newClean.length - oldClean.length) <= 2
+    val isBackspaceDelete = oldClean.startsWith(newClean) && oldClean.length > newClean.length
+    if (isSingleCharAppend || isBackspaceDelete) {
+        return trimmed
+    }
+
+    val parsed = newClean.toHttpUrlOrNull() ?: return trimmed
+    if (parsed.query != null || parsed.fragment != null) return trimmed
+    val normalizedPath = parsed.encodedPath.normalizePath()
+    return when {
+        normalizedPath.endsWith(V1_BETA_SUFFIX) -> newClean
+        normalizedPath.endsWith(V1_SUFFIX) -> "${newClean}beta"
+        normalizedPath.isEmpty() -> "$newClean$V1_BETA_SUFFIX"
+        else -> trimmed
+    }
+}
 
 private const val OPENAI_OFFICIAL_HOST = "api.openai.com"
 private const val GOOGLE_OFFICIAL_HOST = "generativelanguage.googleapis.com"
@@ -609,31 +639,45 @@ private fun ProviderConfigureGoogle(
         }
     }
     val useServiceAccount = provider.vertexAI && provider.useServiceAccount
+    val keyPoolEnabled = provider.isKeyPoolEnabled()
+    val cleanBaseUrl = provider.baseUrl.trim().trimEnd('/')
+    val baseUrlHintRes = when {
+        cleanBaseUrl.isBlank() || cleanBaseUrl.endsWith("/v1beta") -> null
+        cleanBaseUrl.endsWith("/v1") -> R.string.setting_provider_page_google_base_url_v1_hint
+        else -> R.string.setting_provider_page_google_base_url_hint
+    }
 
     CardGroup {
         nameItem(provider, onEdit)
         if (!useServiceAccount) {
-            googleKeyPoolItem(
-                apiKey = provider.apiKey,
-                auxiliaryApiKey = provider.auxiliaryApiKey,
-                onApiKeyChange = { onEdit(provider.copy(apiKey = it)) },
-            )
-            googleAuxiliaryKeyItem(
-                auxiliaryApiKey = provider.auxiliaryApiKey,
-                onAuxiliaryKeyChange = { onEdit(provider.copy(auxiliaryApiKey = it)) },
-            )
+            if (keyPoolEnabled) {
+                googleKeyPoolItem(
+                    apiKey = provider.apiKey,
+                    auxiliaryApiKey = provider.auxiliaryApiKey,
+                    onApiKeyChange = { onEdit(provider.copy(apiKey = it)) },
+                )
+                googleAuxiliaryKeyItem(
+                    auxiliaryApiKey = provider.auxiliaryApiKey,
+                    onAuxiliaryKeyChange = { onEdit(provider.copy(auxiliaryApiKey = it)) },
+                )
+            } else {
+                apiKeyItem(
+                    apiKey = provider.apiKey,
+                    onValueChange = { onEdit(provider.copy(apiKey = it)) },
+                )
+            }
         }
         if (!provider.vertexAI) {
             textFieldItem(
                 label = R.string.setting_provider_page_api_base_url,
                 value = provider.baseUrl,
-                onValueChange = { onEdit(provider.copy(baseUrl = it.trim())) },
-                isError = provider.baseUrl.isNotBlank() && (
-                    !provider.baseUrl.isValidBaseUrl() || !provider.baseUrl.endsWith("/v1beta")
-                    ),
-                supportingText = if (!provider.baseUrl.endsWith("/v1beta")) {
-                    { Text("The base URL usually ends with `/v1beta`") }
-                } else null,
+                onValueChange = { input ->
+                    onEdit(provider.copy(baseUrl = normalizeGoogleBaseUrlOnInput(provider.baseUrl, input)))
+                },
+                isError = provider.baseUrl.isNotBlank() && !provider.baseUrl.isValidBaseUrl(),
+                supportingText = baseUrlHintRes?.let { hintRes ->
+                    { Text(stringResource(hintRes)) }
+                },
                 trailingIcon = resetBaseUrlButton(provider) {
                     onEdit(provider.copy(baseUrl = provider.defaultBaseUrlForReset()))
                 },
@@ -642,6 +686,14 @@ private fun ProviderConfigureGoogle(
     }
 
     CardGroup {
+        if (!useServiceAccount) {
+            switchItem(
+                checked = keyPoolEnabled,
+                onCheckedChange = { onEdit(provider.copy(enableKeyPool = it)) },
+                headlineContent = { Text(stringResource(R.string.setting_provider_page_google_enable_key_pool)) },
+                supportingContent = { Text(stringResource(R.string.setting_provider_page_google_enable_key_pool_desc)) },
+            )
+        }
         switchItem(
             checked = provider.vertexAI,
             onCheckedChange = { onEdit(provider.copy(vertexAI = it)) },

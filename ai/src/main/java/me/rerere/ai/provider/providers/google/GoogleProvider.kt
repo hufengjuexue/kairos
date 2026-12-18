@@ -144,7 +144,8 @@ class GoogleProvider(
 
     private fun buildUrl(providerSetting: ProviderSetting.Google, path: String): HttpUrl {
         return if (!providerSetting.vertexAI) {
-            "${providerSetting.baseUrl}/$path".toHttpUrl()
+            val cleanBase = providerSetting.baseUrl.trim().trimEnd('/')
+            "$cleanBase/$path".toHttpUrl()
         } else if (providerSetting.useServiceAccount) {
             "https://aiplatform.googleapis.com/v1/projects/${providerSetting.projectId}/locations/${providerSetting.location}/$path".toHttpUrl()
         } else {
@@ -166,6 +167,7 @@ class GoogleProvider(
         modelId: String? = null,
     ): Int {
         if (providerSetting.vertexAI && providerSetting.useServiceAccount) return 1
+        if (!providerSetting.isKeyPoolEnabled()) return 1
         val keyCount = parseApiKeys(keysOverride ?: providerSetting.apiKey).size.coerceAtLeast(1)
         val bucket = modelId?.let { classifyGoogleModelBucket(it) }
         val isPrimaryChatRp = bucket == GoogleQuotaBucket.GEMINI_4_HYDROGEN ||
@@ -179,8 +181,12 @@ class GoogleProvider(
     }
 
     internal fun ProviderSetting.Google.effectiveAuxKeys(): String? =
-        auxiliaryApiKey.takeIf { parseApiKeys(it).isNotEmpty() }
-            ?: parseApiKeys(apiKey).take(2).takeIf { it.isNotEmpty() }?.joinToString("\n")
+        if (!isKeyPoolEnabled()) {
+            parseApiKeys(apiKey).firstOrNull()
+        } else {
+            auxiliaryApiKey.takeIf { parseApiKeys(it).isNotEmpty() }
+                ?: parseApiKeys(apiKey).take(2).takeIf { it.isNotEmpty() }?.joinToString("\n")
+        }
 
     private fun buildGenerateContentUrl(
         providerSetting: ProviderSetting.Google,
@@ -241,15 +247,19 @@ class GoogleProvider(
         buildRawRequest: (effectiveModel: String) -> Request,
     ): Pair<String, String> {
         val useServiceAccount = providerSetting.vertexAI && providerSetting.useServiceAccount
+        val useKeyPool = !useServiceAccount && providerSetting.isKeyPoolEnabled()
         val effectiveKeys = keysOverride ?: providerSetting.apiKey
         val maxAttempts = maxKeyAttempts(providerSetting, keysOverride, requestedModelId)
         val triedCandidates = linkedSetOf<GoogleDispatchCandidate>()
 
         for (attempt in 0 until maxAttempts) {
-            val candidate = if (useServiceAccount) {
-                GoogleDispatchCandidate("", requestedModelId.orEmpty())
-            } else {
-                keyRoulette.nextGoogleCandidate(
+            val candidate = when {
+                useServiceAccount -> GoogleDispatchCandidate("", requestedModelId.orEmpty())
+                !useKeyPool -> GoogleDispatchCandidate(
+                    apiKey = parseApiKeys(effectiveKeys).firstOrNull().orEmpty(),
+                    modelId = requestedModelId.orEmpty(),
+                )
+                else -> keyRoulette.nextGoogleCandidate(
                     keys = effectiveKeys,
                     requestedModelId = requestedModelId.orEmpty(),
                     excluded = triedCandidates,
@@ -267,7 +277,7 @@ class GoogleProvider(
             val response = try {
                 client.newCall(signed.request).await()
             } catch (e: IOException) {
-                if (!signed.usedKey.isNullOrBlank()) {
+                if (useKeyPool && !signed.usedKey.isNullOrBlank()) {
                     keyRoulette.reportGoogleError(
                         key = signed.usedKey,
                         statusCode = 504,
@@ -275,7 +285,7 @@ class GoogleProvider(
                         modelId = reportedModel,
                     )
                 }
-                val hasMoreCandidates = !useServiceAccount &&
+                val hasMoreCandidates = useKeyPool &&
                     attempt + 1 < maxAttempts &&
                     keyRoulette.nextGoogleCandidate(
                         keys = effectiveKeys,
@@ -290,18 +300,20 @@ class GoogleProvider(
             }
             val bodyStr = response.use { res ->
                 if (res.isSuccessful) {
-                    signed.usedKey?.takeIf { it.isNotBlank() }?.let {
-                        keyRoulette.reportSuccess(it, reportedModel)
+                    if (useKeyPool) {
+                        signed.usedKey?.takeIf { it.isNotBlank() }?.let {
+                            keyRoulette.reportSuccess(it, reportedModel)
+                        }
                     }
                     return@use res.body.string()
                 }
                 val code = res.code
                 val retryAfter = res.header("Retry-After")
                 val errBody = res.body.string()
-                if (!signed.usedKey.isNullOrBlank()) {
+                if (useKeyPool && !signed.usedKey.isNullOrBlank()) {
                     keyRoulette.reportGoogleError(signed.usedKey, code, retryAfter, errBody, reportedModel)
                 }
-                val hasMoreCandidates = !useServiceAccount &&
+                val hasMoreCandidates = useKeyPool &&
                     attempt + 1 < maxAttempts &&
                     keyRoulette.nextGoogleCandidate(
                         keys = effectiveKeys,
@@ -469,13 +481,18 @@ class GoogleProvider(
             }
         }
 
+        val useKeyPool = !useServiceAccount && providerSetting.isKeyPoolEnabled()
+
         fun launchAttempt() {
             scope.launch {
                 val currentAttempt = attemptIndex.get()
-                val candidate = if (useServiceAccount) {
-                    GoogleDispatchCandidate("", params.model.modelId)
-                } else {
-                    keyRoulette.nextGoogleCandidate(
+                val candidate = when {
+                    useServiceAccount -> GoogleDispatchCandidate("", params.model.modelId)
+                    !useKeyPool -> GoogleDispatchCandidate(
+                        apiKey = parseApiKeys(providerSetting.apiKey).firstOrNull().orEmpty(),
+                        modelId = params.model.modelId,
+                    )
+                    else -> keyRoulette.nextGoogleCandidate(
                         keys = providerSetting.apiKey,
                         requestedModelId = params.model.modelId,
                         excluded = triedCandidates,
@@ -529,13 +546,15 @@ class GoogleProvider(
                     val stallJob = scope.launch {
                         delay(midStreamStallTimeoutMs)
                         if (listenerSuperseded.compareAndSet(false, true)) {
-                            signed.usedKey?.takeIf { it.isNotBlank() }?.let { key ->
-                                keyRoulette.reportGoogleError(
-                                    key = key,
-                                    statusCode = 504,
-                                    responseBody = "Mid-stream stall timeout after ${midStreamStallTimeoutMs}ms",
-                                    modelId = effectiveModel,
-                                )
+                            if (useKeyPool) {
+                                signed.usedKey?.takeIf { it.isNotBlank() }?.let { key ->
+                                    keyRoulette.reportGoogleError(
+                                        key = key,
+                                        statusCode = 504,
+                                        responseBody = "Mid-stream stall timeout after ${midStreamStallTimeoutMs}ms",
+                                        modelId = effectiveModel,
+                                    )
+                                }
                             }
                             Log.w(
                                 TAG,
@@ -558,7 +577,7 @@ class GoogleProvider(
                         if (listenerSuperseded.get()) return
                         attemptWatchdog.getAndSet(null)?.cancel()
                         hasEmittedEvent.set(true)
-                        if (successReported.compareAndSet(false, true)) {
+                        if (useKeyPool && successReported.compareAndSet(false, true)) {
                             signed.usedKey?.takeIf { it.isNotBlank() }?.let {
                                 keyRoulette.reportSuccess(it, effectiveModel)
                             }
@@ -591,7 +610,7 @@ class GoogleProvider(
                         var exception = t
                         val bodyStr = response?.body?.stringSafe()
 
-                        if (!signed.usedKey.isNullOrBlank()) {
+                        if (useKeyPool && !signed.usedKey.isNullOrBlank()) {
                             if (response != null) {
                                 keyRoulette.reportGoogleError(
                                     key = signed.usedKey,
@@ -610,7 +629,7 @@ class GoogleProvider(
                             }
                         }
 
-                        val hasMoreCandidates = !useServiceAccount &&
+                        val hasMoreCandidates = useKeyPool &&
                             currentAttempt + 1 < maxAttempts &&
                             keyRoulette.nextGoogleCandidate(
                                 keys = providerSetting.apiKey,
@@ -675,7 +694,7 @@ class GoogleProvider(
                 attemptEventSource.set(eventSource)
                 activeEventSource.getAndSet(eventSource)?.cancel()
 
-                val watchdog = if (firstEventTimeoutMs > 0L && !useServiceAccount && !signed.usedKey.isNullOrBlank()) {
+                val watchdog = if (useKeyPool && firstEventTimeoutMs > 0L && !signed.usedKey.isNullOrBlank()) {
                     scope.launch {
                         delay(firstEventTimeoutMs)
                         if (hasEmittedEvent.get() || listenerSuperseded.get()) return@launch

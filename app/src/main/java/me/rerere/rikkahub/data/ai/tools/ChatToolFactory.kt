@@ -7,6 +7,7 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
@@ -53,6 +54,7 @@ class ChatToolFactory(
     private val backgroundShellManager: BackgroundShellManager,
     private val workspaceRpDataExporter: WorkspaceRpDataExporter,
     private val memoryConsolidationDAO: MemoryConsolidationDAO,
+    private val memoryConsolidationScheduler: MemoryConsolidationScheduler,
     private val settingsStore: SettingsStore,
 ) {
     suspend fun createTools(
@@ -84,6 +86,9 @@ class ChatToolFactory(
                         conversationRepository = conversationRepository,
                         consolidationDAO = memoryConsolidationDAO,
                         sourceConversationId = conversationId.toString(),
+                        onDreamMarkedDone = { memId, convIds ->
+                            memoryConsolidationScheduler.markExternallyDone(memId, convIds)
+                        },
                     )
                 )
             } else if (assistant.enableMemory) {

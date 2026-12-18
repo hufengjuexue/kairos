@@ -171,7 +171,8 @@ fun ChatDrawerContent(
     val conversations = drawerVm.conversations.collectAsLazyPagingItems()
     val folders by drawerVm.folders.collectAsStateWithLifecycle()
     val selectedFolderId by drawerVm.selectedFolderId.collectAsStateWithLifecycle()
-    val memoryDreaming by drawerVm.memoryDreaming.collectAsStateWithLifecycle()
+    val memoryDreamStatus by drawerVm.memoryDreamStatus.collectAsStateWithLifecycle()
+    val memoryDreaming = memoryDreamStatus.running
     val workspaces by drawerVm.workspaces.collectAsStateWithLifecycle()
     val effectiveWorkspace by drawerVm.effectiveWorkspace.collectAsStateWithLifecycle()
     val workspaceConversations by drawerVm.workspaceConversations.collectAsStateWithLifecycle()
@@ -543,7 +544,18 @@ fun ChatDrawerContent(
                     MemoryDreamingEntry(
                         onClick = {
                             onCloseDrawer()
-                            navController.navigate(Screen.AssistantMemory(settings.assistantId.toString()))
+                            val dreamConvId = memoryDreamStatus.activeDreamConversationId
+                            val dreamWsId = memoryDreamStatus.activeDreamWorkspaceId
+                            if (dreamConvId != null && !dreamWsId.isNullOrBlank()) {
+                                drawerMode = DrawerMode.WORKSHOP
+                                navigateToChatPage(
+                                    navigator = navController,
+                                    chatId = dreamConvId,
+                                    workspaceId = dreamWsId,
+                                )
+                            } else {
+                                navController.navigate(Screen.AssistantMemory(settings.assistantId.toString()))
+                            }
                         },
                     )
                 }
