@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
+import me.rerere.rikkahub.data.ai.MemoryConsolidationStatus
 import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -95,13 +96,19 @@ class ChatDrawerVM(
         .flatMapLatest { folderRepo.getFoldersOfAssistant(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // 当前助手的记忆库是否正在后台整理；没开记忆的助手即使共用的全局记忆库在整理也不显示
-    val memoryDreaming: StateFlow<Boolean> = settingsStore.settingsFlow
+    // 当前助手的记忆整理状态（含正在工坊运行的对话 ID，点击可直接跳入白盒对话围观）
+    val memoryDreamStatus: StateFlow<MemoryConsolidationStatus> = settingsStore.settingsFlow
         .map { settings -> settings.getCurrentAssistant().takeIf { it.enableMemory }?.memoryId }
         .distinctUntilChanged()
         .flatMapLatest { memoryId ->
-            if (memoryId == null) flowOf(false) else memoryConsolidationScheduler.statusOf(memoryId).map { it.running }
+            if (memoryId == null) flowOf(MemoryConsolidationStatus()) else memoryConsolidationScheduler.statusOf(memoryId)
         }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MemoryConsolidationStatus())
+
+    // 当前助手的记忆库是否正在整理
+    val memoryDreaming: StateFlow<Boolean> = memoryDreamStatus
+        .map { it.running }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val conversations: Flow<PagingData<ConversationListItem>> =

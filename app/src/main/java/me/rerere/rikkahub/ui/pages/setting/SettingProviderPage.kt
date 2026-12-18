@@ -473,7 +473,7 @@ private fun AddButton(onAdd: (ProviderSetting) -> Unit) {
     val templates = remember {
         listOf(
             ProviderSetting.OpenAI(),
-            ProviderSetting.Google(),
+            ProviderSetting.Google(enableKeyPool = false),
             ProviderSetting.Claude(),
             ProviderSetting.ChatGPT(),
             ProviderSetting.Grok(),

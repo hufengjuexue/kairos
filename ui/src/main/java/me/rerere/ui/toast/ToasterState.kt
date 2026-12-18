@@ -35,8 +35,10 @@ class ToasterState internal constructor(
         message: String,
         type: ToastType = ToastType.Normal,
         duration: Duration = DefaultDuration,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
     ) {
-        enqueue(message, type, duration)
+        enqueue(message, type, duration, actionLabel = actionLabel, onAction = onAction)
     }
 
     /** 显示一条进行中的提示（如「正在保存」），不会自动消失，操作结束后调用返回句柄的 [ToastHandle.dismiss] 收起。 */
@@ -44,8 +46,20 @@ class ToasterState internal constructor(
         return ToastHandle(this, enqueue(message, ToastType.Normal, Duration.INFINITE))
     }
 
-    private fun enqueue(message: String, type: ToastType, duration: Duration): ToastItem {
-        val item = ToastItem(id = nextId.getAndIncrement(), message = message, type = type)
+    private fun enqueue(
+        message: String,
+        type: ToastType,
+        duration: Duration,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
+    ): ToastItem {
+        val item = ToastItem(
+            id = nextId.getAndIncrement(),
+            message = message,
+            type = type,
+            actionLabel = actionLabel,
+            onAction = onAction,
+        )
         items.add(item)
         // 超出可见数量时让最早的先退出
         items.filter { it.visibleState.targetState }
@@ -84,6 +98,8 @@ internal class ToastItem(
     val id: Long,
     val message: String,
     val type: ToastType,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null,
 ) {
     val visibleState = MutableTransitionState(false).apply { targetState = true }
     var job: Job? = null

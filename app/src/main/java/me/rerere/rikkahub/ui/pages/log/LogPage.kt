@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -26,17 +27,21 @@ import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Switch
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboard
@@ -55,10 +60,11 @@ import me.rerere.rikkahub.utils.JsonInstantPretty
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.uuid.Uuid
 
 @Composable
 fun LogPage() {
-    var logs by remember { mutableStateOf(Logging.getRecentLogs()) }
+    val logs by Logging.logsFlow.collectAsState()
     var requestLoggingEnabled by remember { mutableStateOf(Logging.isRequestLoggingEnabled()) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -71,7 +77,6 @@ fun LogPage() {
                     IconButton(
                         onClick = {
                             Logging.clear()
-                            logs = Logging.getRecentLogs()
                         }
                     ) {
                         Icon(HugeIcons.Delete01, null)
@@ -105,9 +110,15 @@ private fun UnifiedLogList(
     onRequestLoggingChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedLog by remember { mutableStateOf<LogEntry.RequestLog?>(null) }
-    val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
-    val scope = rememberCoroutineScope()
+    var selectedLogId by remember { mutableStateOf<Uuid?>(null) }
+    val selectedLog = remember(logs, selectedLogId) {
+        selectedLogId?.let { id -> logs.firstOrNull { it.id == id } as? LogEntry.RequestLog }
+    }
+    LaunchedEffect(selectedLog, selectedLogId) {
+        if (selectedLogId != null && selectedLog == null) {
+            selectedLogId = null
+        }
+    }
     val sortedLogs = remember(logs) { logs.sortedByDescending { it.timestamp } }
 
     LazyColumn(
@@ -126,10 +137,7 @@ private fun UnifiedLogList(
             when (log) {
                 is LogEntry.RequestLog -> RequestLogCard(
                     log = log,
-                    onClick = {
-                        selectedLog = log
-                        scope.launch { sheetState.show() }
-                    }
+                    onClick = { selectedLogId = log.id }
                 )
 
                 is LogEntry.TextLog -> TextLogCard(log = log)
@@ -139,8 +147,11 @@ private fun UnifiedLogList(
 
     selectedLog?.let { log ->
         ModalBottomSheet(
-            onDismissRequest = { selectedLog = null },
-            sheetState = sheetState
+            onDismissRequest = { selectedLogId = null },
+            sheetState = rememberBottomSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            ),
         ) {
             RequestLogDetail(log)
         }
@@ -221,7 +232,8 @@ private fun RequestLogCard(log: LogEntry.RequestLog, onClick: () -> Unit) {
             )
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 log.responseCode?.let { code ->
                     Text(
@@ -241,6 +253,19 @@ private fun RequestLogCard(log: LogEntry.RequestLog, onClick: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                if (!log.responseUsage.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.log_page_usage_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                }
             }
 
             log.error?.let { error ->
@@ -257,142 +282,185 @@ private fun RequestLogCard(log: LogEntry.RequestLog, onClick: () -> Unit) {
 @Composable
 private fun RequestLogDetail(log: LogEntry.RequestLog) {
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault()) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text(
+                text = "Request Details",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        item {
+            DetailSection("Time", dateFormat.format(Date(log.timestamp)))
+        }
+
+        item {
+            DetailSection("URL", log.url)
+        }
+
+        item {
+            DetailSection("Method", log.method)
+        }
+
+        log.responseCode?.let { code ->
+            item {
+                DetailSection("Status Code", code.toString())
+            }
+        }
+
+        log.durationMs?.let { duration ->
+            item {
+                DetailSection("Duration", "${duration}ms")
+            }
+        }
+
+        log.error?.let { error ->
+            item {
+                DetailSection("Error", error)
+            }
+        }
+
+        log.responseUsage?.let { usageJson ->
+            item {
+                CopyablePayloadSection(
+                    title = stringResource(R.string.log_page_response_usage),
+                    clipLabel = "Response Usage",
+                    payload = usageJson,
+                    initialExpandLevel = 3,
+                )
+            }
+        }
+
+        if (log.requestHeaders.isNotEmpty()) {
+            item {
+                HorizontalDivider()
+                Text(
+                    text = "Request Headers",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+            log.requestHeaders.forEach { (key, value) ->
+                item {
+                    HeaderItem(key, value)
+                }
+            }
+        }
+
+        log.requestBody?.let { body ->
+            item {
+                CopyablePayloadSection(
+                    title = "Request Body",
+                    clipLabel = "Request Body",
+                    payload = body,
+                    initialExpandLevel = 1,
+                )
+            }
+        }
+
+        if (log.responseHeaders.isNotEmpty()) {
+            item {
+                HorizontalDivider()
+                Text(
+                    text = "Response Headers",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+            log.responseHeaders.forEach { (key, value) ->
+                item {
+                    HeaderItem(key, value)
+                }
+            }
+        }
+
+        log.responseBody?.let { responseBody ->
+            item {
+                CopyablePayloadSection(
+                    title = stringResource(R.string.log_page_response_body),
+                    clipLabel = "Response Body",
+                    payload = responseBody,
+                    initialExpandLevel = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CopyablePayloadSection(
+    title: String,
+    clipLabel: String,
+    payload: String,
+    initialExpandLevel: Int,
+) {
     val clipboard = LocalClipboard.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val copyTooLargeMsg = stringResource(R.string.log_page_copy_too_large)
 
-    SelectionContainer {
-        LazyColumn(
+    Column(modifier = Modifier.fillMaxWidth()) {
+        HorizontalDivider()
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            item {
-                Text(
-                    text = "Request Details",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            item {
-                DetailSection("Time", dateFormat.format(Date(log.timestamp)))
-            }
-
-            item {
-                DetailSection("URL", log.url)
-            }
-
-            item {
-                DetailSection("Method", log.method)
-            }
-
-            log.responseCode?.let { code ->
-                item {
-                    DetailSection("Status Code", code.toString())
-                }
-            }
-
-            log.durationMs?.let { duration ->
-                item {
-                    DetailSection("Duration", "${duration}ms")
-                }
-            }
-
-            log.error?.let { error ->
-                item {
-                    DetailSection("Error", error)
-                }
-            }
-
-            if (log.requestHeaders.isNotEmpty()) {
-                item {
-                    HorizontalDivider()
-                    Text(
-                        text = "Request Headers",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                }
-                log.requestHeaders.forEach { (key, value) ->
-                    item {
-                        HeaderItem(key, value)
-                    }
-                }
-            }
-
-            log.requestBody?.let { body ->
-                item {
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Request Body",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
-                        IconButton(
-                            onClick = {
-                                scope.launch {
-                                    try {
-                                        clipboard.setClipEntry(
-                                            ClipEntry(ClipData.newPlainText("Request Body", body))
-                                        )
-                                    } catch (e: RuntimeException) {
-                                        // 内容过大时 Binder 会抛出 TransactionTooLargeException (被包装为 RuntimeException)
-                                        Toast.makeText(
-                                            context,
-                                            "Copy failed: content too large for clipboard",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = HugeIcons.Copy01,
-                                contentDescription = stringResource(R.string.copy)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+            IconButton(
+                onClick = {
+                    scope.launch {
+                        try {
+                            clipboard.setClipEntry(
+                                ClipEntry(ClipData.newPlainText(clipLabel, payload))
                             )
+                        } catch (e: RuntimeException) {
+                            // 内容过大时 Binder 会抛出 TransactionTooLargeException (被包装为 RuntimeException)
+                            Toast.makeText(
+                                context,
+                                copyTooLargeMsg,
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     }
-                    val jsonElement = remember(body) {
-                        runCatching { JsonInstantPretty.parseToJsonElement(body) }.getOrNull()
-                    }
-                    if (jsonElement != null) {
-                        JsonTree(
-                            json = jsonElement,
-                            modifier = Modifier.padding(top = 4.dp),
-                            initialExpandLevel = 2
-                        )
-                    } else {
-                        Text(
-                            text = body,
-                            fontFamily = JetbrainsMono,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
                 }
+            ) {
+                Icon(
+                    imageVector = HugeIcons.Copy01,
+                    contentDescription = stringResource(R.string.copy)
+                )
             }
-
-            if (log.responseHeaders.isNotEmpty()) {
-                item {
-                    HorizontalDivider()
-                    Text(
-                        text = "Response Headers",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                }
-                log.responseHeaders.forEach { (key, value) ->
-                    item {
-                        HeaderItem(key, value)
-                    }
-                }
+        }
+        val jsonElement = remember(payload) {
+            runCatching { JsonInstantPretty.parseToJsonElement(payload) }.getOrNull()
+        }
+        SelectionContainer {
+            if (jsonElement != null) {
+                JsonTree(
+                    json = jsonElement,
+                    modifier = Modifier.padding(top = 4.dp),
+                    initialExpandLevel = initialExpandLevel
+                )
+            } else {
+                Text(
+                    text = payload,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = JetbrainsMono,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
             }
         }
     }
@@ -400,17 +468,19 @@ private fun RequestLogDetail(log: LogEntry.RequestLog) {
 
 @Composable
 private fun DetailSection(label: String, value: String) {
-    Column {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontFamily = JetbrainsMono
-        )
+    SelectionContainer {
+        Column {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = JetbrainsMono
+            )
+        }
     }
 }
 

@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
+import me.rerere.ai.util.parseApiKeys
 import kotlin.uuid.Uuid
 
 /** 账号登录得到的 OAuth 凭据 */
@@ -168,7 +169,16 @@ sealed class ProviderSetting {
         var useInteractionsApi: Boolean = false, // vertex AI: service account + global/us/eu location only
         var keyRotationMode: KeyRotationMode = KeyRotationMode.SEQUENTIAL,
         var auxiliaryApiKey: String = "", // optional dedicated key(s) for Embedding / Decision models
+        /**
+         * 是否启用谷歌号池（多 Key 轮询、强模型降级梯队、10s 首包超时秒切与号池监控）。
+         * - null：兼容历史配置（已配多把 Key 或辅助 Key 自动保活为 true，单 Key/空白为 false）；
+         * - 新建 Google 提供商显式默认 false，需要用号池时一键开启。
+         */
+        var enableKeyPool: Boolean? = null,
     ) : ApiKey() {
+        fun isKeyPoolEnabled(): Boolean =
+            enableKeyPool ?: (parseApiKeys(apiKey).size > 1 || parseApiKeys(auxiliaryApiKey).isNotEmpty())
+
         override fun withQuotaQuery(query: QuotaQuery): ApiKey = copy(quotaQuery = query)
 
         override fun copyProvider(

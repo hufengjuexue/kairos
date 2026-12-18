@@ -214,7 +214,7 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
         val now = System.currentTimeMillis()
         val snapshots = settings.providers
             .filterIsInstance<ProviderSetting.Google>()
-            .filter { it.enabled && it.apiKey.isNotBlank() }
+            .filter { it.enabled && it.isKeyPoolEnabled() && it.apiKey.isNotBlank() }
             .flatMap { KeyPoolMonitor.inspectPool(it.apiKey, now) }
             .distinctBy { it.key }
         val total = snapshots.size
@@ -253,7 +253,7 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
     val enabledGoogleProviders = remember(settings.providers) {
         settings.providers
             .filterIsInstance<ProviderSetting.Google>()
-            .filter { it.enabled }
+            .filter { it.enabled && it.isKeyPoolEnabled() }
     }
     val currentTtsProvider = remember(settings.ttsProviders, settings.selectedTTSProviderId) {
         settings.getSelectedTTSProvider()

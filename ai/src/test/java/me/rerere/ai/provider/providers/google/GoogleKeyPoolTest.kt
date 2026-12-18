@@ -41,6 +41,8 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -802,7 +804,7 @@ class GoogleKeyPoolTest {
 
         val provider = GoogleProvider(client)
         val keysRaw = "key-1"
-        val setting = ProviderSetting.Google(apiKey = keysRaw)
+        val setting = ProviderSetting.Google(apiKey = keysRaw, enableKeyPool = true)
         val reasoningHydrogen = hydrogenModel.copy(abilities = listOf(ModelAbility.REASONING))
 
         val genResult = provider.generateText(
@@ -896,6 +898,7 @@ class GoogleKeyPoolTest {
         val setting = ProviderSetting.Google(
             apiKey = keysRaw,
             useInteractionsApi = true,
+            enableKeyPool = true,
         )
         val reasoningHydrogen = hydrogenModel.copy(abilities = listOf(ModelAbility.REASONING))
 
@@ -1063,5 +1066,59 @@ class GoogleKeyPoolTest {
             attemptedPairs,
         )
         assertEquals(GOOGLE_MODEL_HYDROGEN, chunks.filterIsInstance<StreamChunk.Finish>().single().model)
+    }
+
+    @Test
+    fun `isKeyPoolEnabled defaults off for new or single-key configs and preserves legacy multi-key pools`() {
+        assertFalse(ProviderSetting.Google(enableKeyPool = false, apiKey = "k1\nk2").isKeyPoolEnabled())
+        assertFalse(ProviderSetting.Google(apiKey = "").isKeyPoolEnabled())
+        assertFalse(ProviderSetting.Google(apiKey = "single-key").isKeyPoolEnabled())
+        assertTrue(ProviderSetting.Google(apiKey = "k1\nk2").isKeyPoolEnabled())
+        assertTrue(ProviderSetting.Google(apiKey = "k1", auxiliaryApiKey = "aux-1").isKeyPoolEnabled())
+        assertTrue(ProviderSetting.Google(apiKey = "single-key", enableKeyPool = true).isKeyPoolEnabled())
+    }
+
+    @Test
+    fun `standard google mode skips key pool downgrade and trims trailing slash on v1 base url`() = runTest {
+        val requestedUrls = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                requestedUrls.add(req.url.toString())
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(429)
+                    .message("Too Many Requests")
+                    .body("""{"error":{"code":429,"message":"proxy rate limit"}}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val provider = GoogleProvider(client)
+        val setting = ProviderSetting.Google(
+            apiKey = "proxy-key-only",
+            baseUrl = "https://proxy.example.com/v1/",
+            enableKeyPool = false,
+        )
+
+        val err = runCatching {
+            provider.generateText(
+                setting,
+                listOf(UIMessage.user("hi")),
+                TextGenerationParams(model = hydrogenModel),
+            )
+        }.exceptionOrNull()
+
+        assertNotNull(err)
+        // 普通模式只请求一次原模型、不自动降级、且正确裁剪 baseUrl 尾部的 /
+        assertEquals(
+            listOf("https://proxy.example.com/v1/models/$GOOGLE_MODEL_HYDROGEN:generateContent"),
+            requestedUrls,
+        )
+        // 不污染号池冷却监控状态
+        val snap = KeyPoolMonitor.inspectPool("proxy-key-only").first()
+        assertEquals(0L, snap.globalCooldownUntilMs)
+        assertTrue(snap.bucketUsage.isEmpty())
     }
 }

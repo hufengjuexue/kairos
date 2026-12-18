@@ -47,6 +47,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
@@ -146,12 +147,13 @@ private fun ToastContent(
             )
             .semantics { liveRegion = LiveRegionMode.Polite },
     ) {
+        val hasAction = !item.actionLabel.isNullOrBlank() && item.onAction != null
         Row(
             modifier = Modifier
                 .heightIn(min = 48.dp)
                 .padding(
                     start = if (colors.icon != null) 14.dp else 20.dp,
-                    end = 20.dp,
+                    end = if (hasAction) 12.dp else 20.dp,
                     top = 12.dp,
                     bottom = 12.dp,
                 ),
@@ -171,7 +173,29 @@ private fun ToastContent(
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 5,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
+            if (hasAction) {
+                Surface(
+                    onClick = {
+                        item.onAction?.invoke()
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.content.copy(alpha = 0.14f),
+                ) {
+                    Text(
+                        text = item.actionLabel.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.content,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
         }
     }
 }

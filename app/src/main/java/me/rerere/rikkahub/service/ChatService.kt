@@ -412,7 +412,7 @@ class ChatService(
             val normalizedPreset = workspacePreset?.takeIf { it.isNotBlank() }
             val base = Conversation.ofId(
                 id = conversationId,
-                assistantId = settings.getCurrentAssistant().id,
+                assistantId = assistantId ?: settings.getCurrentAssistant().id,
                 newConversation = true,
                 workspaceId = normalizedWorkspaceId,
             )
@@ -813,6 +813,80 @@ class ChatService(
         }
     }
 
+    /** 确保白盒做梦工坊对话已初始化，并在新对话尚无标题时预置清晰标题。 */
+    suspend fun ensureWorkshopDreamConversation(
+        conversationId: Uuid,
+        workspaceId: String,
+        assistantId: Uuid,
+        initialTitle: String,
+    ) {
+        withLoadedSession(
+            conversationId = conversationId,
+            newConversationAssistantId = assistantId,
+            newConversationWorkspaceId = workspaceId,
+        ) { session ->
+            if (session.state.value.title.isBlank() && initialTitle.isNotBlank()) {
+                session.update { it.copy(title = initialTitle) }
+            }
+        }
+    }
+
+    /**
+     * 在 Kairos Agent 工坊的可见对话线程中发起一轮白盒做梦整理并挂起等待本轮汇报结束。
+     * - 若该对话正在生成、等待工具审批或收件箱处于带积压的暂停态，直接抛出异常避免永久挂死或打断用户聊天；
+     * - 取消挂起时优先撤回尚未派发的消息，仅在已出队执行中时才终止生成，绝不误杀用户其他回合。
+     */
+    suspend fun runWorkshopDreamTurn(
+        conversationId: Uuid,
+        workspaceId: String,
+        assistantId: Uuid,
+        initialTitle: String,
+        prompt: String,
+    ): String? {
+        ensureWorkshopDreamConversation(
+            conversationId = conversationId,
+            workspaceId = workspaceId,
+            assistantId = assistantId,
+            initialTitle = initialTitle,
+        )
+        val reply = CompletableDeferred<String?>()
+        val session = sessionManager.getOrCreate(conversationId)
+        val queuedId = synchronized(session) {
+            val inboxState = session.inbox.state.value
+            val busyReason = when {
+                session.isGenerating -> context.getString(R.string.memory_dream_workshop_busy)
+                session.state.value.isAwaitingToolApproval -> context.getString(R.string.memory_dream_awaiting_approval)
+                inboxState.paused && inboxState.messages.isNotEmpty() -> context.getString(R.string.memory_dream_workshop_busy)
+                else -> null
+            }
+            if (busyReason != null) {
+                throw IllegalStateException(busyReason)
+            }
+            if (inboxState.messages.isEmpty()) session.inbox.resume()
+            session.inbox.enqueue(
+                parts = listOf(UIMessagePart.Text(prompt)),
+                answer = true,
+                reply = reply,
+                isWorkshopDream = true,
+            ).also {
+                dispatchInbox(conversationId)
+            }
+        } ?: return null
+        return try {
+            reply.await()
+        } catch (e: CancellationException) {
+            val removedBeforeDispatch = synchronized(session) {
+                session.inbox.remove(queuedId) != null
+            }
+            if (!removedBeforeDispatch) {
+                withContext(NonCancellable) {
+                    stopGeneration(conversationId)
+                }
+            }
+            throw e
+        }
+    }
+
     /** Enqueue immediately; the result belongs to this item even after edits or later turns. */
     fun enqueueVoiceMessage(conversationId: Uuid, text: String): Deferred<String?> {
         val session = sessionManager.getOrCreate(conversationId)
@@ -892,9 +966,17 @@ class ChatService(
                 val result = if (queued.answer) runTurn(session) else null
 
                 queued.reply?.completeWith(runCatching {
-                    check(result != TurnResult.Failed) { context.getString(R.string.chat_page_voice_generation_failed) }
+                    check(result != TurnResult.Failed) {
+                        context.getString(
+                            if (queued.isWorkshopDream) R.string.memory_dream_generation_failed
+                            else R.string.chat_page_voice_generation_failed
+                        )
+                    }
                     check((result as? TurnResult.Finished)?.reason !is AgentFinishReason.AwaitingApproval) {
-                        context.getString(R.string.chat_page_voice_tool_approval)
+                        context.getString(
+                            if (queued.isWorkshopDream) R.string.memory_dream_awaiting_approval
+                            else R.string.chat_page_voice_tool_approval
+                        )
                     }
                     session.state.value.currentMessages
                         .filter { it.id !in previousIds && it.role == MessageRole.ASSISTANT }

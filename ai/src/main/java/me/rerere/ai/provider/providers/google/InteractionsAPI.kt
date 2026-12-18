@@ -95,7 +95,7 @@ internal val VERTEX_INTERACTIONS_LOCATIONS = setOf("global", "us", "eu")
  * Vertex 走 `/v1/projects/{project}/locations/{location}/interactions`，us/eu 多区域使用各自的 rep 域名。
  */
 internal fun ProviderSetting.Google.interactionsUrl(): String {
-    if (!vertexAI) return "$baseUrl/interactions"
+    if (!vertexAI) return "${baseUrl.trim().trimEnd('/')}/interactions"
     val host = if (location == "global") "aiplatform.googleapis.com" else "aiplatform.$location.rep.googleapis.com"
     return "https://$host/v1/projects/$projectId/locations/$location/interactions"
 }
@@ -118,8 +118,11 @@ internal class InteractionsAPI(
     private fun isFailoverStatusCode(code: Int): Boolean =
         code == 429 || code in 401..403 || code in 500..599
 
-    private fun maxDispatchAttempts(apiKey: String, modelId: String): Int {
-        val keyCount = parseApiKeys(apiKey).size.coerceAtLeast(1)
+    private fun maxDispatchAttempts(providerSetting: ProviderSetting.Google, modelId: String): Int {
+        if (!providerSetting.isKeyPoolEnabled() || (providerSetting.vertexAI && providerSetting.useServiceAccount)) {
+            return 1
+        }
+        val keyCount = parseApiKeys(providerSetting.apiKey).size.coerceAtLeast(1)
         val bucket = classifyGoogleModelBucket(modelId)
         val isPrimaryChatRp = bucket == GoogleQuotaBucket.GEMINI_4_HYDROGEN ||
             bucket == GoogleQuotaBucket.GEMINI_3_8 ||
@@ -148,15 +151,23 @@ internal class InteractionsAPI(
     ): TextGenerationResult = withContext(Dispatchers.IO) {
         val baseBody = buildRequestBody(messages, params, stream = false)
         val baseBytes = json.encodeToString(baseBody)
-        val maxAttempts = maxDispatchAttempts(providerSetting.apiKey, params.model.modelId)
+        val useKeyPool = providerSetting.isKeyPoolEnabled() && !(providerSetting.vertexAI && providerSetting.useServiceAccount)
+        val maxAttempts = maxDispatchAttempts(providerSetting, params.model.modelId)
         val triedCandidates = linkedSetOf<GoogleDispatchCandidate>()
 
         for (attempt in 0 until maxAttempts) {
-            val candidate = keyRoulette.nextGoogleCandidate(
-                keys = providerSetting.apiKey,
-                requestedModelId = params.model.modelId,
-                excluded = triedCandidates,
-            ) ?: break
+            val candidate = if (!useKeyPool) {
+                GoogleDispatchCandidate(
+                    apiKey = parseApiKeys(providerSetting.apiKey).firstOrNull().orEmpty(),
+                    modelId = params.model.modelId,
+                )
+            } else {
+                keyRoulette.nextGoogleCandidate(
+                    keys = providerSetting.apiKey,
+                    requestedModelId = params.model.modelId,
+                    excluded = triedCandidates,
+                ) ?: break
+            }
             triedCandidates.add(candidate)
 
             val usedKey = candidate.apiKey
@@ -168,7 +179,7 @@ internal class InteractionsAPI(
             val response = try {
                 client.newCall(request).await()
             } catch (e: IOException) {
-                if (usedKey.isNotBlank()) {
+                if (useKeyPool && usedKey.isNotBlank()) {
                     keyRoulette.reportGoogleError(
                         key = usedKey,
                         statusCode = 504,
@@ -176,7 +187,8 @@ internal class InteractionsAPI(
                         modelId = effectiveModel,
                     )
                 }
-                val hasMoreCandidates = attempt + 1 < maxAttempts &&
+                val hasMoreCandidates = useKeyPool &&
+                    attempt + 1 < maxAttempts &&
                     keyRoulette.nextGoogleCandidate(
                         keys = providerSetting.apiKey,
                         requestedModelId = params.model.modelId,
@@ -190,17 +202,18 @@ internal class InteractionsAPI(
             }
             val parsed = response.use { response ->
                 if (response.isSuccessful) {
-                    if (usedKey.isNotBlank()) keyRoulette.reportSuccess(usedKey, effectiveModel)
+                    if (useKeyPool && usedKey.isNotBlank()) keyRoulette.reportSuccess(usedKey, effectiveModel)
                     val bodyJson = json.parseToJsonElement(response.body.string()).jsonObject
                     return@use parseInteraction(bodyJson, fallbackModel = effectiveModel)
                 }
                 val code = response.code
                 val retryAfter = response.header("Retry-After")
                 val errBody = response.body.string()
-                if (usedKey.isNotBlank()) {
+                if (useKeyPool && usedKey.isNotBlank()) {
                     keyRoulette.reportGoogleError(usedKey, code, retryAfter, errBody, effectiveModel)
                 }
-                val hasMoreCandidates = attempt + 1 < maxAttempts &&
+                val hasMoreCandidates = useKeyPool &&
+                    attempt + 1 < maxAttempts &&
                     keyRoulette.nextGoogleCandidate(
                         keys = providerSetting.apiKey,
                         requestedModelId = params.model.modelId,
@@ -227,7 +240,8 @@ internal class InteractionsAPI(
 
         logRequestBody(TAG, "streamText") { baseBytes }
 
-        val maxAttempts = maxDispatchAttempts(providerSetting.apiKey, params.model.modelId)
+        val useKeyPool = providerSetting.isKeyPoolEnabled() && !(providerSetting.vertexAI && providerSetting.useServiceAccount)
+        val maxAttempts = maxDispatchAttempts(providerSetting, params.model.modelId)
         val attemptIndex = AtomicInteger(0)
         val hasEmittedEvent = AtomicBoolean(false)
         val activeEventSource = AtomicReference<EventSource?>(null)
@@ -247,11 +261,18 @@ internal class InteractionsAPI(
         fun launchAttempt() {
             scope.launch {
                 val currentAttempt = attemptIndex.get()
-                val candidate = keyRoulette.nextGoogleCandidate(
-                    keys = providerSetting.apiKey,
-                    requestedModelId = params.model.modelId,
-                    excluded = triedCandidates,
-                )
+                val candidate = if (!useKeyPool) {
+                    GoogleDispatchCandidate(
+                        apiKey = parseApiKeys(providerSetting.apiKey).firstOrNull().orEmpty(),
+                        modelId = params.model.modelId,
+                    )
+                } else {
+                    keyRoulette.nextGoogleCandidate(
+                        keys = providerSetting.apiKey,
+                        requestedModelId = params.model.modelId,
+                        excluded = triedCandidates,
+                    )
+                }
                 if (candidate == null) {
                     close(Exception("Failed to get response: all API keys exhausted"))
                     return@launch
@@ -281,7 +302,7 @@ internal class InteractionsAPI(
                     val stallJob = scope.launch {
                         delay(midStreamStallTimeoutMs)
                         if (listenerSuperseded.compareAndSet(false, true)) {
-                            if (usedKey.isNotBlank()) {
+                            if (useKeyPool && usedKey.isNotBlank()) {
                                 keyRoulette.reportGoogleError(
                                     key = usedKey,
                                     statusCode = 504,
@@ -311,7 +332,7 @@ internal class InteractionsAPI(
                         if (listenerSuperseded.get()) return
                         attemptWatchdog.getAndSet(null)?.cancel()
                         hasEmittedEvent.set(true)
-                        if (successReported.compareAndSet(false, true) && usedKey.isNotBlank()) {
+                        if (useKeyPool && successReported.compareAndSet(false, true) && usedKey.isNotBlank()) {
                             keyRoulette.reportSuccess(usedKey, effectiveModel)
                         }
                         Log.d(TAG, "onEvent: $id/$type $data")
@@ -337,7 +358,7 @@ internal class InteractionsAPI(
                         var exception = t
                         val bodyRaw = response?.body?.stringSafe()
 
-                        if (usedKey.isNotBlank()) {
+                        if (useKeyPool && usedKey.isNotBlank()) {
                             if (response != null) {
                                 keyRoulette.reportGoogleError(
                                     key = usedKey,
@@ -356,7 +377,8 @@ internal class InteractionsAPI(
                             }
                         }
 
-                        val hasMoreCandidates = currentAttempt + 1 < maxAttempts &&
+                        val hasMoreCandidates = useKeyPool &&
+                            currentAttempt + 1 < maxAttempts &&
                             keyRoulette.nextGoogleCandidate(
                                 keys = providerSetting.apiKey,
                                 requestedModelId = params.model.modelId,
@@ -406,7 +428,7 @@ internal class InteractionsAPI(
                 attemptEventSource.set(eventSource)
                 activeEventSource.getAndSet(eventSource)?.cancel()
 
-                val watchdog = if (firstEventTimeoutMs > 0L && usedKey.isNotBlank()) {
+                val watchdog = if (useKeyPool && firstEventTimeoutMs > 0L && usedKey.isNotBlank()) {
                     scope.launch {
                         delay(firstEventTimeoutMs)
                         if (hasEmittedEvent.get() || listenerSuperseded.get()) return@launch

@@ -18,6 +18,8 @@ import me.rerere.rikkahub.data.ai.ConversationMetaGenerator
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.MemoryConsolidator
 import me.rerere.rikkahub.data.ai.RequestLoggingInterceptor
+import me.rerere.rikkahub.data.ai.WorkshopDreamCoordinator
+import me.rerere.rikkahub.data.ai.WorkshopDreamThreadStore
 import me.rerere.rikkahub.data.ai.TranslationHandler
 import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.account.ProviderAccountManager
@@ -155,11 +157,27 @@ val dataSourceModule = module {
     }
 
     single {
+        WorkshopDreamThreadStore.fromContext(get())
+    }
+
+    single {
+        WorkshopDreamCoordinator(
+            settingsStore = get(),
+            workspaceRepository = get(),
+            conversationRepository = get(),
+            consolidationDAO = get(),
+            threadStore = get(),
+            lazyChatService = lazy { get() },
+        )
+    }
+
+    single {
         MemoryConsolidationScheduler(
             scope = get<AppScope>(),
             worker = get<MemoryConsolidator>(),
             keepAlive = memoryDreamKeepAlive(get<Context>()),
             isAppVisible = { ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
+            workshopDreamRunner = { get<WorkshopDreamCoordinator>() },
         )
     }
 
@@ -235,8 +253,9 @@ val dataSourceModule = module {
                     chain.proceed(request)
                 }
             }
-            .addNetworkInterceptor(RequestLoggingInterceptor())
             .addInterceptor(AIRequestInterceptor())
+            // 放在应用层拦截器（BridgeInterceptor 之前），透明复用 OkHttp 自动 gzip 解压以捕获明文 usage / 响应体
+            .addInterceptor(RequestLoggingInterceptor())
             .addInterceptor(HttpLoggingInterceptor().apply {
                 redactHeader("Proxy-Authorization")
                 level = HttpLoggingInterceptor.Level.HEADERS

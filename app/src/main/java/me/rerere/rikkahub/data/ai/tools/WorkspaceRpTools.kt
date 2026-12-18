@@ -16,6 +16,7 @@ import me.rerere.ai.core.InputSchema
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.pendingMemoryTurns
 import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
@@ -54,6 +55,7 @@ fun createWorkspaceRpTools(
     conversationRepository: ConversationRepository,
     consolidationDAO: MemoryConsolidationDAO,
     sourceConversationId: String,
+    onDreamMarkedDone: (memoryId: String, conversationIds: Set<Uuid>) -> Unit = { _, _ -> },
 ): List<Tool> {
     val scope = exporter.resolveScope(settings, workspaceId)
     val availableAssistants = scope.assistants
@@ -509,7 +511,6 @@ fun createWorkspaceRpTools(
             execute = { args ->
                 val target = resolveCharacter(args.optStr("character"))
                 val explicitIds = args.jsonObject.strList("conversation_ids")
-                val now = System.currentTimeMillis()
                 val targets = if (explicitIds.isNotEmpty()) {
                     explicitIds.mapNotNull { raw ->
                         runCatching { Uuid.parse(raw) }.getOrNull()?.let { conversationRepository.getConversationById(it) }
@@ -517,14 +518,28 @@ fun createWorkspaceRpTools(
                 } else {
                     conversationRepository.getAllConversationsOfAssistantFull(target.id)
                 }
+                var markedCount = 0
                 targets.forEach { conv ->
-                    val ts = maxOf(now, conv.updateAt.toEpochMilli())
-                    consolidationDAO.upsert(MemoryConsolidationEntity(conv.id.toString(), ts))
+                    val existingAt = runCatching { consolidationDAO.getConsolidatedAt(conv.id.toString()) }.getOrNull() ?: 0L
+                    val cutoff = pendingMemoryTurns(
+                        messages = conv.currentMessages,
+                        updatedAt = conv.updateAt.toEpochMilli(),
+                        consolidatedAt = existingAt,
+                    ).consolidatedThrough ?: conv.updateAt.toEpochMilli()
+                    if (cutoff > existingAt) {
+                        val ok = runCatching {
+                            consolidationDAO.upsert(MemoryConsolidationEntity(conv.id.toString(), cutoff))
+                        }.isSuccess
+                        if (ok) markedCount++
+                    } else {
+                        markedCount++
+                    }
                 }
+                onDreamMarkedDone(target.memoryId, targets.mapTo(HashSet()) { it.id })
                 val payload = buildJsonObject {
                     put("ok", true)
                     put("character", target.name)
-                    put("marked_conversations", targets.size)
+                    put("marked_conversations", markedCount)
                 }
                 listOf(UIMessagePart.Text(payload.toString()))
             },

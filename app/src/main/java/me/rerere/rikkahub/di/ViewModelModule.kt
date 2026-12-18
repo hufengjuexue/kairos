@@ -67,6 +67,7 @@ val viewModelModule = module {
             filesManager = get(),
             skillManager = get(),
             workspaceRepository = get(),
+            workshopDreamCoordinator = get(),
         )
     }
     viewModel<MemoryFileVM> {
