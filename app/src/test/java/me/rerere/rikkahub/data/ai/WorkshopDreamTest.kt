@@ -274,4 +274,62 @@ class WorkshopDreamTest {
         runCurrent()
         assertEquals(1, runs)
     }
+
+    @Test
+    fun `workshop run with empty advancedConversations keeps pending counts and suppresses immediate re-trigger`() = runTest {
+        val convId = Uuid.random()
+        val dreamConvId = Uuid.random()
+        var runs = 0
+
+        val worker = object : MemoryConsolidationWorker {
+            override suspend fun pendingOf(conversation: Conversation) = PendingMemoryConversation(
+                conversationId = conversation.id,
+                memoryId = "mem-empty-adv",
+                turns = 50,
+                automatic = true,
+                minTurnsToAutoDream = 50,
+                chars = 20_000,
+                displayName = "角色D",
+            )
+
+            override suspend fun memoryIdsWithUpdates(): List<String> = emptyList()
+            override suspend fun findPending(memoryId: String): List<PendingMemoryConversation> = emptyList()
+            override suspend fun markConsolidated(conversation: Conversation) = Unit
+            override suspend fun consolidate(
+                memoryId: String,
+                conversationIds: Set<Uuid>,
+                fullReview: Boolean,
+            ): MemoryConsolidationRun? = null
+        }
+
+        val runner = WorkshopDreamRunner { _, _, _, _, _, _, onThreadReady, _ ->
+            runs += 1
+            onThreadReady(dreamConvId, "ws-default")
+            WorkshopDreamRunResult(
+                conversationId = dreamConvId,
+                workspaceId = "ws-default",
+                advancedConversations = emptySet(),
+                summaryPreview = "",
+            )
+        }
+
+        val scheduler = MemoryConsolidationScheduler(
+            scope = backgroundScope,
+            worker = worker,
+            workshopDreamRunner = { runner },
+        )
+
+        scheduler.onTurnFinished(Conversation.ofId(id = convId, assistantId = Uuid.random()))
+        runCurrent()
+        assertEquals(1, runs)
+
+        val status = scheduler.statusOf("mem-empty-adv").first()
+        assertEquals(50, status.pendingTurns)
+        assertEquals(20_000, status.pendingChars)
+
+        scheduler.onAppHidden()
+        scheduler.onConversationLeft(convId)
+        runCurrent()
+        assertEquals(1, runs)
+    }
 }

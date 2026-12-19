@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -802,7 +803,7 @@ private fun CardGroupScope.googleAuxiliaryKeyItem(
         }
     },
     supportingContent = {
-        Text("Embedding 2 (1K/日) 与 Decision 2 (10K/日) 专用通道；填 1~2 把即可与聊天号池物理隔离，留空则按顺序复用主池前 2 把 (#1 主用 / #2 热备)")
+        Text("Embedding 2 (1K/日) 与 Decision 2 (10K/日) 免费神器专用通道，也可搭 3.5 Lite (500/日) 生成标题；填 1~2 把即可与聊天号池物理隔离，留空则复用主池前 2 把 (#1 主用 / #2 热备)")
     },
 ) {
     GoogleAuxiliaryKeyField(
@@ -1200,6 +1201,7 @@ private fun GoogleKeyPoolEditor(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
                                         .padding(start = 30.dp, end = 6.dp),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
@@ -1399,13 +1401,13 @@ private fun GoogleRpQuickStartBanner(
             modifier = Modifier.padding(12.dp),
         ) {
             Text(
-                text = "本页是「第三阶：Google 多项目免费号池」",
+                text = "本页是「第三阶：Google AI Studio 免费辅助三件套 & 可选号池」",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "• 不懂技术想先聊：去任意提供商填 1 把 LLM Key 保存就能聊\n" +
-                    "• 本页高阶玩法：AIS 每个独立项目白嫖 3.6/3.8/Hydrogen 各 20 次/日 + Embedding 2 (1K) + Decision 2 (10K)",
+                text = "• 最推荐用法：Embedding 2 (1K/日) + Decision 2 (10K/日) 撑起长线记忆召回，再配 3.5 Lite (500/日) 生成标题，一直很稳！\n" +
+                    "• 实话提醒：免费 Key 主力对话（Helium/Hydrogen/3.8/3.6）仅 5 RPM / 20 RPD，经常 429 且有封项目 API 权限风险，只适合应急，别拿主号批量撸",
                 style = MaterialTheme.typography.bodySmall,
             )
             Row(
@@ -1494,10 +1496,13 @@ internal fun KairosRpGuideDialog(
                             fontWeight = FontWeight.Medium,
                         )
                         GoogleGuideSectionCard(
-                            title = "终极玩法 A：AIS 自建多项目免费号池（配齐三模型 API）",
-                            body = "• Google AI Studio 简直是为这 3 个模型量身定做：单个独立项目每天免费给 3.6 Flash (20) + 3.8 Flash (20) + 4 Hydrogen (20) 共 60 次主力对话，外加 Embedding 2 (1,000 次/日) 和 Decision 2 (10,000 次/日)！\n" +
-                                "• 避坑铁律：同项目多建 Key 额度共享无效！必须点「创建新项目」，每项目只拿 1 把 Key（中性命名如 rp-01，别一口气暴建）。\n" +
-                                "• 回到 Google 设置页点「批量导入」直接粘贴多项目 Key 保存即可：全池跨 Key 逐次轮询，优先跑完同档全部健康 Key（Hydrogen → 3.8 → 3.6），10 秒首包超时秒切，全池不可用时再降级前 2 把 Key 的 3.5fl 兜底（Embedding / Decision 同样锁定前 2 把 Key），无需手动调任何开关。",
+                            title = "终极玩法 A：AIS 免费辅助三件套（记忆 & 标题神器）",
+                            body = "• 最实事求是的黄金搭配：主力对话交给稳定的付费/中转渠道，免费 Google Key 专攻这三个真正封神的模型——\n" +
+                                "• ① Embedding 2（1,000 次/日）：一阶段非对称向量海选，把设定资料与溢出早年对话编成高精索引。\n" +
+                                "• ② Decision 2（10,000 次/日）：二阶段 48 候选分层精排裁决，免费额度多到几乎用不完，死保头部前缀缓存。\n" +
+                                "• ③ 3.5 Flash-Lite（500 次/日）：一直稳能用，拿来自动生成对话标题、轻辅助任务刚刚好。\n" +
+                                "• 实话提醒：Helium / 4 Hydrogen / 3.8 / 3.6 免费 Key 虽然各给了 20 次/日（5 RPM），但平时大多数时候容易 429 撞墙、也有封项目 API 权限的风险，顶多应急，切勿拿主力 Google 账号批量撸 Key。\n" +
+                                "• 如仍想启用应急多 Key 号池：点「启用谷歌号池」并导入隔离小项目 Key（每项目 1 把，同项目多 Key 共享无效），自动按 Helium → Hydrogen → 3.8 → 3.6 跨 Key 轮询，全池冷却再落前 2 把 Key 的 3.5fl 兜底（Emb / Dec 同锁前 2 把）。",
                         )
                         GoogleGuideSectionCard(
                             title = "终极玩法 B：官方 Gemini App + Gemini Notebook 绿色 RP",

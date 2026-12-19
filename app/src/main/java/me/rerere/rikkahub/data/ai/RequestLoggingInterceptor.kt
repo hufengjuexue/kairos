@@ -24,6 +24,7 @@ import okio.Sink
 import okio.Timeout
 import okio.buffer
 import java.io.ByteArrayOutputStream
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.uuid.Uuid
 
@@ -44,7 +45,7 @@ class RequestLoggingInterceptor : Interceptor {
         val startTime = System.currentTimeMillis()
         val logId = Uuid.random()
 
-        val requestHeaders = request.headers.toMap()
+        val requestHeaders = request.headers.toRedactedMap()
         val requestBody = request.body?.let { captureRequestBodyPreview(it) }
 
         val response: Response
@@ -67,7 +68,7 @@ class RequestLoggingInterceptor : Interceptor {
         }
 
         val durationMs = System.currentTimeMillis() - startTime
-        val responseHeaders = response.headers.toMap()
+        val responseHeaders = response.headers.toRedactedMap()
 
         Logging.logRequest(
             LogEntry.RequestLog(
@@ -96,11 +97,12 @@ class RequestLoggingInterceptor : Interceptor {
             delegate = rawBody,
             capture = capture,
             onFinish = { captured ->
-                if (captured.usageJson != null || captured.bodyPreview != null) {
+                if (captured.usageJson != null || captured.bodyPreview != null || captured.error != null) {
                     Logging.updateRequest(logId) { existing ->
                         existing.copy(
                             responseUsage = captured.usageJson ?: existing.responseUsage,
                             responseBody = captured.bodyPreview ?: existing.responseBody,
+                            error = captured.error ?: existing.error,
                         )
                     }
                 }
@@ -108,14 +110,24 @@ class RequestLoggingInterceptor : Interceptor {
         )
         return response.newBuilder().body(wrappedBody).build()
     }
+}
 
-    private fun okhttp3.Headers.toMap(): Map<String, String> {
-        return names().associateWith { name ->
-            if (name.equals("Proxy-Authorization", ignoreCase = true)) {
-                "██"
-            } else {
-                get(name) ?: ""
-            }
+private val SENSITIVE_HEADER_NAMES = setOf(
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "x-goog-api-key",
+    "api-key",
+    "cookie",
+    "set-cookie",
+)
+
+internal fun okhttp3.Headers.toRedactedMap(): Map<String, String> {
+    return names().associateWith { name ->
+        if (name.lowercase(Locale.ROOT) in SENSITIVE_HEADER_NAMES) {
+            "██"
+        } else {
+            values(name).joinToString("; ")
         }
     }
 }
@@ -214,6 +226,7 @@ internal fun isLineDelimitedStreamContentType(
 internal data class CapturedResponse(
     val usageJson: String?,
     val bodyPreview: String?,
+    val error: String? = null,
 )
 
 /**
@@ -342,50 +355,91 @@ internal class ResponseLogCapture(
             else -> return
         }
         if (payload.isEmpty() || payload == "[DONE]") return
-        // 快速关键词初筛，普通吐字 chunk 零 JSON 解析开销
-        if (!payload.contains("usage", ignoreCase = true) && !payload.contains("token", ignoreCase = true)) {
+        // 快速 JSON key 形态初筛，避免正文 delta 恰好含 usage/token 或 "usage":null 时全量解析 JSON
+        if (!mayContainUsageJsonField(payload)) {
             return
         }
         usageExtractor.inspectJsonPayload(payload)
     }
 }
 
+private val SSE_USAGE_KEY_REGEX = Regex(
+    "\"(?:[a-z0-9_.-]*usage[a-z0-9_.-]*|[a-z0-9_.-]*tokens|[a-z0-9_.-]*token_?count)\"\\s*:\\s*(?=\\S)(?!null\\b)",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun mayContainUsageJsonField(payload: String): Boolean {
+    if (!payload.contains("usage", ignoreCase = true) && !payload.contains("token", ignoreCase = true)) {
+        return false
+    }
+    return SSE_USAGE_KEY_REGEX.containsMatchIn(payload)
+}
+
 /** 从超长截断的非流式 JSON 尾段片段中，尝试抠出最后一个完整的 `"usage":{...}` 或 `"usageMetadata":{...}` 对象。 */
 internal fun extractTrailingUsageObjectFromFragment(fragment: String): String? {
     val keys = listOf("\"usageMetadata\"", "\"usage\"")
     for (key in keys) {
-        val keyIdx = fragment.lastIndexOf(key)
-        if (keyIdx < 0) continue
-        val colonIdx = fragment.indexOf(':', keyIdx + key.length)
-        if (colonIdx < 0) continue
-        val openIdx = fragment.indexOf('{', colonIdx + 1)
-        if (openIdx < 0) continue
-        var depth = 0
-        var inString = false
-        var escape = false
-        for (i in openIdx until fragment.length) {
-            val ch = fragment[i]
-            if (inString) {
-                if (escape) {
-                    escape = false
-                } else if (ch == '\\') {
-                    escape = true
-                } else if (ch == '"') {
-                    inString = false
+        var searchFrom = fragment.length
+        while (searchFrom > 0) {
+            val keyIdx = fragment.lastIndexOf(key, startIndex = searchFrom - 1)
+            if (keyIdx < 0) break
+            // 跳过 JSON 字符串内转义的 \"usage\"
+            if (keyIdx > 0 && fragment[keyIdx - 1] == '\\') {
+                var bs = 0
+                var p = keyIdx - 1
+                while (p >= 0 && fragment[p] == '\\') {
+                    bs++
+                    p--
                 }
-            } else {
-                when (ch) {
-                    '"' -> inString = true
-                    '{' -> depth++
-                    '}' -> {
-                        depth--
-                        if (depth == 0) {
-                            val objSlice = fragment.substring(openIdx, i + 1)
-                            return "{${key}:$objSlice}"
+                if (bs % 2 == 1) {
+                    searchFrom = keyIdx
+                    continue
+                }
+            }
+            var colonIdx = keyIdx + key.length
+            while (colonIdx < fragment.length && fragment[colonIdx].isWhitespace()) {
+                colonIdx++
+            }
+            if (colonIdx >= fragment.length || fragment[colonIdx] != ':') {
+                searchFrom = keyIdx
+                continue
+            }
+            var openIdx = colonIdx + 1
+            while (openIdx < fragment.length && fragment[openIdx].isWhitespace()) {
+                openIdx++
+            }
+            if (openIdx >= fragment.length || fragment[openIdx] != '{') {
+                searchFrom = keyIdx
+                continue
+            }
+            var depth = 0
+            var inString = false
+            var escape = false
+            for (i in openIdx until fragment.length) {
+                val ch = fragment[i]
+                if (inString) {
+                    if (escape) {
+                        escape = false
+                    } else if (ch == '\\') {
+                        escape = true
+                    } else if (ch == '"') {
+                        inString = false
+                    }
+                } else {
+                    when (ch) {
+                        '"' -> inString = true
+                        '{' -> depth++
+                        '}' -> {
+                            depth--
+                            if (depth == 0) {
+                                val objSlice = fragment.substring(openIdx, i + 1)
+                                return "{$key:$objSlice}"
+                            }
                         }
                     }
                 }
             }
+            searchFrom = keyIdx
         }
     }
     return null
@@ -570,7 +624,7 @@ internal class TeeResponseBody(
                     val bytesRead = try {
                         super.read(sink, byteCount)
                     } catch (e: Throwable) {
-                        finishOnce()
+                        finishOnce(streamError = e)
                         throw e
                     }
                     if (bytesRead == -1L) {
@@ -613,9 +667,17 @@ internal class TeeResponseBody(
         }
     }
 
-    private fun finishOnce() {
+    private fun finishOnce(streamError: Throwable? = null) {
         if (finished.compareAndSet(false, true)) {
-            runCatching { onFinish(capture.finish()) }
+            runCatching {
+                val base = capture.finish()
+                val errorText = streamError?.let {
+                    it.message?.takeIf { msg -> msg.isNotBlank() } ?: it::class.simpleName ?: "Stream error"
+                }
+                onFinish(
+                    if (errorText != null) base.copy(error = errorText) else base
+                )
+            }
         }
     }
 }

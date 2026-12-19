@@ -17,12 +17,15 @@ import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.util.GOOGLE_CLIENT_NETWORK_COOLDOWN_MS
 import me.rerere.ai.util.GOOGLE_MODEL_3_5_LITE
 import me.rerere.ai.util.GOOGLE_MODEL_3_6_FLASH
 import me.rerere.ai.util.GOOGLE_MODEL_3_8_FLASH
+import me.rerere.ai.util.GOOGLE_MODEL_HELIUM
 import me.rerere.ai.util.GOOGLE_MODEL_HYDROGEN
 import me.rerere.ai.util.GoogleDispatchCandidate
 import me.rerere.ai.util.GoogleQuotaBucket
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.KeyCooldownReason
 import me.rerere.ai.util.KeyCooldownTracker
 import me.rerere.ai.util.KeyPoolMonitor
@@ -148,6 +151,9 @@ class GoogleKeyPoolTest {
         assertEquals(GoogleQuotaBucket.GEMINI_3_6, classifyGoogleModelBucket("gemini-3.6-flash"))
         assertEquals(GoogleQuotaBucket.GEMINI_3_8, classifyGoogleModelBucket("models/gemini-3.8-flash-preview"))
         assertEquals(GoogleQuotaBucket.GEMINI_4_HYDROGEN, classifyGoogleModelBucket("gemini-4-hydrogen"))
+        assertEquals(GoogleQuotaBucket.GEMINI_HELIUM, classifyGoogleModelBucket("gemini-helium"))
+        assertEquals(GoogleQuotaBucket.GEMINI_HELIUM, classifyGoogleModelBucket("models/gemini-helium"))
+        assertEquals(GoogleQuotaBucket.GEMINI_HELIUM, classifyGoogleModelBucket("gemini-4-helium"))
         assertEquals(GoogleQuotaBucket.EMBEDDING, classifyGoogleModelBucket("gemini-embedding-2"))
         assertEquals(GoogleQuotaBucket.DECISION, classifyGoogleModelBucket("gemini-decision-1"))
     }
@@ -1128,5 +1134,286 @@ class GoogleKeyPoolTest {
         val snap = KeyPoolMonitor.inspectPool("proxy-key-only").first()
         assertEquals(0L, snap.globalCooldownUntilMs)
         assertTrue(snap.bucketUsage.values.all { it.used == 0 && it.cooldownUntilMs == 0L })
+    }
+
+    @Test
+    fun `reportSuccess preserves active RPD_EXHAUSTED cooldown while clearing transient cooldowns`() {
+        val t0 = 1_760_000_000_000L
+        val rpdBody = """{"error":{"code":429,"message":"PerDay quota exceeded"}}"""
+        val rpmBody = """{"error":{"code":429,"details":[{"retryDelay":"60s"}]}}"""
+
+        KeyCooldownTracker.reportGoogleError("k-rpd", 429, null, rpdBody, GOOGLE_MODEL_HYDROGEN, now = t0)
+        KeyCooldownTracker.reportGoogleError("k-rpd", 429, null, rpmBody, GOOGLE_MODEL_3_8_FLASH, now = t0)
+
+        KeyCooldownTracker.reportSuccess("k-rpd", GOOGLE_MODEL_HYDROGEN, now = t0 + 1_000L)
+        KeyCooldownTracker.reportSuccess("k-rpd", GOOGLE_MODEL_3_8_FLASH, now = t0 + 1_000L)
+
+        val snap = KeyPoolMonitor.inspectPool("k-rpd", now = t0 + 2_000L).single()
+        assertEquals(KeyCooldownReason.RPD_EXHAUSTED, snap.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]?.reason)
+        assertEquals(1, snap.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]?.used)
+        assertEquals(KeyCooldownReason.READY, snap.bucketUsage[GoogleQuotaBucket.GEMINI_3_8]?.reason)
+        assertEquals(1, snap.bucketUsage[GoogleQuotaBucket.GEMINI_3_8]?.used)
+    }
+
+    @Test
+    fun `reportGoogleNetworkError uses short 15s cooldown without overwriting RPD or shortening 5xx`() {
+        val t0 = 1_760_000_000_000L
+        KeyCooldownTracker.reportGoogleNetworkError("k-net", "timeout", GOOGLE_MODEL_HYDROGEN, now = t0)
+        val netSnap = KeyPoolMonitor.inspectPool("k-net", now = t0 + 1_000L).single()
+        val netBucket = netSnap.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]!!
+        assertEquals(KeyCooldownReason.SERVER_ERROR, netBucket.reason)
+        assertEquals(t0 + GOOGLE_CLIENT_NETWORK_COOLDOWN_MS, netBucket.cooldownUntilMs)
+
+        // 已有 60s 服务端退避时，网络抖动不得缩短冷却时间
+        KeyCooldownTracker.reportGoogleError("k-srv", 503, null, "overloaded", GOOGLE_MODEL_HYDROGEN, now = t0)
+        KeyCooldownTracker.reportGoogleNetworkError("k-srv", "timeout", GOOGLE_MODEL_HYDROGEN, now = t0 + 1_000L)
+        val srvSnap = KeyPoolMonitor.inspectPool("k-srv", now = t0 + 2_000L).single()
+        assertEquals(t0 + 60_000L, srvSnap.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]?.cooldownUntilMs)
+
+        // 已有 RPD_EXHAUSTED 时，网络抖动不得覆盖
+        val rpdBody = """{"error":{"code":429,"message":"PerDay quota exceeded"}}"""
+        KeyCooldownTracker.reportGoogleError("k-day", 429, null, rpdBody, GOOGLE_MODEL_HYDROGEN, now = t0)
+        KeyCooldownTracker.reportGoogleNetworkError("k-day", "timeout", GOOGLE_MODEL_HYDROGEN, now = t0 + 1_000L)
+        val rpdSnap = KeyPoolMonitor.inspectPool("k-day", now = t0 + 2_000L).single()
+        assertEquals(KeyCooldownReason.RPD_EXHAUSTED, rpdSnap.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]?.reason)
+    }
+
+    @Test
+    fun `isGoogleFailoverStatusCode includes 402 and gates 404 on allowModelFailover`() {
+        assertTrue(isGoogleFailoverStatusCode(402))
+        assertFalse(isGoogleFailoverStatusCode(404, allowModelFailover = false))
+        assertTrue(isGoogleFailoverStatusCode(404, allowModelFailover = true))
+        assertEquals(503, extractSseErrorStatusCode("""{"error":{"code":503,"message":"overloaded"}}"""))
+        assertEquals(504, extractSseErrorStatusCode("""{"error":{"code":"gateway_timeout","message":"expired"}}"""))
+        assertEquals(429, extractSseErrorStatusCode("""{"error":{"status":"RESOURCE_EXHAUSTED"}}"""))
+    }
+
+    @Test
+    fun `downgrade from hydrogen XHIGH clamps thinkingLevel to high in both APIs`() = runTest {
+        val gcLevels = mutableListOf<Pair<String, String?>>()
+        val gcClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val model = req.url.encodedPath.substringAfter("models/").substringBefore(":")
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                val body = json.parseToJsonElement(buf.readUtf8()).jsonObject
+                val level = body["generationConfig"]?.jsonObject
+                    ?.get("thinkingConfig")?.jsonObject
+                    ?.get("thinkingLevel")?.jsonPrimitive?.content
+                gcLevels.add(model to level)
+                if (model == GOOGLE_MODEL_HYDROGEN) {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("""{"error":{"code":404,"message":"model missing"}}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val reasoningHydrogen = hydrogenModel.copy(abilities = listOf(ModelAbility.REASONING))
+        val setting = ProviderSetting.Google(apiKey = "k-1", enableKeyPool = true)
+        val gcRes = GoogleProvider(gcClient).generateText(
+            setting,
+            listOf(UIMessage.user("hi")),
+            TextGenerationParams(model = reasoningHydrogen, reasoningLevel = ReasoningLevel.XHIGH),
+        )
+        assertEquals(GOOGLE_MODEL_3_8_FLASH, gcRes.model)
+        assertEquals(
+            listOf(
+                GOOGLE_MODEL_HYDROGEN to "xhigh",
+                GOOGLE_MODEL_3_8_FLASH to "high",
+            ),
+            gcLevels,
+        )
+
+        val intLevels = mutableListOf<Pair<String, String?>>()
+        val intClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                val body = json.parseToJsonElement(buf.readUtf8()).jsonObject
+                val model = body["model"]!!.jsonPrimitive.content
+                val level = body["generation_config"]?.jsonObject?.get("thinking_level")?.jsonPrimitive?.content
+                intLevels.add(model to level)
+                if (model == GOOGLE_MODEL_HYDROGEN) {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("""{"error":{"code":404,"message":"model missing"}}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"id":"int_x","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"ok"}]}]}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val intRes = GoogleProvider(intClient).generateText(
+            setting.copy(useInteractionsApi = true),
+            listOf(UIMessage.user("hi")),
+            TextGenerationParams(model = reasoningHydrogen, reasoningLevel = ReasoningLevel.XHIGH),
+        )
+        assertEquals(GOOGLE_MODEL_3_8_FLASH, intRes.model)
+        assertEquals(
+            listOf(
+                GOOGLE_MODEL_HYDROGEN to "xhigh",
+                GOOGLE_MODEL_3_8_FLASH to "high",
+            ),
+            intLevels,
+        )
+    }
+
+    @Test
+    fun `InteractionsAPI streamText does not reportSuccess on interaction_created and fails over on SSE error`() = runTest {
+        val attemptedKeys = mutableListOf<String>()
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val key = req.header("x-goog-api-key") ?: ""
+                attemptedKeys.add(key)
+                val sse = if (key == "key-1") {
+                    """
+                        data: {"event_type":"interaction.created","interaction":{"id":"i1","status":"in_progress"}}
+
+                        data: {"event_type":"error","error":{"code":"gateway_timeout","message":"upstream timeout"}}
+
+                    """.trimIndent() + "\n"
+                } else {
+                    """
+                        data: {"event_type":"interaction.created","interaction":{"id":"i2","status":"in_progress"}}
+
+                        data: {"index":0,"step":{"type":"model_output"},"event_type":"step.start"}
+
+                        data: {"index":0,"delta":{"type":"text","text":"recovered"},"event_type":"step.delta"}
+
+                        data: {"index":0,"event_type":"step.stop"}
+
+                        data: {"event_type":"interaction.completed","interaction":{"id":"i2","status":"completed"}}
+
+                    """.trimIndent() + "\n"
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val keysRaw = "key-1\nkey-2"
+        val provider = GoogleProvider(client)
+        val chunks = provider.streamText(
+            ProviderSetting.Google(apiKey = keysRaw, useInteractionsApi = true, enableKeyPool = true),
+            listOf(UIMessage.user("hi")),
+            TextGenerationParams(model = hydrogenModel),
+        ).toList()
+
+        assertEquals(listOf("key-1", "key-2"), attemptedKeys)
+        assertEquals("recovered", chunks.filterIsInstance<StreamChunk.TextDelta>().joinToString("") { it.text })
+        val snap1 = KeyPoolMonitor.inspectPool(keysRaw).first { it.key == "key-1" }
+        val snap2 = KeyPoolMonitor.inspectPool(keysRaw).first { it.key == "key-2" }
+        assertEquals(0, snap1.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]?.used)
+        assertEquals(KeyCooldownReason.SERVER_ERROR, snap1.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]?.reason)
+        assertEquals(1, snap2.bucketUsage[GoogleQuotaBucket.GEMINI_4_HYDROGEN]?.used)
+    }
+
+    @Test
+    fun `GoogleProvider streamText onFailure parses array error JSON and preserves HTTP status code`() = runTest {
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(400)
+                    .message("Bad Request")
+                    .body("""[{"error":{"message":"invalid parameter"}}]""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val err = runCatching {
+            GoogleProvider(client).streamText(
+                ProviderSetting.Google(apiKey = "single-key", enableKeyPool = false),
+                listOf(UIMessage.user("hi")),
+                TextGenerationParams(model = hydrogenModel),
+            ).toList()
+        }.exceptionOrNull()
+
+        assertTrue(err is HttpException)
+        assertEquals("HTTP 400: invalid parameter", err?.message)
+    }
+
+    @Test
+    fun `helium bucket uses 20 daily limit, full 4-tier fallback chain, and thinkingLevel including xhigh and minimal`() {
+        val keysRaw = "he-key-1\nhe-key-2\nhe-key-3"
+        val t0 = 1_760_000_000_000L
+
+        assertEquals(20, GoogleQuotaBucket.GEMINI_HELIUM.perKeyDailyLimit)
+        assertEquals(
+            listOf(GOOGLE_MODEL_HELIUM, GOOGLE_MODEL_HYDROGEN, GOOGLE_MODEL_3_8_FLASH, GOOGLE_MODEL_3_6_FLASH),
+            KeyCooldownTracker.resolveGoogleFallbackChain(GOOGLE_MODEL_HELIUM),
+        )
+        // 从 Hydrogen 起步绝不反向升级到 Helium
+        assertEquals(
+            listOf(GOOGLE_MODEL_HYDROGEN, GOOGLE_MODEL_3_8_FLASH, GOOGLE_MODEL_3_6_FLASH),
+            KeyCooldownTracker.resolveGoogleFallbackChain(GOOGLE_MODEL_HYDROGEN),
+        )
+        assertTrue(canGoogleModelFailover(GOOGLE_MODEL_HELIUM))
+        assertTrue(supportsGoogleXHighThinking(GOOGLE_MODEL_HELIUM))
+
+        val heliumModel = Model(
+            modelId = GOOGLE_MODEL_HELIUM,
+            displayName = "Gemini Helium",
+            type = ModelType.CHAT,
+        )
+        assertEquals(
+            "minimal",
+            buildGoogleThinkingConfig(GOOGLE_MODEL_HELIUM, TextGenerationParams(model = heliumModel, reasoningLevel = ReasoningLevel.OFF))["thinkingLevel"]?.jsonPrimitive?.content,
+        )
+        assertEquals(
+            "xhigh",
+            buildGoogleThinkingConfig(GOOGLE_MODEL_HELIUM, TextGenerationParams(model = heliumModel, reasoningLevel = ReasoningLevel.XHIGH))["thinkingLevel"]?.jsonPrimitive?.content,
+        )
+
+        repeat(20) { KeyCooldownTracker.reportSuccess("he-key-1", GOOGLE_MODEL_HELIUM, now = t0) }
+        val snap1 = KeyPoolMonitor.inspectPool(keysRaw, now = t0 + 1_000L).first { it.key == "he-key-1" }
+        assertEquals(20, snap1.bucketUsage[GoogleQuotaBucket.GEMINI_HELIUM]?.used)
+
+        val plan = KeyCooldownTracker.planGoogleCandidates(
+            keysRaw = keysRaw,
+            requestedModelId = GOOGLE_MODEL_HELIUM,
+            now = t0 + 1_000L,
+            rotationOffset = 0,
+        )
+        assertEquals(
+            listOf(
+                GoogleDispatchCandidate("he-key-2", GOOGLE_MODEL_HELIUM),
+                GoogleDispatchCandidate("he-key-3", GOOGLE_MODEL_HELIUM),
+                GoogleDispatchCandidate("he-key-1", GOOGLE_MODEL_HYDROGEN),
+            ),
+            plan.take(3),
+        )
     }
 }

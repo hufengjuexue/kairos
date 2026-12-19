@@ -854,7 +854,7 @@ class ChatService(
         val queuedId = synchronized(session) {
             val inboxState = session.inbox.state.value
             val busyReason = when {
-                session.isGenerating -> context.getString(R.string.memory_dream_workshop_busy)
+                session.getJob() != null -> context.getString(R.string.memory_dream_workshop_busy)
                 session.state.value.isAwaitingToolApproval -> context.getString(R.string.memory_dream_awaiting_approval)
                 inboxState.paused && inboxState.messages.isNotEmpty() -> context.getString(R.string.memory_dream_workshop_busy)
                 else -> null
@@ -875,10 +875,11 @@ class ChatService(
         return try {
             reply.await()
         } catch (e: CancellationException) {
-            val removedBeforeDispatch = synchronized(session) {
-                session.inbox.remove(queuedId) != null
+            val shouldStop = synchronized(session) {
+                val removedBeforeDispatch = session.inbox.remove(queuedId) != null
+                !removedBeforeDispatch && session.activeQueuedMessageId == queuedId
             }
-            if (!removedBeforeDispatch) {
+            if (shouldStop) {
                 withContext(NonCancellable) {
                     stopGeneration(conversationId)
                 }
@@ -935,6 +936,7 @@ class ChatService(
         val conversationId = session.id
         // 新消息开始初始化前就清掉旧回复，初始化失败或任务启动前取消也不能留下旧预览。
         session.replyMessageId.value = null
+        session.activeQueuedMessageId = queued.id
         val job = launchGenerationJob(
             conversationId = conversationId,
             keepAliveInBackground = queued.answer,
@@ -995,6 +997,7 @@ class ChatService(
             if (cause != null) queued.reply?.completeExceptionally(cause)
             synchronized(session) {
                 if (session.submittingMessage?.id == queued.id) session.submittingMessage = null
+                if (session.activeQueuedMessageId == queued.id) session.activeQueuedMessageId = null
             }
         }
         session.setJob(job)
@@ -1186,6 +1189,7 @@ class ChatService(
         session.replyMessageId.value = null
         // 生成开始前失败时通知只用来取消 Live Update，用不到发送者名称
         var senderName = ""
+        var endedEmitted = false
         try {
             val settings = settingsStore.awaitLoaded()
             // 清掉上一轮的建议；没法继续执行的工具调用发给模型会被拒绝，先去掉。
@@ -1341,6 +1345,7 @@ class ChatService(
                     // 可能被取消了，或者意外结束，兜底保存
                     val finished = session.finishGeneration()
                     // 生成结束：取消 Live Update 通知，后台时发送完成通知
+                    endedEmitted = true
                     appEventBus.emit(
                         AppEvent.ChatGenerationEnded(
                             conversationId = conversationId,
@@ -1361,7 +1366,10 @@ class ChatService(
             }
             return TurnResult.Finished(reason)
         } catch (e: CancellationException) {
-            appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            if (!endedEmitted) {
+                endedEmitted = true
+                appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            }
             throw e
         } catch (e: InvalidMcpServerNamesException) {
             session.inbox.pause()
@@ -1374,7 +1382,10 @@ class ChatService(
             return TurnResult.Failed
         } catch (e: Exception) {
             // 兜底取消 Live Update 通知（生成开始前失败时上面的 finally 不会执行）
-            appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            if (!endedEmitted) {
+                endedEmitted = true
+                appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            }
             session.inbox.pause()
             e.printStackTrace()
             addError(e, conversationId, title = context.getString(R.string.error_title_generation))
@@ -1385,7 +1396,10 @@ class ChatService(
             // 组装请求体时一次性分配上百 MB（多张大图的 base64）会 OOM。它不是 Exception，
             // 不接住就只会落到 AppScope 打日志，界面看不到任何错误 (#2365)。
             // 抛出后那块大分配已随栈展开释放，可以继续运行
-            appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            if (!endedEmitted) {
+                endedEmitted = true
+                appEventBus.tryEmit(AppEvent.ChatGenerationEnded(conversationId, senderName, null))
+            }
             session.inbox.pause()
             Log.e(TAG, "runTurn: out of memory", e)
             Logging.log(TAG, "runTurn: $e")

@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,7 +106,7 @@ private fun JsonObjectNode(
     initialExpandLevel: Int,
     onStringClick: (String) -> Unit
 ) {
-    var expanded by rememberSaveable { mutableStateOf(depth < initialExpandLevel) }
+    var expanded by remember(obj, depth, initialExpandLevel) { mutableStateOf(depth < initialExpandLevel) }
     val entries = remember(obj) { obj.entries.toList() }
 
     Column {
@@ -171,7 +170,7 @@ private fun JsonArrayNode(
     initialExpandLevel: Int,
     onStringClick: (String) -> Unit
 ) {
-    var expanded by rememberSaveable { mutableStateOf(depth < initialExpandLevel) }
+    var expanded by remember(array, depth, initialExpandLevel) { mutableStateOf(depth < initialExpandLevel) }
 
     Column {
         Row(

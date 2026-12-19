@@ -519,27 +519,49 @@ fun createWorkspaceRpTools(
                     conversationRepository.getAllConversationsOfAssistantFull(target.id)
                 }
                 var markedCount = 0
+                var skippedUnfinishedCount = 0
+                val markedIds = HashSet<Uuid>()
                 targets.forEach { conv ->
                     val existingAt = runCatching { consolidationDAO.getConsolidatedAt(conv.id.toString()) }.getOrNull() ?: 0L
-                    val cutoff = pendingMemoryTurns(
-                        messages = conv.currentMessages,
+                    val pending = pendingMemoryTurns(
+                        messages = conv.dialogueMessages(),
                         updatedAt = conv.updateAt.toEpochMilli(),
                         consolidatedAt = existingAt,
-                    ).consolidatedThrough ?: conv.updateAt.toEpochMilli()
-                    if (cutoff > existingAt) {
+                        maxTurns = Int.MAX_VALUE,
+                    )
+                    val cutoff = pending.consolidatedThrough
+                    if (cutoff != null && cutoff > existingAt) {
                         val ok = runCatching {
                             consolidationDAO.upsert(MemoryConsolidationEntity(conv.id.toString(), cutoff))
                         }.isSuccess
-                        if (ok) markedCount++
+                        if (ok) {
+                            markedCount++
+                            markedIds += conv.id
+                        }
+                    } else if (cutoff == null) {
+                        // 不回退 conv.updateAt 跳过未结束轮次；仅在没有未结束尾部更新时视为已整理
+                        val hasUnfinishedTail = conv.updateAt.toEpochMilli() > existingAt && pending.turns.isEmpty()
+                        if (hasUnfinishedTail) {
+                            skippedUnfinishedCount++
+                        } else {
+                            markedCount++
+                            markedIds += conv.id
+                        }
                     } else {
                         markedCount++
+                        markedIds += conv.id
                     }
                 }
-                onDreamMarkedDone(target.memoryId, targets.mapTo(HashSet()) { it.id })
+                if (markedIds.isNotEmpty()) {
+                    onDreamMarkedDone(target.memoryId, markedIds)
+                }
                 val payload = buildJsonObject {
                     put("ok", true)
                     put("character", target.name)
                     put("marked_conversations", markedCount)
+                    if (skippedUnfinishedCount > 0) {
+                        put("skipped_unfinished", skippedUnfinishedCount)
+                    }
                 }
                 listOf(UIMessagePart.Text(payload.toString()))
             },
@@ -608,19 +630,23 @@ fun createWorkspaceRpTools(
                         put("secondary_keys", buildJsonObject {
                             put("type", "array")
                             put("items", buildJsonObject { put("type", "string") })
-                            put("description", "Optional secondary trigger keywords")
+                            put("description", "Optional secondary trigger keywords (pass [] to clear on update; omit to keep existing)")
+                        })
+                        put("selective", buildJsonObject {
+                            put("type", "boolean")
+                            put("description", "Whether secondary keyword filtering is enabled (defaults to secondary_keys non-empty on create; omit to keep existing on update)")
                         })
                         put("constant_active", buildJsonObject {
                             put("type", "boolean")
-                            put("description", "Whether always active without keywords (default false)")
+                            put("description", "Whether always active without keywords (default false on create; omit to keep existing on update)")
                         })
                         put("priority", buildJsonObject {
                             put("type", "integer")
-                            put("description", "Priority order (default 10)")
+                            put("description", "Priority order (default 10 on create; omit to keep existing on update)")
                         })
                         put("enabled", buildJsonObject {
                             put("type", "boolean")
-                            put("description", "Whether enabled (default true)")
+                            put("description", "Whether enabled (default true on create; omit to keep existing on update)")
                         })
                         put("bind_characters", buildJsonObject {
                             put("type", "array")
@@ -635,11 +661,14 @@ fun createWorkspaceRpTools(
                 val lbQuery = args.reqStr("lorebook").trim()
                 val entryName = args.reqStr("entry_name").trim()
                 val content = args.reqStr("content")
+                val hasKeywords = args.jsonObject["keywords"] is JsonArray
                 val keywords = args.jsonObject.strList("keywords")
+                val hasSecondaryKeys = args.jsonObject["secondary_keys"] is JsonArray
                 val secondaryKeys = args.jsonObject.strList("secondary_keys")
-                val constantActive = args.jsonObject["constant_active"]?.jsonPrimitive?.booleanOrNull ?: false
-                val priority = args.optInt("priority") ?: 10
-                val enabled = args.jsonObject["enabled"]?.jsonPrimitive?.booleanOrNull ?: true
+                val selectiveArg = args.optBool("selective")
+                val constantActiveArg = args.optBool("constant_active")
+                val priorityArg = args.optInt("priority")
+                val enabledArg = args.optBool("enabled")
                 val bindCharIds = args.jsonObject.strList("bind_characters").map { resolveCharacter(it).id }.toSet()
 
                 var targetBookId: Uuid? = null
@@ -655,13 +684,13 @@ fun createWorkspaceRpTools(
                         createdEntry = true
                         val newEntry = PromptInjection.RegexInjection(
                             name = entryName,
-                            enabled = enabled,
-                            priority = priority,
+                            enabled = enabledArg ?: true,
+                            priority = priorityArg ?: 10,
                             content = content,
                             keywords = keywords,
                             secondaryKeys = secondaryKeys,
-                            selective = secondaryKeys.isNotEmpty(),
-                            constantActive = constantActive,
+                            selective = selectiveArg ?: secondaryKeys.isNotEmpty(),
+                            constantActive = constantActiveArg ?: false,
                         )
                         Lorebook(
                             name = lbQuery,
@@ -675,28 +704,34 @@ fun createWorkspaceRpTools(
                         val nextEntries = if (idx >= 0) {
                             existingBook.entries.toMutableList().also { list ->
                                 val prev = list[idx]
+                                val nextSecondaryKeys = if (hasSecondaryKeys) secondaryKeys else prev.secondaryKeys
+                                val nextSelective = when {
+                                    selectiveArg != null -> selectiveArg
+                                    hasSecondaryKeys -> secondaryKeys.isNotEmpty()
+                                    else -> prev.selective
+                                }
                                 list[idx] = prev.copy(
                                     name = entryName,
-                                    enabled = enabled,
-                                    priority = priority,
+                                    enabled = enabledArg ?: prev.enabled,
+                                    priority = priorityArg ?: prev.priority,
                                     content = content,
-                                    keywords = if (keywords.isNotEmpty() || constantActive) keywords else prev.keywords,
-                                    secondaryKeys = if (secondaryKeys.isNotEmpty()) secondaryKeys else prev.secondaryKeys,
-                                    selective = secondaryKeys.isNotEmpty() || prev.selective,
-                                    constantActive = constantActive,
+                                    keywords = if (hasKeywords) keywords else prev.keywords,
+                                    secondaryKeys = nextSecondaryKeys,
+                                    selective = nextSelective,
+                                    constantActive = constantActiveArg ?: prev.constantActive,
                                 )
                             }
                         } else {
                             createdEntry = true
                             existingBook.entries + PromptInjection.RegexInjection(
                                 name = entryName,
-                                enabled = enabled,
-                                priority = priority,
+                                enabled = enabledArg ?: true,
+                                priority = priorityArg ?: 10,
                                 content = content,
                                 keywords = keywords,
                                 secondaryKeys = secondaryKeys,
-                                selective = secondaryKeys.isNotEmpty(),
-                                constantActive = constantActive,
+                                selective = selectiveArg ?: secondaryKeys.isNotEmpty(),
+                                constantActive = constantActiveArg ?: false,
                             )
                         }
                         existingBook.copy(entries = nextEntries)
@@ -827,7 +862,10 @@ private fun kotlinx.serialization.json.JsonElement.reqStr(key: String): String =
     optStr(key) ?: error("$key is required")
 
 private fun kotlinx.serialization.json.JsonElement.optInt(key: String): Int? =
-    jsonObject[key]?.jsonPrimitive?.intOrNull
+    (jsonObject[key] as? JsonPrimitive)?.intOrNull
+
+private fun kotlinx.serialization.json.JsonElement.optBool(key: String): Boolean? =
+    (jsonObject[key] as? JsonPrimitive)?.booleanOrNull
 
 private fun JsonObject.strList(key: String): List<String> =
     (this[key] as? JsonArray)

@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.data.ai.workspace
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -14,6 +15,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.ai.tools.dialogueMessages
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.db.dao.MemoryConsolidationDAO
@@ -150,6 +152,7 @@ class WorkspaceRpDataExporter(
         val usedSlugs = HashSet<String>()
         val summaries = mutableListOf<RpSyncCharacterSummary>()
         val activeSlugSet = HashSet<String>()
+        val skippedCharacters = mutableListOf<String>()
 
         for (assistant in scope.assistants) {
             if (workspaceRepository.getById(workspaceId) == null || !wsDir.isDirectory) {
@@ -163,10 +166,21 @@ class WorkspaceRpDataExporter(
                 )
             }
             val slug = uniqueSlug(assistant, usedSlugs)
-            activeSlugSet += slug
-            val charDir = File(charsRootDir, slug).apply { mkdirs() }
-            val summary = syncCharacter(assistant, slug, charDir, "$rootfsBaseDir/characters/$slug")
-            summaries += summary
+            val charDir = File(charsRootDir, slug)
+            try {
+                charDir.mkdirs()
+                val summary = syncCharacter(assistant, slug, charDir, "$rootfsBaseDir/characters/$slug")
+                activeSlugSet += slug
+                summaries += summary
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 单角色异常不影响其他角色与 manifest.json，且保留其既有镜像目录避免误删
+                activeSlugSet += slug
+                val label = assistant.name.ifBlank { assistant.id.toString() }
+                skippedCharacters += label
+                Log.w(TAG, "Failed to sync RP data for character '$label' (${assistant.id})", e)
+            }
         }
 
         if (workspaceRepository.getById(workspaceId) == null || !wsDir.isDirectory) {
@@ -220,7 +234,7 @@ class WorkspaceRpDataExporter(
                 }
             })
         }
-        writeTextAtomic(File(rpDir, "lorebooks.json"), JsonInstantPretty.encodeToString(lorebooksJson))
+        writeTextIfChanged(File(rpDir, "lorebooks.json"), JsonInstantPretty.encodeToString(lorebooksJson))
 
         val personasJson = buildJsonObject {
             put("active_persona_id", settings.activePersonaId?.toString() ?: "")
@@ -238,7 +252,7 @@ class WorkspaceRpDataExporter(
                 }
             })
         }
-        writeTextAtomic(File(rpDir, "personas.json"), JsonInstantPretty.encodeToString(personasJson))
+        writeTextIfChanged(File(rpDir, "personas.json"), JsonInstantPretty.encodeToString(personasJson))
 
         val manifestJson = buildJsonObject {
             put("workspace_id", workspaceId)
@@ -267,7 +281,17 @@ class WorkspaceRpDataExporter(
                 }
             })
         }
-        writeTextAtomic(File(rpDir, "manifest.json"), JsonInstantPretty.encodeToString(manifestJson))
+        val manifestFile = File(rpDir, "manifest.json")
+        val manifestChanged = !manifestFile.isFile || runCatching {
+            val existing = Json.parseToJsonElement(manifestFile.readText()).jsonObject
+            val withoutTimestamps = { obj: JsonObject ->
+                JsonObject(obj.filterKeys { it != "synced_at" && it != "synced_at_iso" })
+            }
+            withoutTimestamps(existing) != withoutTimestamps(manifestJson)
+        }.getOrDefault(true)
+        if (manifestChanged) {
+            writeTextAtomic(manifestFile, JsonInstantPretty.encodeToString(manifestJson))
+        }
 
         return RpSyncSummary(
             workspaceId = workspaceId,
@@ -275,6 +299,8 @@ class WorkspaceRpDataExporter(
             isBoundSubset = scope.isBoundSubset,
             rootfsBaseDir = rootfsBaseDir,
             characters = summaries,
+            skippedReason = skippedCharacters.takeIf { it.isNotEmpty() }
+                ?.let { "Skipped failed characters: ${it.joinToString(", ")}" },
         )
     }
 
@@ -297,7 +323,7 @@ class WorkspaceRpDataExporter(
             put("card_creator_notes", assistant.cardCreatorNotes)
             put("system_prompt", assistant.systemPrompt)
         }
-        writeTextAtomic(File(charDir, "profile.json"), JsonInstantPretty.encodeToString(profileJson))
+        writeTextIfChanged(File(charDir, "profile.json"), JsonInstantPretty.encodeToString(profileJson))
 
         // 2. 记忆文件镜像
         val memoriesDir = File(charDir, "memories").apply { mkdirs() }
@@ -308,9 +334,7 @@ class WorkspaceRpDataExporter(
             val target = safeChildFile(memoriesDir, rel) ?: continue
             expectedMemoryPaths += target.canonicalPath
             target.parentFile?.mkdirs()
-            if (!target.exists() || target.readText() != mem.content) {
-                writeTextAtomic(target, mem.content)
-            }
+            writeTextIfChanged(target, mem.content)
         }
         pruneStaleFiles(memoriesDir, expectedMemoryPaths)
 
@@ -355,7 +379,7 @@ class WorkspaceRpDataExporter(
                 }
             })
         }
-        writeTextAtomic(File(charDir, "graph.json"), JsonInstantPretty.encodeToString(graphJson))
+        writeTextIfChanged(File(charDir, "graph.json"), JsonInstantPretty.encodeToString(graphJson))
 
         // 4. 对话原文增量镜像 (.md + .jsonl) 与做梦水位线
         val convsDir = File(charDir, "conversations").apply { mkdirs() }
@@ -372,7 +396,8 @@ class WorkspaceRpDataExporter(
                 val updatedAt = conv.updateAt.toEpochMilli()
                 val consolidatedAt = consolidationDAO.getConsolidatedAt(convId) ?: 0L
                 val dialogue = conv.dialogueMessages()
-                val totalChars = dialogue.sumOf { it.toText().length }
+                val texts = dialogue.map { it.toText() }
+                val totalChars = texts.sumOf { it.length }
                 val mdFile = File(convsDir, "$convId.md")
                 val jsonlFile = File(convsDir, "$convId.jsonl")
 
@@ -383,7 +408,7 @@ class WorkspaceRpDataExporter(
 
                 val needsWrite = previousStamps[convId] != stamp || !mdFile.exists() || !jsonlFile.exists()
                 if (needsWrite) {
-                    writeConversationMirror(conv, mdFile, jsonlFile)
+                    writeConversationMirror(conv, dialogue, texts, mdFile, jsonlFile)
                     updatedCount++
                 }
 
@@ -407,7 +432,7 @@ class WorkspaceRpDataExporter(
         val indexFile = File(convsDir, "index.json")
         expectedConvFiles += indexFile.canonicalPath
         expectedConvFiles += syncMetaFile.canonicalPath
-        writeTextAtomic(
+        writeTextIfChanged(
             indexFile,
             JsonInstantPretty.encodeToString(
                 buildJsonObject {
@@ -435,8 +460,13 @@ class WorkspaceRpDataExporter(
         )
     }
 
-    private fun writeConversationMirror(conv: Conversation, mdFile: File, jsonlFile: File) {
-        val dialogue = conv.dialogueMessages()
+    private fun writeConversationMirror(
+        conv: Conversation,
+        dialogue: List<UIMessage>,
+        texts: List<String>,
+        mdFile: File,
+        jsonlFile: File,
+    ) {
         val md = buildString {
             appendLine("# ${conv.title.ifBlank { "Untitled" }}")
             appendLine()
@@ -446,7 +476,7 @@ class WorkspaceRpDataExporter(
             appendLine()
             dialogue.forEachIndexed { idx, msg ->
                 appendLine("## #$idx [${msg.role.name}] ${msg.createdAt}")
-                appendLine(msg.toText())
+                appendLine(texts[idx])
                 appendLine()
             }
         }
@@ -458,7 +488,7 @@ class WorkspaceRpDataExporter(
                     put("position", idx)
                     put("role", msg.role.name)
                     put("created_at", msg.createdAt.toString())
-                    put("text", msg.toText())
+                    put("text", texts[idx])
                 }
                 appendLine(lineObj.toString())
             }
@@ -484,7 +514,15 @@ class WorkspaceRpDataExporter(
         val obj: JsonObject = buildJsonObject {
             map.forEach { (k, v) -> put(k, v) }
         }
-        writeTextAtomic(file, obj.toString())
+        writeTextIfChanged(file, obj.toString())
+    }
+
+    /** 仅在目标文件不存在、读取异常或内容确有变化时才执行原子重写，减少无谓闪存写入。 */
+    private fun writeTextIfChanged(file: File, text: String) {
+        if (file.isFile && runCatching { file.readText() == text }.getOrDefault(false)) {
+            return
+        }
+        writeTextAtomic(file, text)
     }
 
     /** 原子写盘：先落同目录临时 `.tmp`，再原子替换目标文件，防止并发读到半截 JSON/MD。 */

@@ -185,6 +185,12 @@ object ModelRegistry {
         toolReasoningAbility()
     }
 
+    val GEMINI_HELIUM = defineModel {
+        tokens("gemini", "helium")
+        visionInput()
+        toolReasoningAbility()
+    }
+
     val GEMINI_FLASH_LATEST = defineModel {
         exact("gemini-flash-latest")
         visionInput()
@@ -206,7 +212,7 @@ object ModelRegistry {
     }
 
     val GEMINI_SERIES = defineGroup {
-        add(GEMINI_20_FLASH, GEMINI_2_5_FLASH, GEMINI_2_5_PRO, GEMINI_3_SERIES, GEMINI_4, GEMINI_LATEST)
+        add(GEMINI_20_FLASH, GEMINI_2_5_FLASH, GEMINI_2_5_PRO, GEMINI_3_SERIES, GEMINI_4, GEMINI_HELIUM, GEMINI_LATEST)
     }
 
     private val CLAUDE_4 = defineModel {

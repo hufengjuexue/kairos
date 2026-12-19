@@ -509,9 +509,10 @@ class RouteActivity : ComponentActivity() {
             }
         }
 
+        val navigator = remember(backStack) { Navigator(backStack) }
         SharedTransitionLayout {
             CompositionLocalProvider(
-                LocalNavController provides Navigator(backStack),
+                LocalNavController provides navigator,
                 LocalSharedTransitionScope provides this,
                 LocalSettings provides settings,
                 LocalToaster provides toastState,
@@ -809,9 +810,13 @@ class RouteActivity : ComponentActivity() {
                             }
 
                             entry<Screen.WorkspaceFileEditor> { key ->
+                                val area = remember(key.area) {
+                                    runCatching { WorkspaceStorageArea.valueOf(key.area) }
+                                        .getOrDefault(WorkspaceStorageArea.FILES)
+                                }
                                 WorkspaceFileEditorPage(
                                     id = key.id,
-                                    area = WorkspaceStorageArea.valueOf(key.area),
+                                    area = area,
                                     path = key.path,
                                 )
                             }

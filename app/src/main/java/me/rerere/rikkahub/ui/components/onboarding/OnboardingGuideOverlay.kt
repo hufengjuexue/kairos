@@ -756,9 +756,9 @@ private val OnboardingSlides = listOf(
     ),
     OnboardingSlide(
         tag = "06 / 07 · 第三阶：终极谷歌路线 A",
-        title = "AIS 自建多项目免费号池\n零成本满配三模型",
-        subtitle = "全池跨 Key 逐次轮询 · 强模型优先",
-        description = "Google AI Studio 每个独立项目每天免费给 4 Hydrogen (20) + 3.8 Flash (20) + 3.6 Flash (20) 共 60 次主力对话，外加 Embedding 2 (1,000 次/日) 和 Decision 2 (10,000 次/日)！务必点「创建新项目」每项目拿 1 把 Key（同项目多建 Key 额度共享无效），批量粘贴进 Google 提供商即可：全池跨 Key 逐次轮询，优先跑完同档全部健康 Key（Hydrogen → 3.8 → 3.6），10 秒首包超时秒切，全池冷却再降级前 2 把 Key 的 3.5fl 兜底（Embedding / Decision 同样锁定前 2 把 Key）。",
+        title = "AIS 免费 Key 真正香的三件套\n记忆与辅助零成本拉满",
+        subtitle = "Embedding 2 (1K) · Decision 2 (10K) · 3.5 Lite (500)",
+        description = "实事求是说：AI Studio 免费 Key 的主力对话模型（Helium / Hydrogen / 3.8 / 3.6）只有 5 RPM / 20 RPD，经常 429 撞墙且有封项目 API 权限的风险，平时很难当主力，顶多应急——主力对话建议用顺手的稳定渠道，也千万别拿主号去批量撸免费 Key。但免费 Key 真正封神的是这三个：Embedding 2（1,000 次/日）一阶段非对称向量海选、Decision 2（10,000 次/日）二阶段 48 候选分层精排裁决，加上一直稳能用的 3.5 Flash-Lite（500 次/日）自动生成标题与轻辅助，白嫖体验直接拉满！",
     ),
     OnboardingSlide(
         tag = "07 / 07 · 第三阶：终极谷歌路线 B",
@@ -1136,7 +1136,7 @@ private fun PptDiagramStage(
                     index = "03",
                     icon = HugeIcons.Sparkles,
                     title = "第三阶 · 全谷歌免费终极双路线",
-                    detail = "AIS 多项目免费号池 / Gemini App + Gemini Notebook",
+                    detail = "AIS 免费辅助三件套 / Gemini App + Gemini Notebook",
                     highlighted = beat >= 3,
                     accent = MaterialTheme.colorScheme.tertiary,
                 )
@@ -1262,8 +1262,8 @@ private fun PptDiagramStage(
                 PptRoleRow(
                     index = "A",
                     icon = HugeIcons.Sparkles,
-                    title = "Google AI Studio · 多项目免费号池",
-                    detail = "全谷歌生态零成本配齐三模型 API",
+                    title = "Google AI Studio · 免费辅助三件套封神",
+                    detail = "Emb2 + Decision 2 + 3.5 Lite 稳到飞起，主力对话别硬指望免费 Key",
                     highlighted = true,
                     accent = MaterialTheme.colorScheme.primary,
                 )
@@ -1281,17 +1281,17 @@ private fun PptDiagramStage(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             PptMiniPill(
-                                text = "单独立项目每日：Hydrogen(20) + 3.8(20) + 3.6(20) + Emb2(1K) + Decision 2(10K)",
+                                text = "强烈推荐：Embedding 2(1K/日) + Decision 2(10K/日) + 3.5 Lite(500/日 生成标题稳)",
                                 modifier = Modifier.fillMaxWidth(),
                                 active = beat >= 1,
                             )
                             PptMiniPill(
-                                text = "避坑铁律：必须「创建新项目」每项目 1 把 Key，同项目多 Key 共享无效",
+                                text = "实话提醒：主力免费 Key 仅 5 RPM / 20 RPD，易 429 且有封 API 权限风险，勿用主号硬撸",
                                 modifier = Modifier.fillMaxWidth(),
                                 active = beat >= 2,
                             )
                             PptMiniPill(
-                                text = "自动调度：跨 Key 轮询强模型优先（Hydrogen→3.8→3.6）· 3.5fl/Emb/Dec 锁前 2 把",
+                                text = "应急号池可选：Helium→Hydrogen→3.8→3.6(各 20/日) · 3.5fl/Emb/Dec 锁前 2 把",
                                 modifier = Modifier.fillMaxWidth(),
                                 active = beat >= 3,
                             )

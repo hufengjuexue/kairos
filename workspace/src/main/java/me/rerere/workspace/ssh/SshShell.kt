@@ -30,10 +30,16 @@ class SshShell internal constructor(
         channel.setPtySize(columns, rows, 0, 0)
     }
 
-    /** 阻塞到 shell 结束, 返回退出码; 没收到退出码 (掉线、被信号结束或被 [close]) 时返回 null */
+    /** 阻塞到 shell 结束, 返回退出码; 没收到退出码 (掉线、被信号结束、被中断或被 [close]) 时返回 null */
     fun waitFor(): Int? {
         while (!channel.isClosed) {
-            Thread.sleep(POLL_INTERVAL_MS)
+            try {
+                Thread.sleep(POLL_INTERVAL_MS)
+            } catch (_: InterruptedException) {
+                close()
+                Thread.currentThread().interrupt()
+                return null
+            }
         }
         return channel.exitStatus.takeIf { it >= 0 }
     }

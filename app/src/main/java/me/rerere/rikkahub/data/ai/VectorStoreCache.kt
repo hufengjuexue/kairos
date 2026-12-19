@@ -2,9 +2,11 @@ package me.rerere.rikkahub.data.ai
 
 import android.content.Context
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
+import java.util.LinkedHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -23,12 +25,19 @@ object VectorStoreCache {
     private const val CURRENT_SCHEMA_PREFIX = "v2_asym_"
     private const val CURRENT_KEY_SCHEMA_HEADER = "v2_asym\n"
     private const val MAX_CACHE_FILES = 2500
+    private const val MAX_MEMORY_CACHE_ENTRIES = 256
     private const val PRUNE_CHECK_INTERVAL = 64
     // 命中读盘时按 5 分钟节流刷新 mtime，既实现真实 LRU 又避免频繁落盘元数据
     private const val LRU_TOUCH_INTERVAL_MS = 5 * 60_000L
     // 未带当前 schema 前缀的旧版无前缀 .vec 若超过 14 天未被命中，在清理时视作死缓存淘汰
     private const val LEGACY_UNPREFIXED_TTL_MS = 14L * 24 * 60 * 60 * 1000
+    private val HEX_CHARS = "0123456789abcdef".toCharArray()
     private val writeCounter = AtomicInteger(0)
+    private val tmpCounter = AtomicInteger(0)
+    private val memoryCache = object : LinkedHashMap<String, FloatArray>(MAX_MEMORY_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FloatArray>): Boolean =
+            size > MAX_MEMORY_CACHE_ENTRIES
+    }
 
     private fun dir(context: Context): File =
         File(context.filesDir, "vector_cache").apply { if (!exists()) mkdirs() }
@@ -43,6 +52,9 @@ object VectorStoreCache {
     }
 
     fun clearAll(context: Context): Int {
+        synchronized(memoryCache) {
+            memoryCache.clear()
+        }
         val files = dir(context).listFiles { f ->
             f.isFile && (f.name.endsWith(".vec") || f.name.endsWith(".tmp"))
         } ?: return 0
@@ -55,24 +67,29 @@ object VectorStoreCache {
     }
 
     private fun sha256Hex(key: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
-        return digest.joinToString("") { "%02x".format(it) }
+        val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        val chars = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            chars[i * 2] = HEX_CHARS[v ushr 4]
+            chars[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(chars)
     }
 
-    private fun canonicalFile(context: Context, key: String): File {
-        val hex = sha256Hex(key)
-        val prefix = if (key.startsWith(CURRENT_KEY_SCHEMA_HEADER)) CURRENT_SCHEMA_PREFIX else ""
-        return File(dir(context), "$prefix$hex.vec")
-    }
-
-    private fun legacyUnprefixedFile(context: Context, key: String): File? {
-        if (!key.startsWith(CURRENT_KEY_SCHEMA_HEADER)) return null
-        return File(dir(context), "${sha256Hex(key)}.vec")
-    }
+    private fun cachePrefix(key: String): String =
+        if (key.startsWith(CURRENT_KEY_SCHEMA_HEADER)) CURRENT_SCHEMA_PREFIX else ""
 
     fun get(context: Context, key: String): FloatArray? {
-        val primary = canonicalFile(context, key)
-        val legacy = if (!primary.exists()) legacyUnprefixedFile(context, key) else null
+        val prefix = cachePrefix(key)
+        val hex = sha256Hex(key)
+        val memKey = "$prefix$hex"
+        synchronized(memoryCache) {
+            memoryCache[memKey]?.let { return it }
+        }
+        val cacheDir = dir(context)
+        val primary = File(cacheDir, "$memKey.vec")
+        val legacy = if (prefix.isNotEmpty() && !primary.exists()) File(cacheDir, "$hex.vec") else null
         val target = when {
             primary.exists() -> primary
             legacy != null && legacy.exists() -> legacy
@@ -80,7 +97,8 @@ object VectorStoreCache {
         }
         return runCatching {
             val bytes = target.readBytes()
-            val decoded = if (isBinaryFormat(bytes)) {
+            val isBinary = isBinaryFormat(bytes)
+            val decoded = if (isBinary) {
                 decodeBinary(bytes)
             } else {
                 bytes.decodeToString()
@@ -101,25 +119,38 @@ object VectorStoreCache {
                     activeFile = primary
                 }
             }
-            if (!isBinaryFormat(bytes)) {
+            if (!isBinary) {
                 // 旧版纯文本格式顺手升级为紧凑二进制 VEC1
                 writeBinaryFile(primary, decoded)
                 if (activeFile != primary) activeFile.delete()
                 activeFile = primary
             }
             touchMtimeThrottled(activeFile)
+            synchronized(memoryCache) {
+                memoryCache[memKey] = decoded
+            }
             decoded
         }.getOrNull()
     }
 
     fun put(context: Context, key: String, vector: FloatArray) {
         if (vector.isEmpty()) return
+        val prefix = cachePrefix(key)
+        val hex = sha256Hex(key)
+        val memKey = "$prefix$hex"
         runCatching {
-            val target = canonicalFile(context, key)
+            val cacheDir = dir(context)
+            val target = File(cacheDir, "$memKey.vec")
             writeBinaryFile(target, vector)
-            legacyUnprefixedFile(context, key)?.takeIf { it.exists() }?.delete()
+            synchronized(memoryCache) {
+                memoryCache[memKey] = vector
+            }
+            if (prefix.isNotEmpty()) {
+                val legacy = File(cacheDir, "$hex.vec")
+                if (legacy.exists()) legacy.delete()
+            }
             if (writeCounter.incrementAndGet() % PRUNE_CHECK_INTERVAL == 0) {
-                pruneOverflow(dir(context))
+                pruneOverflow(cacheDir)
             }
         }
     }
@@ -131,7 +162,19 @@ object VectorStoreCache {
         for (v in vector) {
             buffer.putFloat(v)
         }
-        target.writeBytes(buffer.array())
+        val tmp = File(target.parentFile, "${target.name}.${tmpCounter.incrementAndGet()}.tmp")
+        try {
+            tmp.writeBytes(buffer.array())
+            if (!tmp.renameTo(target)) {
+                if (target.exists()) target.delete()
+                if (!tmp.renameTo(target)) {
+                    throw IOException("Failed to rename ${tmp.name} to ${target.name}")
+                }
+            }
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        }
     }
 
     private fun touchMtimeThrottled(file: File) {

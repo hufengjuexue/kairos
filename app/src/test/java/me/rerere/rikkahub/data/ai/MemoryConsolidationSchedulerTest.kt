@@ -1,12 +1,15 @@
 package me.rerere.rikkahub.data.ai
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.GraphNodeType
 import me.rerere.rikkahub.data.model.MemoryGraphNode
@@ -42,6 +45,9 @@ class MemoryConsolidationSchedulerTest {
         var graphSyncResult: GraphSyncRun? = null
         var graphSyncFailure: Exception? = null
         var graphSyncGate: CompletableDeferred<Unit>? = null
+        var restoreGraphFailure: Exception? = null
+        var findPendingOverride: (suspend (String) -> List<PendingMemoryConversation>)? = null
+        var consolidateOverride: (suspend (String, Set<Uuid>, Boolean) -> MemoryConsolidationRun?)? = null
         var failure: Exception? = null
         var gate: CompletableDeferred<Unit>? = null
 
@@ -82,6 +88,7 @@ class MemoryConsolidationSchedulerTest {
             pending.map { (id, turns) -> item(id, turns).memoryId }.distinct()
 
         override suspend fun findPending(memoryId: String): List<PendingMemoryConversation> {
+            findPendingOverride?.let { return it(memoryId) }
             val found = pending.map { (id, turns) -> item(id, turns) }.filter { it.memoryId == memoryId }
             scanGate?.await()
             return found
@@ -96,6 +103,7 @@ class MemoryConsolidationSchedulerTest {
             conversationIds: Set<Uuid>,
             fullReview: Boolean,
         ): MemoryConsolidationRun? {
+            consolidateOverride?.let { return it(memoryId, conversationIds, fullReview) }
             calls += Call(conversationIds, fullReview)
             gate?.await()
             failure?.let { throw it }
@@ -130,6 +138,7 @@ class MemoryConsolidationSchedulerTest {
         }
 
         override suspend fun restoreGraphSnapshot(memoryId: String, snapshot: MemoryGraphSnapshot) {
+            restoreGraphFailure?.let { throw it }
             restoredSnapshots += memoryId to snapshot
         }
     }
@@ -747,5 +756,139 @@ class MemoryConsolidationSchedulerTest {
         assertFalse(after.running)
         assertNull(after.progressText)
         assertNull(after.lastRun?.error)
+    }
+
+    @Test
+    fun `cancelled run finishing late does not overwrite status of a successor run`() = runTest {
+        val scheduler = scheduler()
+        val firstStarted = CompletableDeferred<Unit>()
+        val allowFirstCleanup = CompletableDeferred<Unit>()
+        val secondGate = CompletableDeferred<Unit>()
+        var attempt = 0
+
+        worker.consolidateOverride = { id, _, fullReview ->
+            attempt++
+            if (attempt == 1) {
+                firstStarted.complete(Unit)
+                try {
+                    CompletableDeferred<Unit>().await()
+                } finally {
+                    withContext(NonCancellable) { allowFirstCleanup.await() }
+                }
+            } else {
+                secondGate.await()
+            }
+            MemoryConsolidationRun(id, finishedAt = 1L, fullReview = fullReview)
+        }
+
+        scheduler.organize(memoryId)
+        runCurrent()
+        assertTrue(firstStarted.isCompleted)
+        assertTrue(scheduler.statusOf(memoryId).first().running)
+
+        scheduler.cancel(memoryId)
+        scheduler.organize(memoryId)
+        runCurrent()
+        assertTrue(scheduler.statusOf(memoryId).first().running)
+
+        allowFirstCleanup.complete(Unit)
+        runCurrent()
+        assertTrue(scheduler.statusOf(memoryId).first().running)
+
+        secondGate.complete(Unit)
+        runCurrent()
+        assertFalse(scheduler.statusOf(memoryId).first().running)
+    }
+
+    @Test
+    fun `automatic run with stuck cursor stops retrying until a new turn finishes`() = runTest {
+        val scheduler = scheduler()
+        worker.stuck = true
+
+        scheduler.finishTurn(chat, pendingTurns = 3)
+        runCurrent()
+        assertEquals(1, worker.calls.size)
+        assertEquals(3, scheduler.statusOf(memoryId).first().pendingTurns)
+
+        advanceTimeBy(10.minutes)
+        scheduler.onAppHidden()
+        scheduler.onConversationLeft(chat.id)
+        runCurrent()
+        assertEquals(1, worker.calls.size)
+
+        worker.stuck = false
+        scheduler.finishTurn(chat, pendingTurns = 4)
+        runCurrent()
+        assertEquals(2, worker.calls.size)
+        assertEquals(0, scheduler.statusOf(memoryId).first().pendingTurns)
+    }
+
+    @Test
+    fun `undoLastGraphSync resets running when cancelled and keeps snapshot undoable`() = runTest {
+        val scheduler = scheduler()
+        val before = MemoryGraphSnapshot(
+            nodes = listOf(
+                MemoryGraphNode(
+                    id = "n1",
+                    assistantId = memoryId,
+                    type = GraphNodeType.CHARACTER,
+                    name = "林知",
+                    nameNormalized = "林知",
+                )
+            ),
+        )
+        worker.graphSyncResult = GraphSyncRun(
+            memoryId = memoryId,
+            finishedAt = 200L,
+            addedNodes = 1,
+            rollbackSnapshot = before,
+        )
+
+        scheduler.syncGraph(memoryId)
+        runCurrent()
+
+        worker.restoreGraphFailure = CancellationException("undo cancelled")
+        scheduler.undoLastGraphSync(memoryId)
+        runCurrent()
+
+        val afterCancel = scheduler.graphSyncStatusOf(memoryId).first()
+        assertFalse(afterCancel.running)
+        assertTrue(afterCancel.lastRun?.canUndo == true)
+
+        worker.restoreGraphFailure = null
+        scheduler.undoLastGraphSync(memoryId)
+        runCurrent()
+
+        val afterRetry = scheduler.graphSyncStatusOf(memoryId).first()
+        assertFalse(afterRetry.running)
+        assertTrue(afterRetry.lastRun?.undone == true)
+        assertEquals(1, worker.restoredSnapshots.size)
+    }
+
+    @Test
+    fun `stale database scan snapshot does not regress newer pending turn or char counts`() = runTest {
+        val scheduler = scheduler()
+        val releaseScan = CompletableDeferred<Unit>()
+        worker.findPendingOverride = { id ->
+            releaseScan.await()
+            listOf(PendingMemoryConversation(chat.id, id, turns = 1, automatic = true, chars = 1000))
+        }
+
+        val resumeJob = backgroundScope.launch { scheduler.resumePending() }
+        // 保持在 maxPendingTurns(3) 以下，仅更新内存待整理计数而不立即触发整理消费掉该条目
+        worker.pending[chat.id] = 2
+        worker.pendingChars[chat.id] = 1800
+        scheduler.onTurnFinished(chat)
+        runCurrent()
+
+        assertEquals(2, scheduler.statusOf(memoryId).first().pendingTurns)
+        assertEquals(1800, scheduler.statusOf(memoryId).first().pendingChars)
+
+        releaseScan.complete(Unit)
+        resumeJob.join()
+        runCurrent()
+
+        assertEquals(2, scheduler.statusOf(memoryId).first().pendingTurns)
+        assertEquals(1800, scheduler.statusOf(memoryId).first().pendingChars)
     }
 }

@@ -29,18 +29,20 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Switch
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -48,7 +50,10 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
 import me.rerere.common.android.LogEntry
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.R
@@ -57,14 +62,24 @@ import me.rerere.rikkahub.ui.components.ui.JsonTree
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.ui.theme.JetbrainsMono
 import me.rerere.rikkahub.utils.JsonInstantPretty
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.uuid.Uuid
+
+private const val LARGE_JSON_AUTO_PARSE_LIMIT = 64 * 1024
+private val LOG_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.getDefault())
+private val LOG_DETAIL_TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
+
+private fun formatLogTime(timestamp: Long, detail: Boolean = false): String {
+    val formatter = if (detail) LOG_DETAIL_TIME_FORMATTER else LOG_TIME_FORMATTER
+    return formatter.format(Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()))
+}
 
 @Composable
 fun LogPage() {
-    val logs by Logging.logsFlow.collectAsState()
+    val logs by Logging.logsFlow.collectAsStateWithLifecycle()
     var requestLoggingEnabled by remember { mutableStateOf(Logging.isRequestLoggingEnabled()) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -110,16 +125,17 @@ private fun UnifiedLogList(
     onRequestLoggingChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedLogId by remember { mutableStateOf<Uuid?>(null) }
-    val selectedLog = remember(logs, selectedLogId) {
-        selectedLogId?.let { id -> logs.firstOrNull { it.id == id } as? LogEntry.RequestLog }
+    var selectedLogSnapshot by remember { mutableStateOf<LogEntry.RequestLog?>(null) }
+    val activeSelectedLog = remember(logs, selectedLogSnapshot) {
+        val snapshot = selectedLogSnapshot ?: return@remember null
+        // 优先展示同 id 的最新更新（例如响应回来补齐 usage/body）；被 100 条上限挤出后保留打开时的快照，避免强关详情 Sheet
+        (logs.firstOrNull { it.id == snapshot.id } as? LogEntry.RequestLog) ?: snapshot
     }
-    LaunchedEffect(selectedLog, selectedLogId) {
-        if (selectedLogId != null && selectedLog == null) {
-            selectedLogId = null
+    LaunchedEffect(logs.isEmpty()) {
+        if (logs.isEmpty()) {
+            selectedLogSnapshot = null
         }
     }
-    val sortedLogs = remember(logs) { logs.sortedByDescending { it.timestamp } }
 
     LazyColumn(
         modifier = modifier,
@@ -133,11 +149,12 @@ private fun UnifiedLogList(
             )
         }
 
-        items(sortedLogs, key = { it.id }, contentType = { it.javaClass.simpleName }) { log ->
+        // Logging.addLog 写入时已保持最新在前的倒序
+        items(logs, key = { it.id }, contentType = { it.javaClass.simpleName }) { log ->
             when (log) {
                 is LogEntry.RequestLog -> RequestLogCard(
                     log = log,
-                    onClick = { selectedLogId = log.id }
+                    onClick = { selectedLogSnapshot = log }
                 )
 
                 is LogEntry.TextLog -> TextLogCard(log = log)
@@ -145,9 +162,9 @@ private fun UnifiedLogList(
         }
     }
 
-    selectedLog?.let { log ->
+    activeSelectedLog?.let { log ->
         ModalBottomSheet(
-            onDismissRequest = { selectedLogId = null },
+            onDismissRequest = { selectedLogSnapshot = null },
             sheetState = rememberBottomSheetState(
                 initialValue = SheetValue.Hidden,
                 enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
@@ -195,7 +212,7 @@ private fun RequestLoggingSwitchCard(
 
 @Composable
 private fun RequestLogCard(log: LogEntry.RequestLog, onClick: () -> Unit) {
-    val dateFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    val timeText = remember(log.timestamp) { formatLogTime(log.timestamp) }
 
     Card(
         modifier = Modifier
@@ -218,7 +235,7 @@ private fun RequestLogCard(log: LogEntry.RequestLog, onClick: () -> Unit) {
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = dateFormat.format(Date(log.timestamp)),
+                    text = timeText,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -281,7 +298,7 @@ private fun RequestLogCard(log: LogEntry.RequestLog, onClick: () -> Unit) {
 
 @Composable
 private fun RequestLogDetail(log: LogEntry.RequestLog) {
-    val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault()) }
+    val timeText = remember(log.timestamp) { formatLogTime(log.timestamp, detail = true) }
 
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
@@ -297,7 +314,7 @@ private fun RequestLogDetail(log: LogEntry.RequestLog) {
         }
 
         item {
-            DetailSection("Time", dateFormat.format(Date(log.timestamp)))
+            DetailSection("Time", timeText)
         }
 
         item {
@@ -444,13 +461,40 @@ private fun CopyablePayloadSection(
                 )
             }
         }
-        val jsonElement = remember(payload) {
-            runCatching { JsonInstantPretty.parseToJsonElement(payload) }.getOrNull()
+        val isLargePayload = payload.length > LARGE_JSON_AUTO_PARSE_LIMIT
+        var parseLargeJson by remember(payload) { mutableStateOf(false) }
+        val shouldParseJson = !isLargePayload || parseLargeJson
+        val trimmedFirstChar = remember(payload) {
+            payload.firstOrNull { !it.isWhitespace() }
         }
+        val looksLikeJson = trimmedFirstChar == '{' || trimmedFirstChar == '['
+        val jsonElement by produceState<JsonElement?>(
+            initialValue = null,
+            key1 = payload,
+            key2 = shouldParseJson,
+            key3 = looksLikeJson,
+        ) {
+            if (!shouldParseJson || !looksLikeJson) {
+                value = null
+                return@produceState
+            }
+            value = withContext(Dispatchers.Default) {
+                runCatching { JsonInstantPretty.parseToJsonElement(payload) }.getOrNull()
+            }
+        }
+        if (isLargePayload && looksLikeJson && !parseLargeJson) {
+            TextButton(
+                onClick = { parseLargeJson = true },
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
+                Text(stringResource(R.string.log_page_parse_json_tree))
+            }
+        }
+        val parsedJson = jsonElement
         SelectionContainer {
-            if (jsonElement != null) {
+            if (parsedJson != null) {
                 JsonTree(
-                    json = jsonElement,
+                    json = parsedJson,
                     modifier = Modifier.padding(top = 4.dp),
                     initialExpandLevel = initialExpandLevel
                 )
@@ -502,7 +546,7 @@ private fun HeaderItem(key: String, value: String) {
 
 @Composable
 private fun TextLogCard(log: LogEntry.TextLog) {
-    val dateFormat = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    val timeText = remember(log.timestamp) { formatLogTime(log.timestamp) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -521,7 +565,7 @@ private fun TextLogCard(log: LogEntry.TextLog) {
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = dateFormat.format(Date(log.timestamp)),
+                        text = timeText,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
