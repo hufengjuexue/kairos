@@ -669,6 +669,7 @@ object ModelRegistry {
         GEMINI_3_6,
         GEMINI_3_8,
         GEMINI_4,
+        GEMINI_HELIUM,
         GEMINI_FLASH_LATEST,
         GEMINI_PRO_LATEST,
         CLAUDE_4,
