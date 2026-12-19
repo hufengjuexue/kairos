@@ -939,6 +939,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
             .take(MAX_LEXICAL_CHUNKS)
             .map { it.first }
             .sortedWith(compareBy({ it.path }, { it.order }))
+            .toList()
 
     private fun scoreByLexical(
         query: String,
