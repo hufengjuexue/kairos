@@ -1233,6 +1233,7 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="log_page_response_usage">响应 Usage 账单（原始 JSON）</string>
   <string name="log_page_response_body">响应正文</string>
   <string name="log_page_usage_badge">Usage</string>
+  <string name="log_page_parse_json_tree">解析为 JSON 树</string>
   <string name="log_page_copy_too_large">复制失败：内容过大超出剪贴板限制</string>
   <string name="setting_provider_page_google_enable_key_pool">启用谷歌号池</string>
   <string name="setting_provider_page_google_enable_key_pool_desc">开启后启用多 Key 轮询、强模型降级梯队、10s 首包超时秒切与号池监控；普通单 Key 或第三方中转保持关闭即可。</string>
@@ -1288,6 +1289,8 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="setting_page_preferences_network_proxy_invalid">请输入包含主机和端口的有效代理 URL。</string>
   <string name="setting_page_preferences_network_auto_retry">自动重试</string>
   <string name="setting_page_preferences_network_auto_retry_desc">发生网络错误时自动重试模型请求，最多重试 3 次。</string>
+  <string name="setting_page_preferences_network_force_http1">强制 HTTP/1.1</string>
+  <string name="setting_page_preferences_network_force_http1_desc">解决部分代理对 HTTP/2 大请求兼容性差导致的 stream was reset: CANCEL 断流问题，重启应用后生效。</string>
   <string name="setting_provider_page_test_non_streaming">非流式</string>
   <string name="setting_provider_page_test_streaming">流式</string>
   <string name="setting_provider_page_test_tool_call">工具调用</string>

@@ -24,6 +24,7 @@ import me.rerere.ai.ui.finishReasoning
 import me.rerere.ai.ui.isAutoContinuableTruncation
 import me.rerere.ai.ui.looksTruncatedMidSentence
 import me.rerere.ai.ui.mergeContinuation
+import me.rerere.ai.ui.mergeContinuedText
 import me.rerere.ai.ui.stripThinkTags
 import me.rerere.ai.util.json
 import java.io.IOException
@@ -166,6 +167,9 @@ internal class AgentLoop(
                 if (!isEmptyGeneratedStep(generated, base)) {
                     break
                 }
+                if (classifyFinishReason(generated.finishReason) == MessageTruncationKind.SAFETY) {
+                    break
+                }
                 if (emptyAttempt >= maxEmptyRetries) {
                     // 依然空回复：若底层已给出明确的策略拦截码（如 PROHIBITED_CONTENT / SAFETY）则原样保留，
                     // 否则强制标记为 EMPTY_RESPONSE，绝不留一个假装正常完成的空白气泡
@@ -233,7 +237,7 @@ internal class AgentLoop(
         // 多轮工具调用共用同一条助手消息，消息上已有的 usage 和耗时来自之前的步骤。
         // 本步从清空的统计开始（merge 只适合同一次请求内的快照），再与之前的步骤累加。
         val stepStart = base.copy(usage = null, generationTimeMs = null, ttftMs = null, finishReason = null)
-        val baseTextLen = stepStart.toText().length
+        val baseTextLen = stepStart.toText().stripThinkTags().length
         return try {
             withRetry(request.retry, onRetry = { events.emit(AgentEvent.Retrying(it)) }) {
                 // 每次重试都从本步开始时的消息重新合并，不会把重试的响应接在已经展示的半截回复后面；
@@ -269,8 +273,8 @@ internal class AgentLoop(
                         }
                     }
                 } catch (e: IOException) {
-                    // 若开启抗截断且本次流已吐出足够有效正文，保留检查点转入自动续写，不再清空重写
-                    val emittedChars = attempt.toText().length - baseTextLen
+                    // 若开启抗截断且本次流已吐出足够有效正文（剔除 <think> 思考块），保留检查点转入自动续写，不再清空重写
+                    val emittedChars = (attempt.toText().stripThinkTags().length - baseTextLen).coerceAtLeast(0)
                     if (request.autoContinueOnTruncation && emittedChars >= MIN_CHECKPOINT_TEXT_CHARS) {
                         return@withRetry attempt.copy(finishReason = FINISH_REASON_INTERRUPTED)
                             .finishReasoning()
@@ -284,7 +288,7 @@ internal class AgentLoop(
                 }
                 val finalAttempt = maybeMarkSilentEof(
                     attempt = attempt,
-                    emittedChars = attempt.toText().length - baseTextLen,
+                    emittedChars = (attempt.toText().stripThinkTags().length - baseTextLen).coerceAtLeast(0),
                     sawFinishChunk = sawFinishChunk,
                 )
                 finalAttempt.withStepStats(
@@ -343,7 +347,7 @@ internal class AgentLoop(
                         }
                     }
                 } catch (e: IOException) {
-                    val emittedChars = delta.toText().length
+                    val emittedChars = delta.toText().stripThinkTags().length
                     if (request.autoContinueOnTruncation && emittedChars >= MIN_CHECKPOINT_TEXT_CHARS) {
                         val elapsed = firstContentMark?.elapsedNow() ?: Duration.ZERO
                         val resolvedTtft = (stepTtft ?: requestMark.elapsedNow()).inWholeMilliseconds
@@ -356,8 +360,9 @@ internal class AgentLoop(
                 }
                 val finalDelta = maybeMarkSilentEof(
                     attempt = delta,
-                    emittedChars = delta.toText().length,
+                    emittedChars = delta.toText().stripThinkTags().length,
                     sawFinishChunk = sawFinishChunk,
+                    combinedText = mergeContinuedText(base.toText(), delta.toText()),
                 ).copy(ttftMs = (stepTtft ?: requestMark.elapsedNow()).inWholeMilliseconds)
                 finalDelta to (firstContentMark?.elapsedNow() ?: Duration.ZERO)
             }
@@ -370,6 +375,7 @@ internal class AgentLoop(
         attempt: UIMessage,
         emittedChars: Int,
         sawFinishChunk: Boolean,
+        combinedText: String = attempt.toText(),
     ): UIMessage {
         if (!request.autoContinueOnTruncation) return attempt
         if (attempt.getTools().isNotEmpty()) return attempt
@@ -377,7 +383,7 @@ internal class AgentLoop(
         if (!sawFinishChunk) {
             return attempt.copy(finishReason = FINISH_REASON_SILENT_EOF).finishReasoning()
         }
-        if (attempt.finishReason == null && looksTruncatedMidSentence(attempt.toText())) {
+        if (attempt.finishReason == null && looksTruncatedMidSentence(combinedText)) {
             return attempt.copy(finishReason = FINISH_REASON_SILENT_EOF).finishReasoning()
         }
         return attempt

@@ -89,19 +89,24 @@ fun isAutoContinuableTruncation(finishReason: String?): Boolean = when (classify
 }
 
 private val TERMINAL_PUNCTUATION = setOf(
-    '。', '！', '？', '…', '”', '’', '」', '』', '》', '】', '）',
-    '.', '!', '?', '"', '\'', ')', ']', '}', '`', '~', '～',
+    '。', '！', '？', '…', '”', '’', '」', '』', '》', '】', '）', '：', '；',
+    '.', '!', '?', '"', '\'', ')', ']', '}', '`', '~', '～', ':', ';',
 )
+
+private val CODE_FENCE_REGEX = Regex("```")
+private val TRAILING_CLOSING_TAG_REGEX = Regex("</[A-Za-z_][\\w.:-]*\\s*>$")
 
 /**
  * 仅在服务端未返回任何 finishReason（null）时辅助判断是否像中途断尾：
- * 正常收尾的句子通常以句末标点、引号或闭合括号结束；若以普通文字、逗号或未闭合代码块结尾，则大概率被静默掐断。
+ * 正常收尾的句子通常以句末标点、引号、闭合括号、冒号/分号或 XML 闭合标签结束；
+ * 若以普通文字、逗号或未闭合代码块结尾，则大概率被静默掐断。
  */
 fun looksTruncatedMidSentence(text: String): Boolean {
     val trimmed = text.trimEnd()
     if (trimmed.length < 40) return false
-    val fenceCount = Regex("```").findAll(trimmed).count()
+    val fenceCount = CODE_FENCE_REGEX.findAll(trimmed).count()
     if (fenceCount % 2 == 1) return true
+    if (TRAILING_CLOSING_TAG_REGEX.containsMatchIn(trimmed)) return false
     val lastChar = trimmed.last()
     return lastChar !in TERMINAL_PUNCTUATION
 }

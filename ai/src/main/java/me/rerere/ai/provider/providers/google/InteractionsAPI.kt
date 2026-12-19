@@ -27,6 +27,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -57,6 +58,7 @@ import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.GoogleDispatchCandidate
 import me.rerere.ai.util.GoogleQuotaBucket
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.classifyGoogleModelBucket
 import me.rerere.ai.util.parseApiKeys
@@ -115,20 +117,18 @@ internal class InteractionsAPI(
     private val midStreamStallTimeoutMs: Long = DEFAULT_GOOGLE_MID_STREAM_STALL_TIMEOUT_MS,
     private val authorize: suspend (ProviderSetting.Google, Request) -> Request = { _, request -> request },
 ) {
-    private fun isFailoverStatusCode(code: Int): Boolean =
-        code == 429 || code in 401..403 || code in 500..599
-
     private fun maxDispatchAttempts(providerSetting: ProviderSetting.Google, modelId: String): Int {
         if (!providerSetting.isKeyPoolEnabled() || (providerSetting.vertexAI && providerSetting.useServiceAccount)) {
             return 1
         }
         val keyCount = parseApiKeys(providerSetting.apiKey).size.coerceAtLeast(1)
         val bucket = classifyGoogleModelBucket(modelId)
-        val isPrimaryChatRp = bucket == GoogleQuotaBucket.GEMINI_4_HYDROGEN ||
+        val isPrimaryChatRp = bucket == GoogleQuotaBucket.GEMINI_HELIUM ||
+            bucket == GoogleQuotaBucket.GEMINI_4_HYDROGEN ||
             bucket == GoogleQuotaBucket.GEMINI_3_8 ||
             bucket == GoogleQuotaBucket.GEMINI_3_6
         return if (isPrimaryChatRp) {
-            (keyCount * 3 + 2).coerceIn(4, 64)
+            (keyCount * 4 + 2).coerceIn(5, 64)
         } else {
             keyCount.coerceIn(1, 32)
         }
@@ -137,11 +137,25 @@ internal class InteractionsAPI(
     private fun bodyBytesForModel(
         baseBody: JsonObject,
         baseBytes: String,
-        baseModelId: String,
+        params: TextGenerationParams,
         effectiveModel: String,
     ): String {
-        if (effectiveModel == baseModelId) return baseBytes
-        return json.encodeToString(JsonObject(baseBody + ("model" to JsonPrimitive(effectiveModel))))
+        if (effectiveModel == params.model.modelId) return baseBytes
+        val overrides = mutableMapOf<String, JsonElement>("model" to JsonPrimitive(effectiveModel))
+        val genConfig = baseBody["generation_config"] as? JsonObject
+        if (genConfig != null && params.model.abilities.contains(ModelAbility.REASONING)) {
+            val newLevel = thinkingLevel(params, effectiveModel)
+            val existingLevel = (genConfig["thinking_level"] as? JsonPrimitive)?.contentOrNull
+            if (newLevel != existingLevel) {
+                val updatedGenConfig = if (newLevel != null) {
+                    JsonObject(genConfig + ("thinking_level" to JsonPrimitive(newLevel)))
+                } else {
+                    JsonObject(genConfig - "thinking_level")
+                }
+                overrides["generation_config"] = updatedGenConfig
+            }
+        }
+        return json.encodeToString(JsonObject(baseBody + overrides))
     }
 
     suspend fun generateText(
@@ -172,7 +186,7 @@ internal class InteractionsAPI(
 
             val usedKey = candidate.apiKey
             val effectiveModel = candidate.modelId
-            val attemptBytes = bodyBytesForModel(baseBody, baseBytes, params.model.modelId, effectiveModel)
+            val attemptBytes = bodyBytesForModel(baseBody, baseBytes, params, effectiveModel)
             val request = buildRequest(providerSetting, params, usedKey, attemptBytes)
 
             // await() waits for the response headers; reading the body can still block.
@@ -180,10 +194,9 @@ internal class InteractionsAPI(
                 client.newCall(request).await()
             } catch (e: IOException) {
                 if (useKeyPool && usedKey.isNotBlank()) {
-                    keyRoulette.reportGoogleError(
+                    keyRoulette.reportGoogleNetworkError(
                         key = usedKey,
-                        statusCode = 504,
-                        responseBody = e.message,
+                        reason = e.message,
                         modelId = effectiveModel,
                     )
                 }
@@ -219,7 +232,10 @@ internal class InteractionsAPI(
                         requestedModelId = params.model.modelId,
                         excluded = triedCandidates,
                     ) != null
-                if (usedKey.isNotBlank() && isFailoverStatusCode(code) && hasMoreCandidates) {
+                if (usedKey.isNotBlank() &&
+                    isGoogleFailoverStatusCode(code, canGoogleModelFailover(params.model.modelId)) &&
+                    hasMoreCandidates
+                ) {
                     Log.w(TAG, "Interactions key/model ($effectiveModel) failed with HTTP $code, failing over (${attempt + 1}/$maxAttempts)")
                     return@use null
                 }
@@ -281,7 +297,7 @@ internal class InteractionsAPI(
 
                 val usedKey = candidate.apiKey
                 val effectiveModel = candidate.modelId
-                val attemptBytes = bodyBytesForModel(baseBody, baseBytes, params.model.modelId, effectiveModel)
+                val attemptBytes = bodyBytesForModel(baseBody, baseBytes, params, effectiveModel)
                 val request = buildRequest(providerSetting, params, usedKey, attemptBytes)
                 if (!scope.isActive) return@launch
 
@@ -303,10 +319,9 @@ internal class InteractionsAPI(
                         delay(midStreamStallTimeoutMs)
                         if (listenerSuperseded.compareAndSet(false, true)) {
                             if (useKeyPool && usedKey.isNotBlank()) {
-                                keyRoulette.reportGoogleError(
+                                keyRoulette.reportGoogleNetworkError(
                                     key = usedKey,
-                                    statusCode = 504,
-                                    responseBody = "Mid-stream stall timeout after ${midStreamStallTimeoutMs}ms",
+                                    reason = "Mid-stream stall timeout after ${midStreamStallTimeoutMs}ms",
                                     modelId = effectiveModel,
                                 )
                             }
@@ -330,30 +345,88 @@ internal class InteractionsAPI(
                         data: String
                     ) {
                         if (listenerSuperseded.get()) return
-                        attemptWatchdog.getAndSet(null)?.cancel()
-                        hasEmittedEvent.set(true)
-                        if (useKeyPool && successReported.compareAndSet(false, true) && usedKey.isNotBlank()) {
-                            keyRoulette.reportSuccess(usedKey, effectiveModel)
-                        }
                         Log.d(TAG, "onEvent: $id/$type $data")
                         try {
                             val result = decoder.accept(SseEvent(id = id, event = type, data = data))
-                            sendChunks(result.chunks)
+                            if (listenerSuperseded.get()) return
+
+                            val hasContent = result.chunks.any {
+                                it !is StreamChunk.Usage && it !is StreamChunk.Finish
+                            }
                             if (result.completed) {
+                                if (!listenerSuperseded.compareAndSet(false, true)) return
                                 cancelAttemptWatchdog()
+                                if (hasContent) {
+                                    hasEmittedEvent.set(true)
+                                    if (useKeyPool && successReported.compareAndSet(false, true) && usedKey.isNotBlank()) {
+                                        keyRoulette.reportSuccess(usedKey, effectiveModel)
+                                    }
+                                }
+                                if (result.chunks.isNotEmpty()) {
+                                    sendChunks(result.chunks)
+                                }
                                 close()
                             } else {
-                                resetMidStreamStallWatchdog()
+                                if (hasContent) {
+                                    attemptWatchdog.getAndSet(null)?.cancel()
+                                    hasEmittedEvent.set(true)
+                                    if (useKeyPool && successReported.compareAndSet(false, true) && usedKey.isNotBlank()) {
+                                        keyRoulette.reportSuccess(usedKey, effectiveModel)
+                                    }
+                                }
+                                if (result.chunks.isNotEmpty()) {
+                                    sendChunks(result.chunks)
+                                }
+                                if (hasEmittedEvent.get()) {
+                                    resetMidStreamStallWatchdog()
+                                }
                             }
                         } catch (e: Throwable) {
+                            if (!listenerSuperseded.compareAndSet(false, true)) return
                             cancelAttemptWatchdog()
+
+                            val sseErrorCode = if (e is HttpException) extractSseErrorStatusCode(data) else null
+                            if (useKeyPool && usedKey.isNotBlank() && sseErrorCode != null) {
+                                keyRoulette.reportGoogleError(
+                                    key = usedKey,
+                                    statusCode = sseErrorCode,
+                                    responseBody = data,
+                                    modelId = effectiveModel,
+                                )
+                            }
+
+                            val allowModelFailover = canGoogleModelFailover(params.model.modelId)
+                            val canFailover = !hasEmittedEvent.get() &&
+                                useKeyPool &&
+                                usedKey.isNotBlank() &&
+                                e is HttpException &&
+                                sseErrorCode != null &&
+                                isGoogleFailoverStatusCode(sseErrorCode, allowModelFailover) &&
+                                currentAttempt + 1 < maxAttempts &&
+                                keyRoulette.nextGoogleCandidate(
+                                    keys = providerSetting.apiKey,
+                                    requestedModelId = params.model.modelId,
+                                    excluded = triedCandidates,
+                                ) != null
+
+                            if (canFailover) {
+                                attemptIndex.incrementAndGet()
+                                Log.w(
+                                    TAG,
+                                    "Interactions stream ($effectiveModel) emitted SSE error HTTP $sseErrorCode before content, failing over (${currentAttempt + 2}/$maxAttempts)"
+                                )
+                                attemptEventSource.get()?.cancel()
+                                launchAttempt()
+                                return
+                            }
+
                             Log.e(TAG, "Failed to parse stream event: $data", e)
                             close(e)
                         }
                     }
 
                     override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                        if (listenerSuperseded.get()) return
+                        if (!listenerSuperseded.compareAndSet(false, true)) return
                         cancelAttemptWatchdog()
                         var exception = t
                         val bodyRaw = response?.body?.stringSafe()
@@ -368,10 +441,9 @@ internal class InteractionsAPI(
                                     modelId = effectiveModel,
                                 )
                             } else if (t != null && !hasEmittedEvent.get()) {
-                                keyRoulette.reportGoogleError(
+                                keyRoulette.reportGoogleNetworkError(
                                     key = usedKey,
-                                    statusCode = 504,
-                                    responseBody = t.message,
+                                    reason = t.message,
                                     modelId = effectiveModel,
                                 )
                             }
@@ -385,14 +457,15 @@ internal class InteractionsAPI(
                                 excluded = triedCandidates,
                             ) != null
 
-                        val isFailoverTrigger = (response != null && isFailoverStatusCode(response.code)) ||
+                        val allowModelFailover = canGoogleModelFailover(params.model.modelId)
+                        val isFailoverTrigger = (response != null && isGoogleFailoverStatusCode(response.code, allowModelFailover)) ||
                             (response == null && t != null)
                         val canFailover = !hasEmittedEvent.get() &&
                             usedKey.isNotBlank() &&
                             isFailoverTrigger &&
                             hasMoreCandidates
 
-                        if (canFailover && listenerSuperseded.compareAndSet(false, true)) {
+                        if (canFailover) {
                             attemptIndex.incrementAndGet()
                             val reason = response?.let { "HTTP ${it.code}" } ?: (t?.message ?: "network error")
                             Log.w(
@@ -405,19 +478,27 @@ internal class InteractionsAPI(
 
                         try {
                             if (!bodyRaw.isNullOrBlank()) {
-                                exception = json.parseToJsonElement(bodyRaw).parseErrorDetail()
+                                val detail = json.parseToJsonElement(bodyRaw).parseErrorDetail().message ?: "Unknown error"
+                                exception = if (response != null) {
+                                    HttpException("HTTP ${response.code}: $detail")
+                                } else {
+                                    HttpException(detail)
+                                }
                             } else if (t == null && response != null) {
-                                exception = Exception("Unknown error: ${response.code}")
+                                exception = HttpException("Unknown error: ${response.code}")
                             }
-                        } catch (e: Throwable) {
+                        } catch (_: Throwable) {
                             Log.w(TAG, "onFailure: failed to parse from $bodyRaw")
+                            if (exception == null && response != null) {
+                                exception = HttpException("HTTP ${response.code}: ${bodyRaw?.take(300).orEmpty()}")
+                            }
                         } finally {
                             close(exception ?: Exception("Stream failed"))
                         }
                     }
 
                     override fun onClosed(eventSource: EventSource) {
-                        if (listenerSuperseded.get()) return
+                        if (!listenerSuperseded.compareAndSet(false, true)) return
                         cancelAttemptWatchdog()
                         sendChunks(decoder.onClosed())
                         close()
@@ -439,10 +520,9 @@ internal class InteractionsAPI(
                                 excluded = triedCandidates,
                             ) != null
                         if (hasMoreCandidates && listenerSuperseded.compareAndSet(false, true)) {
-                            keyRoulette.reportGoogleError(
+                            keyRoulette.reportGoogleNetworkError(
                                 key = usedKey,
-                                statusCode = 504,
-                                responseBody = "First-token timeout after ${firstEventTimeoutMs}ms",
+                                reason = "First-token timeout after ${firstEventTimeoutMs}ms",
                                 modelId = effectiveModel,
                             )
                             attemptIndex.incrementAndGet()
@@ -568,19 +648,24 @@ internal class InteractionsAPI(
     }.mergeCustomBody(params.customBody)
 
     // Interactions API 只接受 thinking_level，没有 thinkingBudget
-    private fun thinkingLevel(params: TextGenerationParams): String? {
+    private fun thinkingLevel(
+        params: TextGenerationParams,
+        modelId: String = params.model.modelId,
+    ): String? {
         val effectiveLevel = if (params.disableReasoning) ReasoningLevel.OFF else params.reasoningLevel
         return when (effectiveLevel) {
             ReasoningLevel.AUTO -> null
             ReasoningLevel.OFF -> {
-                val supportsMinimal = ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId) ||
-                    ModelRegistry.GEMINI_4.match(modelId = params.model.modelId)
+                val supportsMinimal = ModelRegistry.GEMINI_3_SERIES.match(modelId = modelId) ||
+                    ModelRegistry.GEMINI_4.match(modelId = modelId) ||
+                    ModelRegistry.GEMINI_HELIUM.match(modelId = modelId)
                 if (supportsMinimal) "minimal" else "low"
             }
             ReasoningLevel.LOW -> "low"
             ReasoningLevel.MEDIUM -> "medium"
             ReasoningLevel.HIGH -> "high"
-            ReasoningLevel.XHIGH, ReasoningLevel.MAX -> "xhigh"
+            ReasoningLevel.XHIGH, ReasoningLevel.MAX ->
+                if (supportsGoogleXHighThinking(modelId)) "xhigh" else "high"
         }
     }
 

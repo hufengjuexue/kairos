@@ -677,6 +677,55 @@ class AgentLoopTest {
         assertEquals("SAFETY", events.finished().message.finishReason)
         assertEquals(1, provider.requests.size)
     }
+
+    @Test
+    fun `empty response with SAFETY finishReason stops immediately without retrying`() = runTest {
+        provider.stream {
+            emit(StreamChunk.Finish(finishReason = "SAFETY"))
+        }
+
+        val events = runToEnd(request(retry = RetryPolicy.NETWORK))
+
+        assertTrue(events.filterIsInstance<AgentEvent.Retrying>().isEmpty())
+        assertEquals("SAFETY", events.finished().message.finishReason)
+        assertEquals(1, provider.requests.size)
+    }
+
+    @Test
+    fun `think-only text over 40 chars does not trigger silent EOF continuation`() = runTest {
+        provider.stream {
+            text("<think>${"思考内容".repeat(20)}</think>太短")
+            emit(StreamChunk.Finish(finishReason = null))
+        }
+
+        val events = runToEnd(
+            request().copy(autoContinueOnTruncation = true, maxAutoContinuations = 2),
+        )
+
+        assertTrue(events.filterIsInstance<AgentEvent.Continuing>().isEmpty())
+        assertEquals(1, provider.requests.size)
+    }
+
+    @Test
+    fun `continuation closing a code fence from base does not trigger extra silent EOF continuation`() = runTest {
+        val part1 = "下面是一段较长的示例说明与未闭合的代码块，用来验证续写闭合围栏时不会被误判：\n```kotlin\nfun demo() {"
+        provider.stream {
+            text(part1)
+            emit(StreamChunk.Finish(finishReason = "MAX_TOKENS"))
+        }
+        provider.stream {
+            text("\n    println(\"done and closed properly with enough length\")\n}\n```")
+            emit(StreamChunk.Finish(finishReason = null))
+        }
+
+        val events = runToEnd(
+            request().copy(autoContinueOnTruncation = true, maxAutoContinuations = 2),
+        )
+
+        assertEquals(1, events.filterIsInstance<AgentEvent.Continuing>().size)
+        assertEquals(2, provider.requests.size)
+        assertEquals(AgentFinishReason.Completed, events.finished().reason)
+    }
 }
 
 /** 按调用顺序依次返回预设的响应，并记录每次请求 */

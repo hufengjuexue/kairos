@@ -324,8 +324,11 @@ class ChatRequestFactory(
                 }
                 // 工具prompt
                 turn.tools.forEach { tool ->
-                    appendLine()
-                    append(tool.systemPrompt(turn.model, messages))
+                    val toolPrompt = tool.systemPrompt(turn.model, messages)
+                    if (toolPrompt.isNotBlank()) {
+                        appendLine()
+                        append(toolPrompt)
+                    }
                 }
             }
             if (system.isNotBlank()) {

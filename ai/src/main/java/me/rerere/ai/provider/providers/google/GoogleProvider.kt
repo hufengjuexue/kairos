@@ -76,9 +76,11 @@ import me.rerere.ai.ui.metadataAs
 import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.GoogleDispatchCandidate
 import me.rerere.ai.util.GoogleQuotaBucket
+import me.rerere.ai.util.HttpException
 import me.rerere.ai.util.KeyRoulette
 import me.rerere.ai.util.classifyGoogleModelBucket
 import me.rerere.ai.util.parseApiKeys
+import me.rerere.ai.util.parseErrorDetail
 import me.rerere.ai.util.configureReferHeaders
 import me.rerere.ai.util.configureSessionHeaders
 import me.rerere.ai.util.encodeBase64
@@ -109,6 +111,87 @@ private const val TAG = "GoogleProvider"
 internal const val DEFAULT_GOOGLE_FIRST_EVENT_TIMEOUT_MS = 10_000L
 internal const val DEFAULT_GOOGLE_MID_STREAM_STALL_TIMEOUT_MS = 30_000L
 
+internal fun canGoogleModelFailover(modelId: String?): Boolean {
+    val bucket = modelId?.let { classifyGoogleModelBucket(it) } ?: return false
+    return bucket == GoogleQuotaBucket.GEMINI_HELIUM ||
+        bucket == GoogleQuotaBucket.GEMINI_4_HYDROGEN ||
+        bucket == GoogleQuotaBucket.GEMINI_3_8 ||
+        bucket == GoogleQuotaBucket.GEMINI_3_6
+}
+
+internal fun isGoogleFailoverStatusCode(code: Int, allowModelFailover: Boolean = false): Boolean =
+    code == 429 ||
+        code == 401 ||
+        code == 402 ||
+        code == 403 ||
+        code in 500..599 ||
+        (allowModelFailover && code == 404)
+
+internal fun supportsGoogleXHighThinking(modelId: String): Boolean {
+    val norm = modelId.trim().removePrefix("models/").lowercase()
+    return ModelRegistry.GEMINI_HELIUM.match(modelId = modelId) ||
+        (ModelRegistry.GEMINI_4.match(modelId = modelId) && "carbon" !in norm && "argon" !in norm)
+}
+
+internal fun buildGoogleThinkingConfig(modelId: String, params: TextGenerationParams): JsonObject {
+    val level = if (params.disableReasoning) ReasoningLevel.OFF else params.reasoningLevel
+    val isGeminiPro = modelId.contains(Regex("2\\.5.*pro", RegexOption.IGNORE_CASE))
+    val useThinkingLevel =
+        ModelRegistry.GEMINI_3_SERIES.match(modelId = modelId) ||
+            ModelRegistry.GEMINI_4.match(modelId = modelId) ||
+            ModelRegistry.GEMINI_HELIUM.match(modelId = modelId)
+    return buildJsonObject {
+        put("includeThoughts", true)
+        if (useThinkingLevel) {
+            when (level) {
+                ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
+                ReasoningLevel.OFF -> put("thinkingLevel", "minimal")
+                ReasoningLevel.LOW -> put("thinkingLevel", "low")
+                ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
+                ReasoningLevel.HIGH -> put("thinkingLevel", "high")
+                ReasoningLevel.XHIGH, ReasoningLevel.MAX -> put(
+                    "thinkingLevel",
+                    if (supportsGoogleXHighThinking(modelId)) "xhigh" else "high",
+                )
+            }
+        } else {
+            when (level) {
+                ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
+                ReasoningLevel.OFF -> {
+                    if (!isGeminiPro) {
+                        put("thinkingBudget", 0)
+                        put("includeThoughts", false)
+                    }
+                }
+                else -> put("thinkingBudget", level.budgetTokens)
+            }
+        }
+    }
+}
+
+internal fun extractSseErrorStatusCode(data: String): Int? = runCatching {
+    val root = json.parseToJsonElement(data) as? JsonObject ?: return@runCatching null
+    val errObj = (root["error"] as? JsonObject) ?: root
+    val codeElem = errObj["code"] as? JsonPrimitive
+    codeElem?.intOrNull?.let { return@runCatching it }
+    val statusToken = (codeElem?.contentOrNull ?: errObj["status"]?.jsonPrimitiveOrNull?.contentOrNull)
+        ?.trim()
+        ?.lowercase()
+        ?: return@runCatching null
+    statusToken.toIntOrNull()?.let { return@runCatching it }
+    when (statusToken) {
+        "resource_exhausted", "rate_limit_exceeded", "too_many_requests" -> 429
+        "unauthenticated", "invalid_api_key" -> 401
+        "payment_required" -> 402
+        "permission_denied", "forbidden" -> 403
+        "not_found" -> 404
+        "unavailable", "service_unavailable", "overloaded" -> 503
+        "deadline_exceeded", "gateway_timeout", "timeout" -> 504
+        "internal", "internal_error" -> 500
+        else -> null
+    }
+}.getOrNull()
+
 class GoogleProvider(
     private val client: OkHttpClient,
     context: Context? = null,
@@ -135,7 +218,11 @@ class GoogleProvider(
 
     override suspend fun getQuota(providerSetting: ProviderSetting.Google): ProviderQuota? =
         client.runQuotaQuery(providerSetting) {
-            keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
+            if (!providerSetting.isKeyPoolEnabled()) {
+                parseApiKeys(providerSetting.apiKey).firstOrNull() ?: providerSetting.apiKey
+            } else {
+                keyRoulette.next(providerSetting.apiKey, providerSetting.id.toString())
+            }
         }
 
     // Vertex AI 只有服务账号走 Interactions，且区域须为 global/us/eu，否则仍走 generateContent
@@ -158,8 +245,21 @@ class GoogleProvider(
         val usedKey: String?,
     )
 
-    private fun isFailoverStatusCode(code: Int): Boolean =
-        code == 429 || code in 401..403 || code in 500..599
+    private fun bodyBytesForModel(
+        baseBody: JsonObject,
+        baseBytes: String,
+        params: TextGenerationParams,
+        effectiveModel: String,
+    ): String {
+        if (effectiveModel == params.model.modelId) return baseBytes
+        if (!params.model.abilities.contains(ModelAbility.REASONING)) return baseBytes
+        val genConfig = baseBody["generationConfig"] as? JsonObject ?: return baseBytes
+        val updatedThinking = buildGoogleThinkingConfig(effectiveModel, params)
+        val existingThinking = genConfig["thinkingConfig"] as? JsonObject
+        if (existingThinking == updatedThinking) return baseBytes
+        val updatedGenConfig = JsonObject(genConfig + ("thinkingConfig" to updatedThinking))
+        return json.encodeToString(JsonObject(baseBody + ("generationConfig" to updatedGenConfig)))
+    }
 
     private fun maxKeyAttempts(
         providerSetting: ProviderSetting.Google,
@@ -170,11 +270,12 @@ class GoogleProvider(
         if (!providerSetting.isKeyPoolEnabled()) return 1
         val keyCount = parseApiKeys(keysOverride ?: providerSetting.apiKey).size.coerceAtLeast(1)
         val bucket = modelId?.let { classifyGoogleModelBucket(it) }
-        val isPrimaryChatRp = bucket == GoogleQuotaBucket.GEMINI_4_HYDROGEN ||
+        val isPrimaryChatRp = bucket == GoogleQuotaBucket.GEMINI_HELIUM ||
+            bucket == GoogleQuotaBucket.GEMINI_4_HYDROGEN ||
             bucket == GoogleQuotaBucket.GEMINI_3_8 ||
             bucket == GoogleQuotaBucket.GEMINI_3_6
         return if (isPrimaryChatRp) {
-            (keyCount * 3 + 2).coerceIn(4, 64)
+            (keyCount * 4 + 2).coerceIn(5, 64)
         } else {
             keyCount.coerceIn(1, 32)
         }
@@ -278,10 +379,9 @@ class GoogleProvider(
                 client.newCall(signed.request).await()
             } catch (e: IOException) {
                 if (useKeyPool && !signed.usedKey.isNullOrBlank()) {
-                    keyRoulette.reportGoogleError(
+                    keyRoulette.reportGoogleNetworkError(
                         key = signed.usedKey,
-                        statusCode = 504,
-                        responseBody = e.message,
+                        reason = e.message,
                         modelId = reportedModel,
                     )
                 }
@@ -320,7 +420,10 @@ class GoogleProvider(
                         requestedModelId = requestedModelId.orEmpty(),
                         excluded = triedCandidates,
                     ) != null
-                if (!signed.usedKey.isNullOrBlank() && isFailoverStatusCode(code) && hasMoreCandidates) {
+                if (!signed.usedKey.isNullOrBlank() &&
+                    isGoogleFailoverStatusCode(code, canGoogleModelFailover(requestedModelId)) &&
+                    hasMoreCandidates
+                ) {
                     Log.w(TAG, "Key/model ($reportedModel) failed with HTTP $code, failing over (${attempt + 1}/$maxAttempts)")
                     return@use null
                 }
@@ -422,11 +525,12 @@ class GoogleProvider(
                 modelId = effectiveModel,
                 stream = false,
             )
+            val attemptBodyBytes = bodyBytesForModel(requestBody, bodyBytes, params, effectiveModel)
             Request.Builder()
                 .url(url)
                 .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
                 .configureSessionHeaders(url.toString(), params.sessionId)
-                .post(bodyBytes.toRequestBody("application/json".toMediaType()))
+                .post(attemptBodyBytes.toRequestBody("application/json".toMediaType()))
                 .configureReferHeaders(providerSetting.baseUrl)
                 .build()
         }
@@ -470,6 +574,7 @@ class GoogleProvider(
         val hasEmittedEvent = AtomicBoolean(false)
         val activeEventSource = AtomicReference<EventSource?>(null)
         val activeWatchdog = AtomicReference<Job?>(null)
+        val activeStallWatchdog = AtomicReference<Job?>(null)
         val triedCandidates = ConcurrentHashMap.newKeySet<GoogleDispatchCandidate>()
         val scope = this
 
@@ -505,6 +610,7 @@ class GoogleProvider(
                 triedCandidates.add(candidate)
 
                 val effectiveModel = candidate.modelId
+                val attemptBodyJsonStr = bodyBytesForModel(requestBody, bodyJsonStr, params, effectiveModel)
                 val attemptUrl = buildGenerateContentUrl(
                     providerSetting = providerSetting,
                     modelId = effectiveModel,
@@ -517,7 +623,7 @@ class GoogleProvider(
                             .url(attemptUrl)
                             .headers(providerSetting.mergeCustomHeaders(params.customHeaders))
                             .configureSessionHeaders(attemptUrl.toString(), params.sessionId)
-                            .post(bodyJsonStr.toRequestBody("application/json".toMediaType()))
+                            .post(attemptBodyJsonStr.toRequestBody("application/json".toMediaType()))
                             .configureReferHeaders(providerSetting.baseUrl)
                             .build(),
                         key = if (useServiceAccount) null else candidate.apiKey,
@@ -548,10 +654,9 @@ class GoogleProvider(
                         if (listenerSuperseded.compareAndSet(false, true)) {
                             if (useKeyPool) {
                                 signed.usedKey?.takeIf { it.isNotBlank() }?.let { key ->
-                                    keyRoulette.reportGoogleError(
+                                    keyRoulette.reportGoogleNetworkError(
                                         key = key,
-                                        statusCode = 504,
-                                        responseBody = "Mid-stream stall timeout after ${midStreamStallTimeoutMs}ms",
+                                        reason = "Mid-stream stall timeout after ${midStreamStallTimeoutMs}ms",
                                         modelId = effectiveModel,
                                     )
                                 }
@@ -565,6 +670,7 @@ class GoogleProvider(
                         }
                     }
                     attemptStallWatchdog.getAndSet(stallJob)?.cancel()
+                    activeStallWatchdog.getAndSet(stallJob)?.takeIf { it != stallJob }?.cancel()
                 }
 
                 val listener = object : EventSourceListener() {
@@ -575,26 +681,86 @@ class GoogleProvider(
                         data: String
                     ) {
                         if (listenerSuperseded.get()) return
-                        attemptWatchdog.getAndSet(null)?.cancel()
-                        hasEmittedEvent.set(true)
-                        if (useKeyPool && successReported.compareAndSet(false, true)) {
-                            signed.usedKey?.takeIf { it.isNotBlank() }?.let {
-                                keyRoulette.reportSuccess(it, effectiveModel)
-                            }
-                        }
                         logResponseContent(TAG) { "onEvent: $data" }
 
                         try {
                             val result = decoder.accept(SseEvent(id = id, event = type, data = data))
-                            sendChunks(result.chunks)
+                            if (listenerSuperseded.get()) return
+
+                            val hasContent = result.chunks.any {
+                                it !is StreamChunk.Usage && it !is StreamChunk.Finish
+                            }
                             if (result.completed) {
+                                if (!listenerSuperseded.compareAndSet(false, true)) return
                                 cancelAttemptWatchdog()
+                                if (hasContent) {
+                                    hasEmittedEvent.set(true)
+                                    if (useKeyPool && successReported.compareAndSet(false, true)) {
+                                        signed.usedKey?.takeIf { it.isNotBlank() }?.let {
+                                            keyRoulette.reportSuccess(it, effectiveModel)
+                                        }
+                                    }
+                                }
+                                if (result.chunks.isNotEmpty()) {
+                                    sendChunks(result.chunks)
+                                }
                                 close()
                             } else {
-                                resetMidStreamStallWatchdog()
+                                if (hasContent) {
+                                    attemptWatchdog.getAndSet(null)?.cancel()
+                                    hasEmittedEvent.set(true)
+                                    if (useKeyPool && successReported.compareAndSet(false, true)) {
+                                        signed.usedKey?.takeIf { it.isNotBlank() }?.let {
+                                            keyRoulette.reportSuccess(it, effectiveModel)
+                                        }
+                                    }
+                                }
+                                if (result.chunks.isNotEmpty()) {
+                                    sendChunks(result.chunks)
+                                }
+                                if (hasEmittedEvent.get()) {
+                                    resetMidStreamStallWatchdog()
+                                }
                             }
                         } catch (e: Throwable) {
+                            if (!listenerSuperseded.compareAndSet(false, true)) return
                             cancelAttemptWatchdog()
+
+                            val sseErrorCode = if (e is HttpException) extractSseErrorStatusCode(data) else null
+                            if (useKeyPool && !signed.usedKey.isNullOrBlank() && sseErrorCode != null) {
+                                keyRoulette.reportGoogleError(
+                                    key = signed.usedKey,
+                                    statusCode = sseErrorCode,
+                                    responseBody = data,
+                                    modelId = effectiveModel,
+                                )
+                            }
+
+                            val allowModelFailover = canGoogleModelFailover(params.model.modelId)
+                            val canFailover = !hasEmittedEvent.get() &&
+                                useKeyPool &&
+                                !signed.usedKey.isNullOrBlank() &&
+                                e is HttpException &&
+                                sseErrorCode != null &&
+                                isGoogleFailoverStatusCode(sseErrorCode, allowModelFailover) &&
+                                currentAttempt + 1 < maxAttempts &&
+                                keyRoulette.nextGoogleCandidate(
+                                    keys = providerSetting.apiKey,
+                                    requestedModelId = params.model.modelId,
+                                    excluded = triedCandidates,
+                                ) != null
+
+                            if (canFailover) {
+                                attemptIndex.incrementAndGet()
+                                Log.w(
+                                    TAG,
+                                    "Stream key/model ($effectiveModel) emitted SSE error HTTP $sseErrorCode before content, failing over (${currentAttempt + 2}/$maxAttempts)"
+                                )
+                                attemptEventSource.get()?.cancel()
+                                launchAttempt()
+                                return
+                            }
+
                             Log.e(TAG, "Failed to parse stream event: $data", e)
                             close(e)
                         }
@@ -605,7 +771,7 @@ class GoogleProvider(
                         t: Throwable?,
                         response: Response?
                     ) {
-                        if (listenerSuperseded.get()) return
+                        if (!listenerSuperseded.compareAndSet(false, true)) return
                         cancelAttemptWatchdog()
                         var exception = t
                         val bodyStr = response?.body?.stringSafe()
@@ -620,10 +786,9 @@ class GoogleProvider(
                                     modelId = effectiveModel,
                                 )
                             } else if (t != null && !hasEmittedEvent.get()) {
-                                keyRoulette.reportGoogleError(
+                                keyRoulette.reportGoogleNetworkError(
                                     key = signed.usedKey,
-                                    statusCode = 504,
-                                    responseBody = t.message,
+                                    reason = t.message,
                                     modelId = effectiveModel,
                                 )
                             }
@@ -637,14 +802,15 @@ class GoogleProvider(
                                 excluded = triedCandidates,
                             ) != null
 
-                        val isFailoverTrigger = (response != null && isFailoverStatusCode(response.code)) ||
+                        val allowModelFailover = canGoogleModelFailover(params.model.modelId)
+                        val isFailoverTrigger = (response != null && isGoogleFailoverStatusCode(response.code, allowModelFailover)) ||
                             (response == null && t != null)
                         val canFailover = !hasEmittedEvent.get() &&
                             !signed.usedKey.isNullOrBlank() &&
                             isFailoverTrigger &&
                             hasMoreCandidates
 
-                        if (canFailover && listenerSuperseded.compareAndSet(false, true)) {
+                        if (canFailover) {
                             attemptIndex.incrementAndGet()
                             val reason = response?.let { "HTTP ${it.code}" } ?: (t?.message ?: "network error")
                             Log.w(
@@ -660,29 +826,27 @@ class GoogleProvider(
 
                         try {
                             if (t == null && response != null) {
-                                if (!bodyStr.isNullOrEmpty()) {
-                                    val bodyElement = json.parseToJsonElement(bodyStr)
-                                    println(bodyElement)
-                                    if (bodyElement is JsonObject) {
-                                        exception = Exception(
-                                            bodyElement["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
-                                                ?: "unknown"
-                                        )
+                                if (!bodyStr.isNullOrBlank()) {
+                                    val detail = try {
+                                        json.parseToJsonElement(bodyStr).parseErrorDetail().message ?: "Unknown error"
+                                    } catch (_: Throwable) {
+                                        bodyStr.take(300)
                                     }
+                                    exception = HttpException("HTTP ${response.code}: $detail")
                                 } else {
-                                    exception = Exception("Unknown error: ${response.code}")
+                                    exception = HttpException("Unknown error: ${response.code}")
                                 }
                             }
                         } catch (e: Throwable) {
-                            e.printStackTrace()
-                            exception = e
+                            Log.w(TAG, "onFailure: failed to parse from $bodyStr", e)
+                            exception = HttpException("HTTP ${response?.code ?: 0}: ${e.message ?: "Stream failed"}")
                         } finally {
                             close(exception ?: Exception("Stream failed"))
                         }
                     }
 
                     override fun onClosed(eventSource: EventSource) {
-                        if (listenerSuperseded.get()) return
+                        if (!listenerSuperseded.compareAndSet(false, true)) return
                         cancelAttemptWatchdog()
                         println("[onClosed] 连接已关闭")
                         sendChunks(decoder.onClosed())
@@ -705,10 +869,9 @@ class GoogleProvider(
                                 excluded = triedCandidates,
                             ) != null
                         if (hasMoreCandidates && listenerSuperseded.compareAndSet(false, true)) {
-                            keyRoulette.reportGoogleError(
+                            keyRoulette.reportGoogleNetworkError(
                                 key = signed.usedKey,
-                                statusCode = 504,
-                                responseBody = "First-token timeout after ${firstEventTimeoutMs}ms",
+                                reason = "First-token timeout after ${firstEventTimeoutMs}ms",
                                 modelId = effectiveModel,
                             )
                             attemptIndex.incrementAndGet()
@@ -736,6 +899,7 @@ class GoogleProvider(
         awaitClose {
             println("[awaitClose] 关闭eventSource")
             activeWatchdog.getAndSet(null)?.cancel()
+            activeStallWatchdog.getAndSet(null)?.cancel()
             activeEventSource.get()?.cancel()
         }
         // trySend 在缓冲满时会静默丢弃 delta，导致回复中间缺字 (#1295)，因此缓冲必须无界
@@ -776,38 +940,7 @@ class GoogleProvider(
                 })
             }
             if (params.model.abilities.contains(ModelAbility.REASONING)) {
-                val level = if (params.disableReasoning) ReasoningLevel.OFF else params.reasoningLevel
-                put("thinkingConfig", buildJsonObject {
-                    put("includeThoughts", true)
-
-                    val isGeminiPro =
-                        params.model.modelId.contains(Regex("2\\.5.*pro", RegexOption.IGNORE_CASE))
-                    val useThinkingLevel =
-                        ModelRegistry.GEMINI_3_SERIES.match(modelId = params.model.modelId) ||
-                            ModelRegistry.GEMINI_4.match(modelId = params.model.modelId)
-
-                    if (useThinkingLevel) {
-                        when (level) {
-                            ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
-                            ReasoningLevel.OFF -> put("thinkingLevel", "minimal")
-                            ReasoningLevel.LOW -> put("thinkingLevel", "low")
-                            ReasoningLevel.MEDIUM -> put("thinkingLevel", "medium")
-                            ReasoningLevel.HIGH -> put("thinkingLevel", "high")
-                            ReasoningLevel.XHIGH, ReasoningLevel.MAX -> put("thinkingLevel", "xhigh")
-                        }
-                    } else {
-                        when (level) {
-                            ReasoningLevel.AUTO -> {} // 自动模式，不设置参数
-                            ReasoningLevel.OFF -> {
-                                if (!isGeminiPro) {
-                                    put("thinkingBudget", 0)
-                                    put("includeThoughts", false)
-                                }
-                            }
-                            else -> put("thinkingBudget", level.budgetTokens)
-                        }
-                    }
-                })
+                put("thinkingConfig", buildGoogleThinkingConfig(params.model.modelId, params))
             }
         })
 

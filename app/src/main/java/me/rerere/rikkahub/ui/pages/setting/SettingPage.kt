@@ -1095,6 +1095,7 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
 }
 
 private val PRIMARY_GOOGLE_CHAT_BUCKETS = listOf(
+    GoogleQuotaBucket.GEMINI_HELIUM,
     GoogleQuotaBucket.GEMINI_4_HYDROGEN,
     GoogleQuotaBucket.GEMINI_3_8,
     GoogleQuotaBucket.GEMINI_3_6,

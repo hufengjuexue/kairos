@@ -62,13 +62,38 @@ data class MemoryGraphSnapshot(
 ) {
     val nodeMap: Map<String, MemoryGraphNode> by lazy { nodes.associateBy { it.id } }
 
+    private val edgesByNodeId: Map<String, List<MemoryGraphEdge>> by lazy {
+        val map = HashMap<String, MutableList<MemoryGraphEdge>>()
+        for (edge in edges) {
+            map.getOrPut(edge.fromId) { mutableListOf() }.add(edge)
+            if (edge.toId != edge.fromId) {
+                map.getOrPut(edge.toId) { mutableListOf() }.add(edge)
+            }
+        }
+        map
+    }
+
+    private val activeAdj: Map<String, List<MemoryGraphEdge>> by lazy {
+        val map = HashMap<String, MutableList<MemoryGraphEdge>>()
+        for (edge in edges) {
+            if (!edge.isCurrent) continue
+            map.getOrPut(edge.fromId) { mutableListOf() }.add(edge)
+            if (edge.toId != edge.fromId) {
+                map.getOrPut(edge.toId) { mutableListOf() }.add(edge)
+            }
+        }
+        map
+    }
+
     fun currentEdges(): List<MemoryGraphEdge> = edges.filter { it.isCurrent }
 
     fun historicalEdges(): List<MemoryGraphEdge> = edges.filter { !it.isCurrent }
 
     fun edgesOf(nodeId: String, includeHistorical: Boolean = true): List<MemoryGraphEdge> =
-        edges.filter {
-            (it.fromId == nodeId || it.toId == nodeId) && (includeHistorical || it.isCurrent)
+        if (includeHistorical) {
+            edgesByNodeId[nodeId].orEmpty()
+        } else {
+            activeAdj[nodeId].orEmpty()
         }
 
     fun matchNodes(query: String, typeFilter: GraphNodeType? = null): List<MemoryGraphNode> {
@@ -102,14 +127,7 @@ data class MemoryGraphSnapshot(
         limit: Int = 12,
     ): List<List<MemoryGraphEdge>> {
         if (anchorIds.isEmpty()) return emptyList()
-        val activeEdges = currentEdges()
-        if (activeEdges.isEmpty()) return emptyList()
-
-        val adj = HashMap<String, MutableList<MemoryGraphEdge>>()
-        for (edge in activeEdges) {
-            adj.getOrPut(edge.fromId) { mutableListOf() }.add(edge)
-            adj.getOrPut(edge.toId) { mutableListOf() }.add(edge)
-        }
+        if (activeAdj.isEmpty()) return emptyList()
 
         val paths = mutableListOf<List<MemoryGraphEdge>>()
         val seenEdgeSeq = HashSet<String>()
@@ -131,7 +149,7 @@ data class MemoryGraphSnapshot(
                 }
             }
             if (path.size >= maxDepth) continue
-            for (edge in adj[current].orEmpty()) {
+            for (edge in activeAdj[current].orEmpty()) {
                 if (path.any { it.id == edge.id }) continue
                 val nextId = if (edge.fromId == current) edge.toId else edge.fromId
                 val nextDepth = path.size + 1

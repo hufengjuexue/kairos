@@ -13,7 +13,9 @@ import me.rerere.rikkahub.data.model.MemoryGraphNode
 import me.rerere.rikkahub.data.model.MemoryGraphSnapshot
 import me.rerere.ai.ui.UIMessage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -375,5 +377,98 @@ class MemoryVectorTailTransformerTest {
         assertEquals(48, pool.size)
         assertTrue("Memory chunk must survive pure lexical stratified quota", memoryChunk in pool)
         assertTrue("Graph chunk must survive pure lexical stratified quota", graphChunk in pool)
+    }
+
+    @Test
+    fun `computeGraphHash reflects node updatedAt even when edges exist with older timestamps`() {
+        val edge = MemoryGraphEdge(
+            id = "e1",
+            assistantId = "a1",
+            fromId = "n1",
+            toId = "n2",
+            relation = "认识",
+            isCurrent = true,
+            updatedAt = 100L,
+        )
+        val snapBefore = MemoryGraphSnapshot(
+            nodes = listOf(
+                MemoryGraphNode("n1", "a1", GraphNodeType.CHARACTER, "林知", "林知", updatedAt = 100L),
+                MemoryGraphNode("n2", "a1", GraphNodeType.CHARACTER, "温既白", "温既白", updatedAt = 100L),
+            ),
+            edges = listOf(edge),
+        )
+        val snapAfter = snapBefore.copy(
+            nodes = listOf(
+                MemoryGraphNode("n1", "a1", GraphNodeType.CHARACTER, "林知", "林知", summary = "更新概述", updatedAt = 250L),
+                MemoryGraphNode("n2", "a1", GraphNodeType.CHARACTER, "温既白", "温既白", updatedAt = 100L),
+            ),
+        )
+
+        assertNotEquals(
+            MemoryVectorTailTransformer.computeGraphHash(snapBefore),
+            MemoryVectorTailTransformer.computeGraphHash(snapAfter),
+        )
+    }
+
+    @Test
+    fun `same-name graph nodes with different ids do not collide and preformatted chunks are reused`() {
+        val snapshot = MemoryGraphSnapshot(
+            nodes = listOf(
+                MemoryGraphNode(
+                    id = "node-a",
+                    assistantId = "a1",
+                    type = GraphNodeType.CHARACTER,
+                    name = "青鸟",
+                    nameNormalized = MemoryGraphSnapshot.normalizeGraphName("青鸟"),
+                    summary = "北境驿站的情报员青鸟",
+                    updatedAt = 100L,
+                ),
+                MemoryGraphNode(
+                    id = "node-b",
+                    assistantId = "a1",
+                    type = GraphNodeType.ITEM,
+                    name = "青鸟",
+                    nameNormalized = MemoryGraphSnapshot.normalizeGraphName("青鸟"),
+                    summary = "能传递密信的银质青鸟胸针",
+                    updatedAt = 200L,
+                ),
+            ),
+            edges = emptyList(),
+        )
+
+        val byId = MemoryVectorTailTransformer.chunkAllGraphNodesById(snapshot)
+        assertEquals(2, byId.size)
+        val matched = MemoryVectorTailTransformer.chunkMatchedGraph(
+            snapshot = snapshot,
+            query = "还记得青鸟吗",
+            preformattedChunksByNodeId = byId,
+        )
+        assertEquals(2, matched.size)
+        assertSame(byId["node-b"], matched[0])
+        assertSame(byId["node-a"], matched[1])
+        assertNotEquals(matched[0].uniqueKey, matched[1].uniqueKey)
+
+        val pool = MemoryVectorTailTransformer.buildCoarseCandidatePool(
+            query = "青鸟",
+            chunks = byId.values.toList(),
+            scoredEmbed = null,
+            threshold = 0.2f,
+            priorityChunks = matched,
+        )
+        assertEquals(2, pool.size)
+    }
+
+    @Test
+    fun `chunkOverflowDialogueCached reuses cached chunks and refreshes when overflow changes`() {
+        MemoryVectorTailTransformer.clearAllFrozenRecalls()
+        val m1 = UIMessage.user("第一句旧对话内容")
+        val m2 = UIMessage.assistant("第二句旧对话内容")
+        val first = MemoryVectorTailTransformer.chunkOverflowDialogueCached("conv-cache-test", listOf(m1), "玲音")
+        val second = MemoryVectorTailTransformer.chunkOverflowDialogueCached("conv-cache-test", listOf(m1), "玲音")
+        assertSame(first, second)
+
+        val third = MemoryVectorTailTransformer.chunkOverflowDialogueCached("conv-cache-test", listOf(m1, m2), "玲音")
+        assertTrue(third.joinToString("\n") { it.text }.contains("第二句旧对话内容"))
+        MemoryVectorTailTransformer.clearAllFrozenRecalls()
     }
 }

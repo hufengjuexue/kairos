@@ -41,13 +41,21 @@ import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.S3Sync
 import me.rerere.rikkahub.data.sync.webdav.WebDavSync
 import me.rerere.rikkahub.service.memoryDreamKeepAlive
+import me.rerere.rikkahub.ui.hooks.readBooleanPreference
 import me.rerere.search.SearchService
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.logging.HttpLoggingInterceptor
 import org.koin.dsl.module
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * 强制 HTTP/1.1 的开关，给 HTTP/2 兼容性不好的代理环境用。
+ * 放在 SharedPreferences 里：OkHttpClient 在启动时构建，协议只能在构建时同步决定，改动后需重启应用生效。
+ */
+const val FORCE_HTTP1_PREFERENCE = "network_force_http1"
 
 val dataSourceModule = module {
     single {
@@ -212,6 +220,11 @@ val dataSourceModule = module {
             .followSslRedirects(true)
             .followRedirects(true)
             .retryOnConnectionFailure(true)
+            .apply {
+                if (get<Context>().readBooleanPreference(FORCE_HTTP1_PREFERENCE, false)) {
+                    protocols(listOf(Protocol.HTTP_1_1))
+                }
+            }
             .addInterceptor { chain ->
                 val networkSetting = settingsStore.settingsFlow.value.networkSetting
                 val currentProxySetting = Triple(
@@ -257,7 +270,13 @@ val dataSourceModule = module {
             // 放在应用层拦截器（BridgeInterceptor 之前），透明复用 OkHttp 自动 gzip 解压以捕获明文 usage / 响应体
             .addInterceptor(RequestLoggingInterceptor())
             .addInterceptor(HttpLoggingInterceptor().apply {
+                redactHeader("Authorization")
                 redactHeader("Proxy-Authorization")
+                redactHeader("x-api-key")
+                redactHeader("x-goog-api-key")
+                redactHeader("api-key")
+                redactHeader("Cookie")
+                redactHeader("Set-Cookie")
                 level = HttpLoggingInterceptor.Level.HEADERS
             })
             .build()

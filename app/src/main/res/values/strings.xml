@@ -836,6 +836,8 @@
   <string name="setting_page_preferences_network_proxy_invalid">Enter a valid proxy URL with a host and port.</string>
   <string name="setting_page_preferences_network_auto_retry">Automatic retry</string>
   <string name="setting_page_preferences_network_auto_retry_desc">Retry model requests up to 3 times when network errors occur.</string>
+  <string name="setting_page_preferences_network_force_http1">Force HTTP/1.1</string>
+  <string name="setting_page_preferences_network_force_http1_desc">Avoid HTTP/2 stream resets (CANCEL) on some proxies. Restart required to take effect.</string>
   <string name="setting_page_documentation">Documentation</string>
   <string name="setting_page_documentation_desc">View app usage instructions and help documentation</string>
   <string name="setting_page_dynamic_color">Dynamic Color</string>
@@ -1257,6 +1259,7 @@
   <string name="log_page_response_usage">Response Usage (Raw JSON)</string>
   <string name="log_page_response_body">Response Body</string>
   <string name="log_page_usage_badge">Usage</string>
+  <string name="log_page_parse_json_tree">Parse as JSON tree</string>
   <string name="log_page_copy_too_large">Copy failed: content too large for clipboard</string>
   <string name="setting_provider_page_google_enable_key_pool">Enable Google Key Pool</string>
   <string name="setting_provider_page_google_enable_key_pool_desc">Enable multi-key rotation, model tier failover, 10s first-token failover, and key health monitoring. Keep off for standard single-key or proxy setups.</string>

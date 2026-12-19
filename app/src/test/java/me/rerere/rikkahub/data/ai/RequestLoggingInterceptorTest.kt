@@ -7,10 +7,19 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.util.stringSafe
 import me.rerere.common.android.LogEntry
 import me.rerere.common.android.Logging
+import okhttp3.Headers
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import okio.Source
+import okio.Timeout
+import okio.buffer
+import java.io.IOException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -257,5 +266,115 @@ class RequestLoggingInterceptorTest {
         val updated = Logging.logsFlow.value.first() as LogEntry.RequestLog
         assertEquals("{\"total_tokens\": 446}", updated.responseUsage)
         assertEquals("data: [DONE]", updated.responseBody)
+    }
+
+    @Test
+    fun `toRedactedMap masks all sensitive headers case-insensitively and joins multi-value headers`() {
+        val headers = Headers.Builder()
+            .add("Authorization", "Bearer secret-1")
+            .add("proxy-authorization", "Basic secret-2")
+            .add("X-Api-Key", "sk-123")
+            .add("X-GOOG-API-KEY", "AIza-456")
+            .add("api-key", "ak-789")
+            .add("Cookie", "sid=abc")
+            .add("Set-Cookie", "a=1")
+            .add("Set-Cookie", "b=2")
+            .add("X-Custom", "v1")
+            .add("X-Custom", "v2")
+            .build()
+
+        val map = headers.toRedactedMap()
+        assertEquals("██", map["Authorization"])
+        assertEquals("██", map["proxy-authorization"])
+        assertEquals("██", map["X-Api-Key"])
+        assertEquals("██", map["X-GOOG-API-KEY"])
+        assertEquals("██", map["api-key"])
+        assertEquals("██", map["Cookie"])
+        assertEquals("██", map["Set-Cookie"])
+        assertEquals("v1; v2", map["X-Custom"])
+    }
+
+    @Test
+    fun `extractTrailingUsageObjectFromFragment skips non-object fake usage and finds real object`() {
+        val fakeThenReal = """{"usage":{"prompt_tokens":11,"completion_tokens":7},"note":"\"usage\":{\"prompt_tokens\":999}","usage": null}"""
+        val extracted = extractTrailingUsageObjectFromFragment(fakeThenReal)
+        assertNotNull(extracted)
+        val parsed = Json.parseToJsonElement(extracted!!).jsonObject["usage"]!!.jsonObject
+        assertEquals(11, parsed["prompt_tokens"]!!.jsonPrimitive.int)
+        assertEquals(7, parsed["completion_tokens"]!!.jsonPrimitive.int)
+
+        val proseWithBraces = """{"content":"user wrote \"usage\": something {not:1}"}"""
+        assertNull(extractTrailingUsageObjectFromFragment(proseWithBraces))
+
+        val stringValueFake = """{"usage": "fake {x:1}"}"""
+        assertNull(extractTrailingUsageObjectFromFragment(stringValueFake))
+
+        val spaced = """{"usage" :   { "prompt_tokens": 5 }}"""
+        val spacedExtracted = extractTrailingUsageObjectFromFragment(spaced)
+        assertNotNull(spacedExtracted)
+        assertEquals(
+            5,
+            Json.parseToJsonElement(spacedExtracted!!).jsonObject["usage"]!!.jsonObject["prompt_tokens"]!!.jsonPrimitive.int,
+        )
+
+        val unclosedTail = """{"usage":{"prompt_tokens":3},"trailing":{"usage":{"prompt_tokens":99"""
+        val tailExtracted = extractTrailingUsageObjectFromFragment(unclosedTail)
+        assertNotNull(tailExtracted)
+        assertEquals(
+            3,
+            Json.parseToJsonElement(tailExtracted!!).jsonObject["usage"]!!.jsonObject["prompt_tokens"]!!.jsonPrimitive.int,
+        )
+    }
+
+    @Test
+    fun `mayContainUsageJsonField skips delta prose and null usage while matching real usage keys`() {
+        assertFalse(mayContainUsageJsonField("""{"choices":[{"delta":{"content":"token usage guide"}}]}"""))
+        assertFalse(mayContainUsageJsonField("""{"choices":[{"delta":{"content":"hi"}}],"usage":null}"""))
+        assertFalse(mayContainUsageJsonField("""{"choices":[{"delta":{"content":"hi"}}],"usage": null}"""))
+        assertTrue(mayContainUsageJsonField("""{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2}}"""))
+        assertTrue(mayContainUsageJsonField("""{"usageMetadata":{"promptTokenCount":50}}"""))
+        assertTrue(mayContainUsageJsonField("""{"input_tokens":100,"output_tokens":20}"""))
+        assertTrue(mayContainUsageJsonField("""{"prompt_tokens":10,"completion_tokens":2}"""))
+    }
+
+    @Test
+    fun `tee response body propagates mid-stream exception and reports error to onFinish`() {
+        val boom = IOException("stream reset by peer")
+        val failingBody = object : ResponseBody() {
+            override fun contentType(): MediaType = "text/event-stream".toMediaType()
+            override fun contentLength(): Long = -1L
+            override fun source(): BufferedSource = object : Source {
+                private var sentFirst = false
+                override fun read(sink: Buffer, byteCount: Long): Long {
+                    if (!sentFirst) {
+                        sentFirst = true
+                        sink.writeUtf8("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n")
+                        return sink.size
+                    }
+                    throw boom
+                }
+                override fun timeout(): Timeout = Timeout.NONE
+                override fun close() = Unit
+            }.buffer()
+        }
+
+        var captured: CapturedResponse? = null
+        val teeBody = TeeResponseBody(
+            delegate = failingBody,
+            capture = ResponseLogCapture(isEventStream = true),
+            onFinish = { captured = it },
+        )
+
+        var thrown: Throwable? = null
+        try {
+            teeBody.source().readUtf8()
+        } catch (e: IOException) {
+            thrown = e
+        }
+
+        assertEquals(boom, thrown)
+        assertNotNull(captured)
+        assertEquals("stream reset by peer", captured!!.error)
+        assertTrue(captured!!.bodyPreview!!.contains("hi"))
     }
 }

@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MemoryGraphSnapshot
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeSource
@@ -238,12 +239,15 @@ class MemoryConsolidationScheduler(
     // 延迟解析白盒工坊做梦执行器，避免与 ChatService 产生循环依赖
     private val workshopDreamRunner: (() -> WorkshopDreamRunner?)? = null,
 ) {
+    private data class ActiveRun(val token: Long, val job: Job)
+
     private val lock = Any()
+    private val runTokenSeq = AtomicLong(0L)
 
     // memoryId -> (conversationId -> 待整理的对话)
     private val pending = mutableMapOf<String, Map<Uuid, PendingMemoryConversation>>()
     private val timers = mutableMapOf<String, Job>()
-    private val activeJobs = mutableMapOf<String, Job>()
+    private val activeRuns = mutableMapOf<String, ActiveRun>()
     private val runLocks = mutableMapOf<String, Mutex>()
     private val graphRunLocks = mutableMapOf<String, Mutex>()
 
@@ -275,12 +279,12 @@ class MemoryConsolidationScheduler(
                 val bucket = synchronized(lock) { pending[item.memoryId].orEmpty() }
                 if (bucket.usesThresholdGate()) {
                     if (bucket.hasReachedAutoThreshold()) {
-                        runAutomatically(item.memoryId)
+                        handedOver = launchRun(item.memoryId, hold)
                     } else {
                         cancelTimer(item.memoryId)
                     }
                 } else if (item.turns >= maxPendingTurns) {
-                    runAutomatically(item.memoryId)
+                    handedOver = launchRun(item.memoryId, hold)
                 } else {
                     restartTimer(item.memoryId, hold)
                     handedOver = true
@@ -325,23 +329,33 @@ class MemoryConsolidationScheduler(
 
     /** 用户手动整理整个记忆库：先处理所有待整理的对话，再把记忆库清理一遍 */
     fun organize(memoryId: String) {
-        // 查数据库要一会儿，先标成进行中，免得这期间连点几下排上好几次整理
-        if (status.value[memoryId]?.running == true) return
-        updateStatus(memoryId) { it.copy(running = true, progressText = null) }
-        cancelTimer(memoryId)
-        val job = scope.launch {
-            var started = false
-            try {
-                // 进程重启后内存里的待整理列表可能是空的，把数据库里的也算上
-                mergePending(memoryId, worker.findPending(memoryId))
-                started = true
-                run(memoryId, manual = true)
-            } finally {
-                // run 自己会收尾，这里只管没走到它的情况
-                if (!started) updateStatus(memoryId) { it.copy(running = false, progressText = null) }
+        var timerToCancel: Job? = null
+        val jobToStart: Job = synchronized(lock) {
+            // 查数据库要一会儿，原子检查并标成进行中，免得这期间连点几下或并发覆盖正在运行的任务
+            if (activeRuns[memoryId]?.job?.isActive == true || status.value[memoryId]?.running == true) return
+            val token = runTokenSeq.incrementAndGet()
+            updateStatus(memoryId) { it.copy(running = true, progressText = null) }
+            timerToCancel = timers.remove(memoryId)
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                var runEntered = false
+                try {
+                    // 进程重启后内存里的待整理列表可能是空的，把数据库里的也算上
+                    mergePending(memoryId, worker.findPending(memoryId))
+                    runEntered = true
+                    run(memoryId, manual = true, token = token)
+                } finally {
+                    // run 自己会收尾，这里只管没走到它的情况
+                    if (!runEntered) {
+                        updateRunStatus(memoryId, token) { it.copy(running = false, progressText = null) }
+                    }
+                }
             }
+            activeRuns[memoryId] = ActiveRun(token = token, job = job)
+            job
         }
-        registerActiveJob(memoryId, job)
+        timerToCancel?.cancel()
+        attachRunCleanup(memoryId, activeRunTokenOf(memoryId, jobToStart), jobToStart)
+        jobToStart.start()
     }
 
     /** 取消指定记忆库的待触发自动做梦定时器（用于手动跳入工坊做梦时避免离页瞬间撞车再插一条自动做梦）。 */
@@ -351,17 +365,21 @@ class MemoryConsolidationScheduler(
 
     /** 主动取消正在进行的记忆整理（避免慢通道或异常长时间占用界面） */
     fun cancel(memoryId: String) {
-        cancelTimer(memoryId)
-        val job = synchronized(lock) { activeJobs.remove(memoryId) }
-        job?.cancel()
-        updateStatus(memoryId) {
-            it.copy(
-                running = false,
-                progressText = null,
-                activeDreamConversationId = null,
-                activeDreamWorkspaceId = null,
-            )
+        val (timer, job) = synchronized(lock) {
+            val t = timers.remove(memoryId)
+            val j = activeRuns.remove(memoryId)?.job
+            updateStatus(memoryId) {
+                it.copy(
+                    running = false,
+                    progressText = null,
+                    activeDreamConversationId = null,
+                    activeDreamWorkspaceId = null,
+                )
+            }
+            t to j
         }
+        timer?.cancel()
+        job?.cancel()
     }
 
     /** 工坊 Agent 显式调用 rp_mark_dream_done 后，立即同步清理内存中的待整理计数，消除残留提示。 */
@@ -387,43 +405,72 @@ class MemoryConsolidationScheduler(
         }
     }
 
-    private fun registerActiveJob(memoryId: String, job: Job) {
-        synchronized(lock) { activeJobs[memoryId] = job }
+    private fun isCurrentRun(memoryId: String, token: Long): Boolean =
+        synchronized(lock) { activeRuns[memoryId]?.token == token }
+
+    private fun activeRunTokenOf(memoryId: String, job: Job): Long =
+        synchronized(lock) { activeRuns[memoryId]?.takeIf { it.job === job }?.token ?: -1L }
+
+    private fun attachRunCleanup(memoryId: String, token: Long, job: Job, hold: AutoCloseable? = null) {
         job.invokeOnCompletion {
-            synchronized(lock) {
-                if (activeJobs[memoryId] === job) activeJobs.remove(memoryId)
+            hold?.close()
+            if (token >= 0L) {
+                synchronized(lock) {
+                    if (activeRuns[memoryId]?.token == token) {
+                        activeRuns.remove(memoryId)
+                    }
+                }
             }
         }
     }
 
     /** 用户手动独立同步关系图谱：只读记忆库与近期对话，物理隔离绝不修改 Markdown 记忆文件 */
     fun syncGraph(memoryId: String) {
-        if (graphStatus.value[memoryId]?.running == true) return
-        updateGraphStatus(memoryId) { it.copy(running = true) }
+        val accepted = synchronized(lock) {
+            if (graphStatus.value[memoryId]?.running == true) {
+                false
+            } else {
+                updateGraphStatus(memoryId) { it.copy(running = true) }
+                true
+            }
+        }
+        if (!accepted) return
         scope.launch {
             val mutex = synchronized(lock) { graphRunLocks.getOrPut(memoryId) { Mutex() } }
-            mutex.withLock {
-                updateGraphStatus(memoryId) { it.copy(running = true) }
-                val hold = keepAlive.acquire()
-                val started = TimeSource.Monotonic.markNow()
-                var run: GraphSyncRun? = null
-                try {
-                    run = (worker.syncGraph(memoryId) ?: GraphSyncRun(
-                        memoryId = memoryId,
-                        finishedAt = System.currentTimeMillis(),
-                    )).copy(duration = started.elapsedNow())
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    run = GraphSyncRun(
-                        memoryId = memoryId,
-                        finishedAt = System.currentTimeMillis(),
-                        duration = started.elapsedNow(),
-                        error = e.message ?: e.toString(),
-                    )
-                } finally {
-                    hold.close()
-                    updateGraphStatus(memoryId) { it.copy(running = false, lastRun = run ?: it.lastRun) }
+            var completedInside = false
+            try {
+                mutex.withLock {
+                    synchronized(lock) { updateGraphStatus(memoryId) { it.copy(running = true) } }
+                    val hold = keepAlive.acquire()
+                    val started = TimeSource.Monotonic.markNow()
+                    var run: GraphSyncRun? = null
+                    try {
+                        run = (worker.syncGraph(memoryId) ?: GraphSyncRun(
+                            memoryId = memoryId,
+                            finishedAt = System.currentTimeMillis(),
+                        )).copy(duration = started.elapsedNow())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        run = GraphSyncRun(
+                            memoryId = memoryId,
+                            finishedAt = System.currentTimeMillis(),
+                            duration = started.elapsedNow(),
+                            error = e.message ?: e.toString(),
+                        )
+                    } finally {
+                        completedInside = true
+                        hold.close()
+                        synchronized(lock) {
+                            updateGraphStatus(memoryId) { it.copy(running = false, lastRun = run ?: it.lastRun) }
+                        }
+                    }
+                }
+            } finally {
+                if (!completedInside) {
+                    synchronized(lock) {
+                        updateGraphStatus(memoryId) { it.copy(running = false) }
+                    }
                 }
             }
         }
@@ -431,53 +478,95 @@ class MemoryConsolidationScheduler(
 
     /** 一键撤回上次图谱同步，恢复到同步前的节点与关系边快照 */
     fun undoLastGraphSync(memoryId: String) {
-        val current = graphStatus.value[memoryId] ?: return
-        if (current.running || current.lastRun?.canUndo != true) return
-        updateGraphStatus(memoryId) { it.copy(running = true) }
+        val accepted = synchronized(lock) {
+            val current = graphStatus.value[memoryId]
+            if (current == null || current.running || current.lastRun?.canUndo != true) {
+                false
+            } else {
+                updateGraphStatus(memoryId) { it.copy(running = true) }
+                true
+            }
+        }
+        if (!accepted) return
         scope.launch {
             val mutex = synchronized(lock) { graphRunLocks.getOrPut(memoryId) { Mutex() } }
-            mutex.withLock {
-                val latestRun = graphStatus.value[memoryId]?.lastRun
-                val targetSnapshot = latestRun?.takeIf { it.canUndo }?.rollbackSnapshot
-                if (targetSnapshot == null) {
-                    updateGraphStatus(memoryId) { it.copy(running = false) }
-                    return@withLock
-                }
-                try {
-                    worker.restoreGraphSnapshot(memoryId, targetSnapshot)
-                    updateGraphStatus(memoryId) {
-                        it.copy(
-                            running = false,
-                            lastRun = latestRun.copy(
-                                finishedAt = System.currentTimeMillis(),
-                                rollbackSnapshot = null,
-                                undone = true,
-                                error = null,
-                            ),
-                        )
+            var completedInside = false
+            try {
+                mutex.withLock {
+                    val latestRun = graphStatus.value[memoryId]?.lastRun
+                    val targetSnapshot = latestRun?.takeIf { it.canUndo }?.rollbackSnapshot
+                    if (targetSnapshot == null) {
+                        completedInside = true
+                        synchronized(lock) { updateGraphStatus(memoryId) { it.copy(running = false) } }
+                        return@withLock
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    updateGraphStatus(memoryId) {
-                        it.copy(
-                            running = false,
-                            lastRun = latestRun.copy(error = e.message ?: e.toString()),
+                    var nextRun: GraphSyncRun = latestRun
+                    try {
+                        worker.restoreGraphSnapshot(memoryId, targetSnapshot)
+                        nextRun = latestRun.copy(
+                            finishedAt = System.currentTimeMillis(),
+                            rollbackSnapshot = null,
+                            undone = true,
+                            error = null,
                         )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        nextRun = latestRun.copy(error = e.message ?: e.toString())
+                    } finally {
+                        completedInside = true
+                        synchronized(lock) {
+                            updateGraphStatus(memoryId) {
+                                it.copy(
+                                    running = false,
+                                    lastRun = nextRun,
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (!completedInside) {
+                    synchronized(lock) {
+                        updateGraphStatus(memoryId) { it.copy(running = false) }
                     }
                 }
             }
         }
     }
 
-    private fun launchRun(memoryId: String) {
-        val job = scope.launch { runAutomatically(memoryId) }
-        registerActiveJob(memoryId, job)
+    private fun launchRun(memoryId: String, hold: AutoCloseable? = null): Boolean {
+        val (token, jobToStart) = synchronized(lock) {
+            if (activeRuns[memoryId]?.job?.isActive == true) return false
+            val nextToken = runTokenSeq.incrementAndGet()
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                runAutomatically(memoryId, token = nextToken)
+            }
+            activeRuns[memoryId] = ActiveRun(token = nextToken, job = job)
+            nextToken to job
+        }
+        attachRunCleanup(memoryId, token, jobToStart, hold)
+        jobToStart.start()
+        return true
     }
 
-    private suspend fun runAutomatically(memoryId: String) {
+    private suspend fun runAutomatically(memoryId: String, token: Long? = null) {
         cancelTimer(memoryId)
-        run(memoryId, manual = false)
+        val selfJob = currentCoroutineContext().job
+        val activeToken: Long
+        if (token != null) {
+            activeToken = token
+        } else {
+            val acquired = synchronized(lock) {
+                if (activeRuns[memoryId]?.job?.isActive == true) null
+                else runTokenSeq.incrementAndGet().also { next ->
+                    activeRuns[memoryId] = ActiveRun(token = next, job = selfJob)
+                }
+            } ?: return
+            attachRunCleanup(memoryId, acquired, selfJob)
+            activeToken = acquired
+        }
+        run(memoryId, manual = false, token = activeToken)
     }
 
     /**
@@ -489,9 +578,9 @@ class MemoryConsolidationScheduler(
     private suspend fun run(
         memoryId: String,
         manual: Boolean,
+        token: Long,
     ): MemoryConsolidationRun? = synchronized(lock) { runLocks.getOrPut(memoryId) { Mutex() } }.withLock {
-        // 所有入口（含 onTurnFinished 达门槛直跑 / restartTimer 超时直跑）统一登记 activeJobs，确保点「停止」100% 生效
-        registerActiveJob(memoryId, currentCoroutineContext().job)
+        if (!isCurrentRun(memoryId, token)) return@withLock null
         // 失败后不自动重试，免得模型一直出错时每次切走应用、离开对话都再调用一遍；
         // 待整理的内容留着，等下一轮对话结束或用户手动触发
         if (!manual && synchronized(lock) { memoryId in failed }) return null
@@ -513,25 +602,29 @@ class MemoryConsolidationScheduler(
                 initialPending = initialPending,
                 initialTurns = initialTurns,
                 initialChars = initialChars,
+                token = token,
             )
         }
 
-        updateStatus(memoryId) { it.copy(running = true, progressText = null) }
-        _dreamEvents.tryEmit(
-            MemoryDreamEvent.Started(
-                memoryId = memoryId,
-                displayName = displayName,
-                pendingTurns = initialTurns,
-                pendingChars = initialChars,
-                automatic = !manual,
+        updateRunStatus(memoryId, token) { it.copy(running = true, progressText = null) }
+        if (isCurrentRun(memoryId, token)) {
+            _dreamEvents.tryEmit(
+                MemoryDreamEvent.Started(
+                    memoryId = memoryId,
+                    displayName = displayName,
+                    pendingTurns = initialTurns,
+                    pendingChars = initialChars,
+                    automatic = !manual,
+                )
             )
-        )
+        }
         var run: MemoryConsolidationRun? = null
         val hold = keepAlive.acquire()
         try {
             var fullReview = manual
             while (true) {
-                val pass = runOnce(memoryId, pendingOf(memoryId, manual).keys, fullReview)
+                val requestedIds = pendingOf(memoryId, manual).keys
+                val pass = runOnce(memoryId, requestedIds, fullReview, token)
                 if (pass != null) run = run?.let { it + pass } ?: pass
                 if (pass?.error != null) break
                 // 有对话可能因为超出长度预算被留到下一次，从数据库里再找一遍
@@ -540,14 +633,18 @@ class MemoryConsolidationScheduler(
                 // 一批没推进任何对话（进度写不进数据库）就停下，否则同一批会一直被交给模型
                 val advanced = pass?.advancedConversations.orEmpty().isNotEmpty()
                 if (!manual || !advanced || pendingOf(memoryId, manual).isEmpty()) {
-                    if (eligibleLeft) restartTimer(memoryId)
+                    if (eligibleLeft && advanced) {
+                        restartTimer(memoryId)
+                    } else if (!advanced && pass != null && (requestedIds.isNotEmpty() || eligibleLeft)) {
+                        synchronized(lock) { failed += memoryId }
+                    }
                     break
                 }
                 fullReview = false
             }
         } finally {
             hold.close()
-            updateStatus(memoryId) {
+            updateRunStatus(memoryId, token) {
                 it.copy(
                     running = false,
                     progressText = null,
@@ -556,15 +653,17 @@ class MemoryConsolidationScheduler(
                     lastRun = run ?: it.lastRun,
                 )
             }
-            run?.let { completed ->
-                _dreamEvents.tryEmit(
-                    MemoryDreamEvent.Finished(
-                        memoryId = memoryId,
-                        displayName = displayName,
-                        run = completed,
-                        automatic = !manual,
+            if (isCurrentRun(memoryId, token)) {
+                run?.let { completed ->
+                    _dreamEvents.tryEmit(
+                        MemoryDreamEvent.Finished(
+                            memoryId = memoryId,
+                            displayName = displayName,
+                            run = completed,
+                            automatic = !manual,
+                        )
                     )
-                )
+                }
             }
         }
         run
@@ -578,6 +677,7 @@ class MemoryConsolidationScheduler(
         initialPending: Map<Uuid, PendingMemoryConversation>,
         initialTurns: Int,
         initialChars: Int,
+        token: Long,
     ): MemoryConsolidationRun? {
         val started = TimeSource.Monotonic.markNow()
         val pendingIds = initialPending.keys.toSet()
@@ -586,7 +686,7 @@ class MemoryConsolidationScheduler(
         var activeWsId: String? = null
         var completedRun: MemoryConsolidationRun? = null
 
-        updateStatus(memoryId) {
+        updateRunStatus(memoryId, token) {
             it.copy(
                 running = true,
                 progressText = null,
@@ -604,9 +704,10 @@ class MemoryConsolidationScheduler(
                     pendingChars = initialChars,
                     manual = false,
                     onThreadReady = { convId, wsId ->
+                        if (!isCurrentRun(memoryId, token)) return@runDreamInWorkshop
                         activeConvId = convId
                         activeWsId = wsId
-                        updateStatus(memoryId) {
+                        updateRunStatus(memoryId, token) {
                             it.copy(
                                 activeDreamConversationId = convId,
                                 activeDreamWorkspaceId = wsId,
@@ -614,7 +715,7 @@ class MemoryConsolidationScheduler(
                                 lastDreamWorkspaceId = wsId,
                             )
                         }
-                        if (!startedEmitted) {
+                        if (!startedEmitted && isCurrentRun(memoryId, token)) {
                             startedEmitted = true
                             _dreamEvents.tryEmit(
                                 MemoryDreamEvent.Started(
@@ -630,7 +731,7 @@ class MemoryConsolidationScheduler(
                         }
                     },
                     onProgress = { progress ->
-                        updateStatus(memoryId) { current ->
+                        updateRunStatus(memoryId, token) { current ->
                             if (current.running) current.copy(progressText = progress) else current
                         }
                     },
@@ -667,13 +768,17 @@ class MemoryConsolidationScheduler(
                     failed += memoryId
                     pending[memoryId].orEmpty()
                 } else {
-                    failed -= memoryId
-                    val cleared = pending[memoryId].orEmpty() - (result.advancedConversations.ifEmpty { pendingIds })
+                    if (result.advancedConversations.isEmpty() && pendingIds.isNotEmpty()) {
+                        failed += memoryId
+                    } else {
+                        failed -= memoryId
+                    }
+                    val cleared = pending[memoryId].orEmpty() - result.advancedConversations
                     pending[memoryId] = cleared
                     cleared
                 }
             }
-            updateStatus(memoryId) {
+            updateRunStatus(memoryId, token) {
                 it.copy(
                     pendingTurns = remaining.values.sumOf { item -> item.turns },
                     pendingChars = remaining.values.sumOf { item -> item.chars },
@@ -687,7 +792,7 @@ class MemoryConsolidationScheduler(
             }
         } finally {
             hold.close()
-            updateStatus(memoryId) {
+            updateRunStatus(memoryId, token) {
                 it.copy(
                     running = false,
                     progressText = null,
@@ -696,17 +801,19 @@ class MemoryConsolidationScheduler(
                     lastRun = completedRun ?: it.lastRun,
                 )
             }
-            completedRun?.let { run ->
-                _dreamEvents.tryEmit(
-                    MemoryDreamEvent.Finished(
-                        memoryId = memoryId,
-                        displayName = displayName,
-                        run = run,
-                        automatic = true,
-                        conversationId = run.dreamConversationId,
-                        workspaceId = run.dreamWorkspaceId,
+            if (isCurrentRun(memoryId, token)) {
+                completedRun?.let { run ->
+                    _dreamEvents.tryEmit(
+                        MemoryDreamEvent.Finished(
+                            memoryId = memoryId,
+                            displayName = displayName,
+                            run = run,
+                            automatic = true,
+                            conversationId = run.dreamConversationId,
+                            workspaceId = run.dreamWorkspaceId,
+                        )
                     )
-                )
+                }
             }
         }
         return completedRun
@@ -717,11 +824,12 @@ class MemoryConsolidationScheduler(
         memoryId: String,
         ids: Set<Uuid>,
         fullReview: Boolean,
+        token: Long,
     ): MemoryConsolidationRun? {
         val started = TimeSource.Monotonic.markNow()
         val result = try {
             worker.consolidate(memoryId, ids, fullReview) { progress ->
-                updateStatus(memoryId) { current ->
+                updateRunStatus(memoryId, token) { current ->
                     if (current.running) current.copy(progressText = progress) else current
                 }
             }
@@ -779,8 +887,19 @@ class MemoryConsolidationScheduler(
      */
     private fun mergePending(memoryId: String, items: List<PendingMemoryConversation>): Boolean {
         val conversations = synchronized(lock) {
-            (pending[memoryId].orEmpty() + items.associateBy { it.conversationId })
-                .also { pending[memoryId] = it }
+            val current = pending[memoryId].orEmpty().toMutableMap()
+            for (incoming in items) {
+                val existing = current[incoming.conversationId]
+                current[incoming.conversationId] = if (existing == null) {
+                    incoming
+                } else {
+                    incoming.copy(
+                        turns = maxOf(existing.turns, incoming.turns),
+                        chars = maxOf(existing.chars, incoming.chars),
+                    )
+                }
+            }
+            current.toMap().also { pending[memoryId] = it }
         }
         updateStatus(memoryId) {
             it.copy(
@@ -808,6 +927,18 @@ class MemoryConsolidationScheduler(
 
     private fun Map<Uuid, PendingMemoryConversation>.isAutoTriggerEligible(): Boolean =
         hasAutomatic() && (!usesThresholdGate() || hasReachedAutoThreshold())
+
+    private fun updateRunStatus(
+        memoryId: String,
+        token: Long,
+        transform: (MemoryConsolidationStatus) -> MemoryConsolidationStatus,
+    ) {
+        synchronized(lock) {
+            if (activeRuns[memoryId]?.token == token) {
+                updateStatus(memoryId, transform)
+            }
+        }
+    }
 
     private fun updateStatus(memoryId: String, transform: (MemoryConsolidationStatus) -> MemoryConsolidationStatus) {
         status.update { it + (memoryId to transform(it[memoryId] ?: MemoryConsolidationStatus())) }

@@ -33,6 +33,7 @@ import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.TimeSource
 import kotlin.uuid.Uuid
@@ -60,8 +61,11 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         val title: String,
         val order: Int,
         val text: String,
+        val dedupeId: String? = null,
     ) {
         val embedText: String get() = "[$path ($title)]\n$text"
+        val uniqueKey: String
+            get() = if (dedupeId != null) "$namespace\n$dedupeId\n$order" else "$namespace\n$path\n$order"
     }
 
     data class TurnRecallTiming(
@@ -77,11 +81,30 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         val prompt: String,
     )
 
-    private val frozenTurnRecall = ConcurrentHashMap<String, FrozenMemoryRecall>()
-    private val lastTurnTimings = ConcurrentHashMap<String, TurnRecallTiming>()
+    private data class OverflowChunkCacheKey(
+        val conversationId: String,
+        val overflowCount: Int,
+        val firstOverflowId: Uuid?,
+        val lastOverflowId: Uuid?,
+        val assistantName: String,
+        val maxSectionChars: Int,
+    )
+
+    private fun <K, V> newLruMap(capacity: Int): MutableMap<K, V> =
+        object : LinkedHashMap<K, V>(capacity, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>): Boolean =
+                size > capacity
+        }
+
+    private val frozenTurnRecall: MutableMap<String, FrozenMemoryRecall> = newLruMap(MAX_FROZEN_TURNS)
+    private val lastTurnTimings: MutableMap<String, TurnRecallTiming> = newLruMap(MAX_FROZEN_TURNS)
+    private val overflowChunkCache: MutableMap<OverflowChunkCacheKey, List<RecallChunk>> =
+        newLruMap(MAX_OVERFLOW_CHUNK_CACHE)
 
     fun clearTurnTiming(conversationId: Uuid?) {
-        conversationId?.toString()?.let { lastTurnTimings.remove(it) }
+        conversationId?.toString()?.let { key ->
+            synchronized(lastTurnTimings) { lastTurnTimings.remove(key) }
+        }
     }
 
     /**
@@ -91,11 +114,14 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
      */
     fun clearFrozenRecall(conversationId: Uuid?) {
         val convSuffix = ":${conversationId ?: "no-conversation"}"
-        frozenTurnRecall.keys.removeIf { it.endsWith(convSuffix) }
+        synchronized(frozenTurnRecall) {
+            frozenTurnRecall.keys.removeIf { it.endsWith(convSuffix) }
+        }
     }
 
     fun clearAllFrozenRecalls() {
-        frozenTurnRecall.clear()
+        synchronized(frozenTurnRecall) { frozenTurnRecall.clear() }
+        synchronized(overflowChunkCache) { overflowChunkCache.clear() }
         resetFailureCooldowns()
     }
 
@@ -107,9 +133,10 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
 
     fun consumeTurnTiming(conversationId: Uuid?): TurnRecallTiming? {
         val key = conversationId?.toString() ?: return null
-        return lastTurnTimings.remove(key)
+        return synchronized(lastTurnTimings) { lastTurnTimings.remove(key) }
     }
     private const val MAX_FROZEN_TURNS = 64
+    private const val MAX_OVERFLOW_CHUNK_CACHE = 16
     private const val EMBED_BATCH_SIZE = 64
     private const val EMBED_FAILURE_TTL_MS = 60_000L
     private const val DECISION_FAILURE_TTL_MS = 60_000L
@@ -127,7 +154,12 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
     private const val STRATIFIED_DIALOG_QUOTA = 12
     private const val COARSE_EMBED_FLOOR = 0.12f
     private const val COARSE_LEXICAL_FLOOR = 0.04f
+    private const val LEXICAL_FALLBACK_MIN_SCORE = 0.08f
     private const val DECISION_MIN_SCORE = 1.5
+    private val DIGITS_REGEX = Regex("\\d+")
+    private val NONE_WORD_REGEX = Regex("\\bNONE\\b", RegexOption.IGNORE_CASE)
+    private val MARKDOWN_H2_SPLIT_REGEX = Regex("(?m)^(?=##\\s)")
+    private val BLANK_LINE_SPLIT_REGEX = Regex("\\n\\s*\\n+")
     private const val MAX_CONTEXT_CHARS_FOR_DECISION = 6000
     private const val MAX_CHUNK_CHARS_FOR_DECISION = 2400
     private const val MIN_DECISION_CONTEXT_MESSAGES = 6
@@ -221,9 +253,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         val lastUserMsgId = lastUserMsg?.id?.toString()
         val lastUserTextHash = lastUserMsg?.toText()?.hashCode() ?: 0
         val memoryHash = candidateFiles.fold(1) { acc, f -> 31 * acc + f.version.hashCode() }
-        val graphHash = graphSnapshot.nodes.size * 31 +
-            graphSnapshot.edges.size * 17 +
-            (graphSnapshot.edges.maxOfOrNull { it.updatedAt } ?: graphSnapshot.nodes.maxOfOrNull { it.updatedAt } ?: 0L).hashCode()
+        val graphHash = computeGraphHash(graphSnapshot)
         val overflowHash = overflowMessages.size * 31 + (overflowMessages.lastOrNull()?.id?.hashCode() ?: 0)
         val configHash = (((ctx.settings.vectorStorageModelId?.hashCode() ?: 0) * 31 +
             (ctx.settings.vectorDecisionModelId?.hashCode() ?: 0)) * 31 +
@@ -232,8 +262,10 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         val stateHash = (((memoryHash * 31 + graphHash) * 31 + overflowHash) * 31 + configHash) * 31 + lastUserTextHash
 
         val recalledPrompt = if (lastUserMsgId != null) {
-            val frozen = frozenTurnRecall[turnKey]?.takeIf {
-                it.lastUserMsgId == lastUserMsgId && it.stateHash == stateHash
+            val frozen = synchronized(frozenTurnRecall) {
+                frozenTurnRecall[turnKey]?.takeIf {
+                    it.lastUserMsgId == lastUserMsgId && it.stateHash == stateHash
+                }
             }
             if (frozen != null) {
                 frozen.prompt
@@ -246,8 +278,9 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                     graphSnapshot = graphSnapshot,
                     overflowMessages = overflowMessages,
                 )
-                if (frozenTurnRecall.size >= MAX_FROZEN_TURNS) frozenTurnRecall.clear()
-                frozenTurnRecall[turnKey] = FrozenMemoryRecall(lastUserMsgId, stateHash, resolved)
+                synchronized(frozenTurnRecall) {
+                    frozenTurnRecall[turnKey] = FrozenMemoryRecall(lastUserMsgId, stateHash, resolved)
+                }
                 resolved
             }
         } else {
@@ -294,12 +327,23 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 .trim()
             if (query.isBlank()) return@withContext ""
 
-            val graphChunks = chunkMatchedGraph(graphSnapshot, query)
-            val allGraphChunks = chunkAllGraphNodes(graphSnapshot)
+            val assistantName = ctx.assistant.name.ifBlank { "角色" }
+            val graphChunksByNodeId = chunkAllGraphNodesById(graphSnapshot)
+            val graphChunks = chunkMatchedGraph(
+                snapshot = graphSnapshot,
+                query = query,
+                preformattedChunksByNodeId = graphChunksByNodeId,
+            )
             val chunks = buildList {
                 addAll(chunkMemoryFiles(files))
-                addAll(chunkOverflowDialogue(overflowMessages, ctx.assistant.name.ifBlank { "角色" }))
-                addAll(allGraphChunks)
+                addAll(
+                    chunkOverflowDialogueCached(
+                        conversationId = ctx.conversationId?.toString(),
+                        overflowMessages = overflowMessages,
+                        assistantName = assistantName,
+                    )
+                )
+                addAll(graphChunksByNodeId.values)
             }
             if (chunks.isEmpty() && graphChunks.isEmpty()) return@withContext ""
 
@@ -323,12 +367,19 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                         query = query,
                         chunks = chunks,
                     )
-                    embeddingTimeMs = embedMark.elapsedNow().inWholeMilliseconds.coerceAtLeast(1L)
+                    if (result != null) {
+                        embeddingTimeMs = embedMark.elapsedNow().inWholeMilliseconds.coerceAtLeast(1L)
+                    }
                     result
                 } else {
                     null
                 }
 
+                val lexicalScores = if (scoredEmbed == null) {
+                    scoreByLexical(query, chunks, minScore = COARSE_LEXICAL_FLOOR)
+                } else {
+                    null
+                }
                 val baseFallbackHits = if (scoredEmbed != null) {
                     scoredEmbed
                         .asSequence()
@@ -338,10 +389,10 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                         .map { it.first }
                         .toList()
                 } else {
-                    recallByLexical(query, chunks)
+                    selectLexicalFallback(lexicalScores.orEmpty())
                 }
                 val fallbackHits = (graphChunks.take(MAX_FALLBACK_GRAPH_CHUNKS) + baseFallbackHits)
-                    .distinctBy { "${it.namespace}\n${it.path}\n${it.order}" }
+                    .distinctBy { it.uniqueKey }
                     .take(MAX_RECALLED_CHUNKS)
                     .sortedWith(compareBy({ it.path }, { it.order }))
 
@@ -352,6 +403,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                         scoredEmbed = scoredEmbed,
                         threshold = settings.vectorStorageThreshold,
                         priorityChunks = graphChunks,
+                        precomputedLexicalScores = lexicalScores,
                     )
                     if (coarsePool.isEmpty()) {
                         emptyList()
@@ -360,7 +412,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                         didUpdateStatus = true
                         val decisionContext = formatDecisionContext(
                             recentMessages = decisionMessages,
-                            assistantName = ctx.assistant.name.ifBlank { "角色" },
+                            assistantName = assistantName,
                         )
                         val decisionMark = TimeSource.Monotonic.markNow()
                         val reranked = rerankWithDecisionModel(
@@ -384,8 +436,9 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 )
                 if (timing.hasAny) {
                     ctx.conversationId?.toString()?.let { convKey ->
-                        if (lastTurnTimings.size >= MAX_FROZEN_TURNS) lastTurnTimings.clear()
-                        lastTurnTimings[convKey] = timing
+                        synchronized(lastTurnTimings) {
+                            lastTurnTimings[convKey] = timing
+                        }
                     }
                 }
 
@@ -421,6 +474,16 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         }
     }
 
+    internal fun computeGraphHash(snapshot: MemoryGraphSnapshot): Int {
+        val latestUpdatedAt = maxOf(
+            snapshot.edges.maxOfOrNull { it.updatedAt } ?: 0L,
+            snapshot.nodes.maxOfOrNull { it.updatedAt } ?: 0L,
+        )
+        return snapshot.nodes.size * 31 +
+            snapshot.edges.size * 17 +
+            latestUpdatedAt.hashCode()
+    }
+
     private suspend fun scoreByEmbedding(
         context: Context,
         providerSetting: ProviderSetting,
@@ -429,13 +492,8 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         chunks: List<RecallChunk>,
     ): List<Pair<RecallChunk, Float>>? {
         val providerHandler = providerManager.getProviderByType(providerSetting)
-        val vectorsByKey = chunks.associate { chunk ->
-            val key = cacheKey(model.id, chunk.namespace, chunk.embedText)
-            key to VectorStoreCache.get(context, key)
-        }.toMutableMap()
 
-        val uncached = chunks.filter { vectorsByKey[cacheKey(model.id, it.namespace, it.embedText)] == null }
-
+        // 先请求 query 向量，失败则直接短路，避免白读磁盘缓存
         val queryVector = try {
             providerHandler.generateEmbedding(
                 providerSetting = providerSetting,
@@ -453,6 +511,23 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
             null
         } ?: return null
 
+        val keyedChunks = chunks.map { chunk ->
+            chunk to cacheKey(model.id, chunk.namespace, chunk.embedText)
+        }
+        val vectorsByKey = HashMap<String, FloatArray>(keyedChunks.size)
+        val uncached = mutableListOf<Pair<RecallChunk, String>>()
+        val uncachedSeen = HashSet<String>()
+        for (pair in keyedChunks) {
+            val key = pair.second
+            if (vectorsByKey[key] != null) continue
+            val cached = VectorStoreCache.get(context, key)
+            if (cached != null) {
+                vectorsByKey[key] = cached
+            } else if (uncachedSeen.add(key)) {
+                uncached.add(pair)
+            }
+        }
+
         var anyBatchEmbedded = false
         if (uncached.isNotEmpty() && !isEmbedInCooldown(model.id)) {
             for (batch in uncached.chunked(EMBED_BATCH_SIZE)) {
@@ -462,15 +537,14 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                         providerSetting = providerSetting,
                         params = EmbeddingGenerationParams(
                             model = model,
-                            input = batch.map { it.embedText },
+                            input = batch.map { (chunk, _) -> chunk.embedText },
                             taskType = EmbeddingTaskType.RETRIEVAL_DOCUMENT,
-                            titles = batch.map { "${it.title} (${it.path})" },
+                            titles = batch.map { (chunk, _) -> "${chunk.title} (${chunk.path})" },
                         ),
                     )
-                    batch.forEachIndexed { index, chunk ->
+                    batch.forEachIndexed { index, (_, key) ->
                         result.embeddings.getOrNull(index)?.let { vec ->
                             val floatArr = vec.toFloatArray()
-                            val key = cacheKey(model.id, chunk.namespace, chunk.embedText)
                             VectorStoreCache.put(context, key, floatArr)
                             vectorsByKey[key] = floatArr
                             anyBatchEmbedded = true
@@ -486,12 +560,12 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
             }
         }
 
-        val scored = chunks.mapNotNull { chunk ->
-            val vec = vectorsByKey[cacheKey(model.id, chunk.namespace, chunk.embedText)] ?: return@mapNotNull null
+        val scored = keyedChunks.mapNotNull { (chunk, key) ->
+            val vec = vectorsByKey[key] ?: return@mapNotNull null
             chunk to VectorStoreCache.cosineSimilarity(queryVector, vec)
         }
-        // 当存在未缓存切片、批量嵌入全失败且没有任何可用候选向量分数时，返回 null 让上层降级走词法兜底
-        if (uncached.isNotEmpty() && !anyBatchEmbedded && scored.isEmpty()) {
+        // 当存在未缓存切片、批量嵌入全失败且无可用候选向量或未缓存切片占多数时，返回 null 让上层降级走词法兜底
+        if (uncached.isNotEmpty() && !anyBatchEmbedded && (scored.isEmpty() || uncached.size > scored.size)) {
             return null
         }
         return scored
@@ -500,6 +574,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
     internal fun chunkMatchedGraph(
         snapshot: MemoryGraphSnapshot,
         query: String,
+        preformattedChunksByNodeId: Map<String, RecallChunk>? = null,
     ): List<RecallChunk> {
         if (snapshot.nodes.isEmpty()) return emptyList()
         val normalizedQuery = MemoryGraphSnapshot.normalizeGraphName(query)
@@ -544,17 +619,26 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         if (matched.isEmpty()) return emptyList()
 
         return matched.mapNotNull { (node, _, _, _) ->
-            formatGraphNodeChunk(snapshot, node)
+            if (preformattedChunksByNodeId != null) {
+                preformattedChunksByNodeId[node.id]
+            } else {
+                formatGraphNodeChunk(snapshot, node)
+            }
+        }
+    }
+
+    internal fun chunkAllGraphNodesById(snapshot: MemoryGraphSnapshot): Map<String, RecallChunk> {
+        if (snapshot.nodes.isEmpty()) return emptyMap()
+        return buildMap(snapshot.nodes.size) {
+            for (node in snapshot.nodes) {
+                formatGraphNodeChunk(snapshot, node)?.let { put(node.id, it) }
+            }
         }
     }
 
     /** 将全部有效图谱节点切片，参与向量语义检索与词法兜底（即使对话未直呼实体名/别名也能按语义召回） */
-    internal fun chunkAllGraphNodes(snapshot: MemoryGraphSnapshot): List<RecallChunk> {
-        if (snapshot.nodes.isEmpty()) return emptyList()
-        return snapshot.nodes.mapNotNull { node ->
-            formatGraphNodeChunk(snapshot, node)
-        }
-    }
+    internal fun chunkAllGraphNodes(snapshot: MemoryGraphSnapshot): List<RecallChunk> =
+        chunkAllGraphNodesById(snapshot).values.toList()
 
     private fun formatGraphNodeChunk(
         snapshot: MemoryGraphSnapshot,
@@ -617,6 +701,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
                 title = "关系图谱·${node.name}",
                 order = 0,
                 text = text,
+                dedupeId = node.id,
             )
         }
     }
@@ -627,6 +712,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         scoredEmbed: List<Pair<RecallChunk, Float>>?,
         threshold: Float,
         priorityChunks: List<RecallChunk> = emptyList(),
+        precomputedLexicalScores: List<Pair<RecallChunk, Float>>? = null,
     ): List<RecallChunk> {
         val embedFloor = minOf(threshold, COARSE_EMBED_FLOOR)
         val sortedEmbed = scoredEmbed.orEmpty()
@@ -635,7 +721,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
             .sortedByDescending { it.second }
             .map { it.first }
             .toList()
-        val lexicalRanked = scoreByLexical(query, chunks, minScore = COARSE_LEXICAL_FLOOR)
+        val lexicalRanked = (precomputedLexicalScores ?: scoreByLexical(query, chunks, minScore = COARSE_LEXICAL_FLOOR))
             .map { it.first }
         val lexicalTop = lexicalRanked.take(
             if (scoredEmbed == null) MAX_DECISION_CANDIDATES else MAX_LEXICAL_CANDIDATES
@@ -645,7 +731,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
             val seen = HashSet<String>()
             fun addUnique(chunk: RecallChunk): Boolean {
                 if (size >= MAX_DECISION_CANDIDATES) return false
-                val key = "${chunk.namespace}\n${chunk.path}\n${chunk.order}"
+                val key = chunk.uniqueKey
                 return if (seen.add(key)) {
                     add(chunk)
                     true
@@ -818,14 +904,14 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
     ): List<Int>? {
         val trimmed = reply.trim()
         if (trimmed.isEmpty()) return null
-        val numbers = Regex("\\d+").findAll(trimmed)
+        val numbers = DIGITS_REGEX.findAll(trimmed)
             .mapNotNull { it.value.toIntOrNull() }
             .filter { it in 0 until candidateCount }
             .distinct()
             .take(limit)
             .toList()
         if (numbers.isNotEmpty()) return numbers
-        if (Regex("\\bNONE\\b", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) {
+        if (NONE_WORD_REGEX.containsMatchIn(trimmed)) {
             return emptyList()
         }
         return null
@@ -844,7 +930,12 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
     }
 
     internal fun recallByLexical(query: String, chunks: List<RecallChunk>): List<RecallChunk> =
-        scoreByLexical(query, chunks, minScore = 0.08f)
+        selectLexicalFallback(scoreByLexical(query, chunks, minScore = LEXICAL_FALLBACK_MIN_SCORE))
+
+    private fun selectLexicalFallback(scored: List<Pair<RecallChunk, Float>>): List<RecallChunk> =
+        scored
+            .asSequence()
+            .filter { it.second >= LEXICAL_FALLBACK_MIN_SCORE }
             .take(MAX_LEXICAL_CHUNKS)
             .map { it.first }
             .sortedWith(compareBy({ it.path }, { it.order }))
@@ -911,6 +1002,31 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         flushLatin()
         flushCjk()
         return tokens
+    }
+
+    internal fun chunkOverflowDialogueCached(
+        conversationId: String?,
+        overflowMessages: List<UIMessage>,
+        assistantName: String,
+    ): List<RecallChunk> {
+        if (overflowMessages.isEmpty()) return emptyList()
+        if (conversationId == null) return chunkOverflowDialogue(overflowMessages, assistantName)
+        val key = OverflowChunkCacheKey(
+            conversationId = conversationId,
+            overflowCount = overflowMessages.size,
+            firstOverflowId = overflowMessages.firstOrNull()?.id,
+            lastOverflowId = overflowMessages.lastOrNull()?.id,
+            assistantName = assistantName,
+            maxSectionChars = MAX_SECTION_CHARS,
+        )
+        synchronized(overflowChunkCache) {
+            overflowChunkCache[key]?.let { return it }
+        }
+        val computed = chunkOverflowDialogue(overflowMessages, assistantName)
+        synchronized(overflowChunkCache) {
+            overflowChunkCache[key] = computed
+        }
+        return computed
     }
 
     internal fun chunkOverflowDialogue(
@@ -981,7 +1097,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         for (file in files) {
             val body = file.editableBody.trim()
             if (body.isEmpty()) continue
-            val sections = body.split(Regex("(?m)^(?=##\\s)"))
+            val sections = body.split(MARKDOWN_H2_SPLIT_REGEX)
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
             val rawPieces = mutableListOf<String>()
@@ -1047,7 +1163,7 @@ object MemoryVectorTailTransformer : InputMessageTransformer, KoinComponent {
         if (text.length <= maxChars) return listOf(text)
         val parts = mutableListOf<String>()
         val current = StringBuilder()
-        val paragraphs = text.split(Regex("\\n\\s*\\n+"))
+        val paragraphs = text.split(BLANK_LINE_SPLIT_REGEX)
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 

@@ -216,6 +216,11 @@ class ConversationSession(
     var submittingMessage: QueuedMessage? = null
         internal set
 
+    // 当前正在执行的排队消息 ID：取消等待时仅在目标回合仍在执行才停止生成，避免误杀其他回合
+    @Volatile
+    var activeQueuedMessageId: Uuid? = null
+        internal set
+
     // 原子引用计数
     private val refCount = AtomicInteger(0)
 

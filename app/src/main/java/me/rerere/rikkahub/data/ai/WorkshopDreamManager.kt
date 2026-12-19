@@ -6,7 +6,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.tools.dialogueMessages
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.dao.MemoryConsolidationDAO
 import me.rerere.rikkahub.data.db.entity.MemoryConsolidationEntity
@@ -54,21 +57,19 @@ class WorkshopDreamThreadStore(
     fun observe(memoryId: String) = threadsFlow.map { it[memoryId] }
 
     fun set(memoryId: String, ref: DreamThreadRef) {
-        val snapshot = synchronized(lock) {
+        synchronized(lock) {
             entries[memoryId] = ref
             prefs?.edit()?.putString(memoryId, encodeRef(ref))?.apply()
-            entries.toMap()
+            _threadsFlow.value = entries.toMap()
         }
-        _threadsFlow.value = snapshot
     }
 
     fun clear(memoryId: String) {
-        val snapshot = synchronized(lock) {
+        synchronized(lock) {
             entries.remove(memoryId)
             prefs?.edit()?.remove(memoryId)?.apply()
-            entries.toMap()
+            _threadsFlow.value = entries.toMap()
         }
-        _threadsFlow.value = snapshot
     }
 
     companion object {
@@ -139,6 +140,8 @@ class WorkshopDreamCoordinator(
     private val lazyChatService: Lazy<ChatService>,
 ) : WorkshopDreamRunner {
 
+    private val resolveMutex = Mutex()
+
     fun observeThread(memoryId: String) = threadStore.observe(memoryId)
 
     /** 检查该记忆库当前绑定的工坊做梦对话是否仍然存在（内存优先、Room 兜底，避免刚新建尚未落库被误清）。 */
@@ -161,7 +164,7 @@ class WorkshopDreamCoordinator(
     suspend fun resolveOrCreateThread(
         assistant: Assistant,
         forceNew: Boolean = false,
-    ): DreamThreadRef {
+    ): DreamThreadRef = resolveMutex.withLock {
         val memoryId = assistant.memoryId
         val targetWorkspaceId = workspaceRepository.resolveWorkspaceForAssistant(assistant).id
         if (!forceNew) {
@@ -169,8 +172,8 @@ class WorkshopDreamCoordinator(
             if (saved != null && saved.workspaceId == targetWorkspaceId) {
                 val existing = lazyChatService.value.getConversation(saved.conversationId)
                     ?: conversationRepository.getConversationById(saved.conversationId)
-                if (existing != null && existing.isWorkspaceChat) {
-                    return saved
+                if (existing != null && existing.isWorkspaceChat && existing.workspaceId == saved.workspaceId) {
+                    return@withLock saved
                 }
             }
         }
@@ -179,7 +182,7 @@ class WorkshopDreamCoordinator(
             workspaceId = targetWorkspaceId,
         )
         threadStore.set(memoryId, created)
-        return created
+        created
     }
 
     /**
@@ -255,13 +258,13 @@ class WorkshopDreamCoordinator(
             if (conv.isWorkspaceChat) continue
             val existingAt = consolidationDAO.getConsolidatedAt(convId.toString()) ?: 0L
             val computed = pendingMemoryTurns(
-                messages = conv.currentMessages,
+                messages = conv.dialogueMessages(),
                 updatedAt = conv.updateAt.toEpochMilli(),
                 consolidatedAt = existingAt,
-            ).consolidatedThrough
-            val cutoff = computed ?: conv.updateAt.toEpochMilli()
-            if (cutoff > existingAt) {
-                cutoffByConvId[convId] = cutoff
+                maxTurns = Int.MAX_VALUE,
+            ).consolidatedThrough ?: continue
+            if (computed > existingAt) {
+                cutoffByConvId[convId] = computed
             }
         }
 
@@ -283,12 +286,14 @@ class WorkshopDreamCoordinator(
         )
 
         // 若 Agent 本轮正常完成但漏调 rp_mark_dream_done，按启动前快照水位线补推游标（外键容错，绝不误吞期间新消息）
+        // 若 reply 为空或空白，仅确认已由工具推进过的游标，绝不盲推
         val advanced = mutableSetOf<Uuid>()
+        val shouldBackfill = !reply.isNullOrBlank()
         for ((convId, cutoff) in cutoffByConvId) {
             val latest = runCatching { consolidationDAO.getConsolidatedAt(convId.toString()) }.getOrNull() ?: 0L
             if (latest >= cutoff) {
                 advanced += convId
-            } else {
+            } else if (shouldBackfill) {
                 val ok = runCatching {
                     consolidationDAO.upsert(MemoryConsolidationEntity(convId.toString(), cutoff))
                 }.isSuccess

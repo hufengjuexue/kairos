@@ -13,6 +13,10 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
@@ -34,12 +38,13 @@ enum class GoogleQuotaBucket(
     GEMINI_3_6("3.6", "3.6 Flash", 20),
     GEMINI_3_8("3.8", "3.8 Flash", 20),
     GEMINI_4_HYDROGEN("H4", "Hydrogen", 20),
+    GEMINI_HELIUM("He", "Helium", 20),
     EMBEDDING("Emb", "Embedding", 1000),
     DECISION("Dec", "Decision", 10000),
     ;
 
     companion object {
-        val CHAT_RP_BUCKETS = listOf(GEMINI_3_6, GEMINI_3_8, GEMINI_4_HYDROGEN, GEMINI_3_5_LITE)
+        val CHAT_RP_BUCKETS = listOf(GEMINI_3_6, GEMINI_3_8, GEMINI_4_HYDROGEN, GEMINI_HELIUM, GEMINI_3_5_LITE)
     }
 }
 
@@ -56,6 +61,7 @@ data class GoogleBucketUsage(
     val cooldownUntilMs: Long = 0L,
 )
 
+const val GOOGLE_MODEL_HELIUM = "gemini-helium"
 const val GOOGLE_MODEL_HYDROGEN = "gemini-4-hydrogen"
 const val GOOGLE_MODEL_3_8_FLASH = "gemini-3.8-flash"
 const val GOOGLE_MODEL_3_6_FLASH = "gemini-3.6-flash"
@@ -120,6 +126,7 @@ fun classifyGoogleModelBucket(modelId: String): GoogleQuotaBucket? {
     return when {
         "decision" in m -> GoogleQuotaBucket.DECISION
         "embed" in m -> GoogleQuotaBucket.EMBEDDING
+        "helium" in m -> GoogleQuotaBucket.GEMINI_HELIUM
         "hydrogen" in m -> GoogleQuotaBucket.GEMINI_4_HYDROGEN
         "3.8" in m || "3-8" in m -> GoogleQuotaBucket.GEMINI_3_8
         "3.6" in m || "3-6" in m -> GoogleQuotaBucket.GEMINI_3_6
@@ -160,6 +167,15 @@ interface KeyRoulette {
         KeyCooldownTracker.reportGoogleError(key, statusCode, retryAfterHeader, responseBody, modelId)
     }
 
+    /** 汇报客户端网络抖动/首包超时/中途卡死：采用 15s 短冷却，不按服务端 5xx 退避 60/120/180s */
+    fun reportGoogleNetworkError(
+        key: String,
+        reason: String? = null,
+        modelId: String? = null,
+    ) {
+        KeyCooldownTracker.reportGoogleNetworkError(key, reason, modelId)
+    }
+
     /** 汇报单次请求成功，立即解除该 key(+model) 冷却，并在提供 modelId 时累计今日官方用量次数 */
     fun reportSuccess(key: String) {}
 
@@ -173,8 +189,8 @@ interface KeyRoulette {
 
     /**
      * 按 Google 号池统一调度规则生成当前可用的 `(apiKey, modelId)` 候选优先级列表。
-     * 主力 3 桶（Hydrogen / 3.8 / 3.6）遵循：同 Key 强→弱、1 分钟短冷用前 2 把 Key 的 3.5fl 兜底、
-     * 3 桶全 RPD 耗尽跳过该 Key 切下一把 Key、全部 Key 3 桶耗尽才统一落入前 2 把 Key 的 3.5fl。
+     * 主力 4 桶（Helium / Hydrogen / 3.8 / 3.6）遵循：跨 Key 轮询强→弱、1 分钟短冷用前 2 把 Key 的 3.5fl 兜底、
+     * 4 桶全 RPD 耗尽跳过该 Key 切下一把 Key、全部 Key 主力桶耗尽才统一落入前 2 把 Key 的 3.5fl。
      */
     fun planGoogleCandidates(
         keys: String,
@@ -257,6 +273,8 @@ private data class PersistedDailyUsage(
 
 private const val COOLDOWN_CACHE_FILE = "key_cooldowns_v2.json"
 private const val DAILY_USAGE_CACHE_FILE = "key_daily_usage_v1.json"
+private const val PERSIST_DEBOUNCE_MS = 250L
+internal const val GOOGLE_CLIENT_NETWORK_COOLDOWN_MS = 15_000L
 
 internal object KeyCooldownTracker {
     // 键格式: key 级误差用 "apiKey"，模型级 429 用 "apiKey|normalizedModelId"
@@ -272,6 +290,12 @@ internal object KeyCooldownTracker {
     @Volatile
     private var persistenceDir: File? = null
     private val persistenceLock = Any()
+    private val persistScheduled = AtomicBoolean(false)
+    private val persistExecutor: ScheduledExecutorService by lazy {
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "KeyCooldownPersist").apply { isDaemon = true }
+        }
+    }
 
     private fun entryKey(key: String, modelId: String?): String {
         val norm = normalizeQuotaModelId(modelId)
@@ -438,7 +462,7 @@ internal object KeyCooldownTracker {
         }
         if (changed) {
             bumpVersion()
-            persistAllIfAttached(now)
+            schedulePersistIfAttached()
         }
     }
 
@@ -474,16 +498,61 @@ internal object KeyCooldownTracker {
         }
         if (changed) {
             bumpVersion()
-            persistAllIfAttached(now)
+            schedulePersistIfAttached()
+        }
+    }
+
+    fun reportGoogleNetworkError(
+        key: String,
+        reason: String? = null,
+        modelId: String? = null,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        if (key.isBlank()) return
+        var changed = false
+        val targetEntryKey = if (!modelId.isNullOrBlank()) entryKey(key, modelId) else key
+        map.compute(targetEntryKey) { _, prev ->
+            if (prev != null && now < prev.cooldownUntilMs &&
+                (prev.reason == KeyCooldownReason.RPD_EXHAUSTED || prev.reason == KeyCooldownReason.AUTH_ERROR)
+            ) {
+                return@compute prev
+            }
+            val targetUntil = now + GOOGLE_CLIENT_NETWORK_COOLDOWN_MS
+            if (prev != null && prev.cooldownUntilMs >= targetUntil && prev.reason != KeyCooldownReason.READY) {
+                prev
+            } else {
+                val errors = (prev?.consecutiveErrors ?: 0) + 1
+                changed = true
+                KeyCooldownState(errors, targetUntil, KeyCooldownReason.SERVER_ERROR)
+            }
+        }
+        if (changed) {
+            bumpVersion()
+            schedulePersistIfAttached()
         }
     }
 
     fun reportSuccess(key: String, modelId: String? = null, now: Long = System.currentTimeMillis()) {
         if (key.isBlank()) return
-        var changed = map.remove(key) != null
+        var changed = false
+        map.computeIfPresent(key) { _, state ->
+            if (state.reason == KeyCooldownReason.RPD_EXHAUSTED && now < state.cooldownUntilMs) {
+                state
+            } else {
+                changed = true
+                null
+            }
+        }
         val norm = normalizeQuotaModelId(modelId)
         if (norm.isNotBlank()) {
-            if (map.remove("$key|$norm") != null) changed = true
+            map.computeIfPresent("$key|$norm") { _, state ->
+                if (state.reason == KeyCooldownReason.RPD_EXHAUSTED && now < state.cooldownUntilMs) {
+                    state
+                } else {
+                    changed = true
+                    null
+                }
+            }
             synchronized(persistenceLock) {
                 ensureCurrentPtDateLocked(now)
                 val perKey = dailyCounts.computeIfAbsent(key) { ConcurrentHashMap() }
@@ -493,7 +562,7 @@ internal object KeyCooldownTracker {
         }
         if (changed) {
             bumpVersion()
-            persistAllIfAttached(now)
+            schedulePersistIfAttached()
         }
     }
 
@@ -633,6 +702,13 @@ internal object KeyCooldownTracker {
 
     fun resolveGoogleFallbackChain(requestedModelId: String): List<String> {
         return when (classifyGoogleModelBucket(requestedModelId)) {
+            GoogleQuotaBucket.GEMINI_HELIUM -> listOf(
+                requestedModelId,
+                GOOGLE_MODEL_HYDROGEN,
+                GOOGLE_MODEL_3_8_FLASH,
+                GOOGLE_MODEL_3_6_FLASH,
+            ).distinctBy { normalizeQuotaModelId(it) }
+
             GoogleQuotaBucket.GEMINI_4_HYDROGEN -> listOf(
                 requestedModelId,
                 GOOGLE_MODEL_3_8_FLASH,
@@ -700,7 +776,8 @@ internal object KeyCooldownTracker {
 
         val rotatedKeys = rotateList(keyList, rotationOffset)
         val bucket = classifyGoogleModelBucket(requestedModelId)
-        if (bucket == GoogleQuotaBucket.GEMINI_4_HYDROGEN ||
+        if (bucket == GoogleQuotaBucket.GEMINI_HELIUM ||
+            bucket == GoogleQuotaBucket.GEMINI_4_HYDROGEN ||
             bucket == GoogleQuotaBucket.GEMINI_3_8 ||
             bucket == GoogleQuotaBucket.GEMINI_3_6
         ) {
@@ -823,6 +900,24 @@ internal object KeyCooldownTracker {
         }
     }
 
+    private fun schedulePersistIfAttached() {
+        if (persistenceDir == null) return
+        if (persistScheduled.compareAndSet(false, true)) {
+            runCatching {
+                persistExecutor.schedule(
+                    {
+                        persistScheduled.set(false)
+                        persistAllIfAttached(System.currentTimeMillis())
+                    },
+                    PERSIST_DEBOUNCE_MS,
+                    TimeUnit.MILLISECONDS,
+                )
+            }.onFailure {
+                persistScheduled.set(false)
+            }
+        }
+    }
+
     private fun persistAllIfAttached(now: Long) {
         val dir = persistenceDir ?: return
         synchronized(persistenceLock) {
@@ -834,7 +929,7 @@ internal object KeyCooldownTracker {
                 if (active.isEmpty()) {
                     if (cooldownFile.exists()) cooldownFile.delete()
                 } else {
-                    cooldownFile.writeText(Json.encodeToString(active))
+                    writeTextAtomic(cooldownFile, Json.encodeToString(active))
                 }
             } catch (_: Exception) {
             }
@@ -850,13 +945,35 @@ internal object KeyCooldownTracker {
                 if (snapshot.isEmpty()) {
                     if (usageFile.exists()) usageFile.delete()
                 } else {
-                    usageFile.writeText(
-                        Json.encodeToString(PersistedDailyUsage(ptDate = currentPtDate, counts = snapshot))
+                    writeTextAtomic(
+                        usageFile,
+                        Json.encodeToString(PersistedDailyUsage(ptDate = currentPtDate, counts = snapshot)),
                     )
                 }
             } catch (_: Exception) {
             }
         }
+    }
+}
+
+private fun writeTextAtomic(target: File, content: String) {
+    val parent = target.parentFile
+    if (parent != null && !parent.exists()) {
+        parent.mkdirs()
+    }
+    val tmp = File(parent, "${target.name}.tmp")
+    try {
+        tmp.writeText(content)
+        if (!tmp.renameTo(target)) {
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }
+    } catch (e: Exception) {
+        runCatching { tmp.delete() }
+        throw e
     }
 }
 
@@ -1079,7 +1196,7 @@ private class LruKeyRoulette(
 
     private fun saveCache(cache: LruCache) {
         try {
-            File(context.cacheDir, LRU_CACHE_FILE).writeText(Json.encodeToString(cache))
+            writeTextAtomic(File(context.cacheDir, LRU_CACHE_FILE), Json.encodeToString(cache))
         } catch (_: Exception) {
         }
     }

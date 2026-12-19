@@ -81,6 +81,18 @@ class TruncationTest {
 
         val unclosedCode = "下面是完整实现代码示例：\n```kotlin\nfun demo() {\n    println(\"hello world\")\n}"
         assertTrue(looksTruncatedMidSentence(unclosedCode))
+
+        val xmlClosed = "这是一段带完整结构化结尾标签的长回复内容，确认不会因为结尾是右尖括号被误判为断尾。</reply>"
+        assertFalse(looksTruncatedMidSentence(xmlClosed))
+
+        val colonEnded = "下面是一段用来引导后续列表或者代码模块的完整长句子，这里使用中文冒号自然收尾："
+        assertFalse(looksTruncatedMidSentence(colonEnded))
+
+        val semicolonEnded = "这是一段结构完整的中文排比或者阶段性陈述句，用来确认分号收尾不会被误判为中断；"
+        assertFalse(looksTruncatedMidSentence(semicolonEnded))
+
+        val unclosedCodeWithXml = "下面是尚未闭合的代码示例，即便末尾是闭合标签也仍然应该被识别成断尾：\n```xml\n<root></root>"
+        assertTrue(looksTruncatedMidSentence(unclosedCodeWithXml))
     }
 
     @Test

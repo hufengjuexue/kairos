@@ -1,17 +1,17 @@
 {
-  "version": "2.2.0",
-  "versionCode": 227,
-  "publishedAt": "2026-12-18T12:31:00Z",
-  "changelog": "Kairos v2.2.0（白盒工坊做梦升级、全协议请求抓包与 Google 号池按需切换版）：\n\n1. 【自动与手动做梦彻底白盒化 · 直达 Kairos Agent 对话框】告别旧后台黑盒摘要：达到自动做梦轮次或字数门槛后，直接在 Kairos Agent 工坊自动开启/续接该角色的专属做梦对话线程（「做梦整理 · 角色名」），思考过程、工具调用与完整变更汇报全程可见，随时可直接在对话框里回复让 Agent 调整修改；默认续接同一对话，由你决定何时在三点菜单点「新开对话做梦」。顶部通知 Toast 升级为带可点击按钮的传送门，抽屉「做梦中…」与角色记忆页卡片全部一键直达工坊对话框；同时加固做梦前水位线快照（绝不误吞期间新聊剧情）、全入口取消停止生效、工坊正忙/等审批防死锁与游标同步。\n2. 【请求日志补齐原始 Usage 账单 JSON 与响应正文】开启「记录请求」后，零阻塞透明捕获 OpenAI / DeepSeek / Responses / Google Gemini / Interactions / Anthropic Claude / Ollama NDJSON 及 Codex 无头 SSE 的原始 `usage` / `usageMetadata` 账单 JSON（彩色可展开 JSON 树 + 卡片 `Usage` 徽章）与响应正文（含 4xx/5xx 报错 JSON，防大图/Multipart OOM 与 UTF-8 截断乱码）；同步修复 `ResponseBody.stringSafe()` 兼容拦截器包装体，确保 4xx/5xx 报错与号池风控识别 100% 正常。\n3. 【Google 号池可按需切换 & Base URL 智能补全 `/v1beta`】新建 Google 提供商默认采用清爽单 Key 直连模式（不自动降级模型、不触发 10s 首包秒切、不混入顶部号池计数），需要多 Key 号池时在详情页一键打开「启用谷歌号池」（老用户的多 Key 号池自动保活）；在 Google Base URL 粘贴中转站的 `/v1` 或纯域名时自动转为 `/v1beta`，手动退格改回 `/v1` 时不反弹且不再红框报错。\n4. 【用量页与 4 个底部弹窗下滑无缝关闭】重构 `rememberSheetScrollGuard`：在用量详情、消息更多菜单、操作栏自定义、上下文构成分析、故事实录阅读页的下半部分向下滑到顶后，手指不松开直接继续下滑即可无缝关闭页面，同时保留底部快甩回顶防误关保护。",
+  "version": "2.2.1",
+  "versionCode": 228,
+  "publishedAt": "2026-12-19T09:02:30Z",
+  "changelog": "Kairos v2.2.1（全链路稳定性深度加固、Gemini Helium 入池、检索与日志提速、强制 HTTP/1.1 版）：\n\n1. 【Google 号池竞态根治、防误报与 Gemini Helium 入池】修复 `GoogleProvider` / `InteractionsAPI` 流终结与超时 watchdog 竞态（杜绝双重上报 504 与误杀新流）；`onEvent` 仅在产出实质内容后才取消首包超时并上报成功，未吐内容前的 SSE 内嵌 error 自动切号；`reportSuccess` 严格保护未过期的 `RPD_EXHAUSTED` 当日冷却；跨模型降级同步修正 `thinkingConfig` / `thinking_level` 防 400 断链；本地超时/断网改用 15s 短冷却、状态码补齐 402/404 降级切换、`onFailure` 复用 `parseErrorDetail()` 保留 HTTP 状态码；落盘升级为 `.tmp` 原子写 + 250ms 后台防抖；新增 `ModelRegistry.GEMINI_HELIUM` 与 `gemini-helium` 号池桶（20/日，支持全 5 档 `thinking_level`，降级链 `Helium → Hydrogen → 3.8 → 3.6 → 前 2 把 Key 3.5fl`）。\n2. 【实事求是的新手引导与设置说明】不再夸大主力免费 Key（`5 RPM / 20 RPD` 易撞墙且有封项目 API 权限风险），重点突出真正稳的免费三件套：**Embedding 2**（1,000 次/日）、**Decision 2**（10,000 次/日）与 **3.5 Flash-Lite**（500 次/日 稳定生成标题与轻辅助）。\n3. 【工坊做梦、RP 工具与抗截断加固】`MemoryConsolidationScheduler` 引入代际令牌修复「停止」失效与旧任务覆盖新状态，游标卡死停止每 2 分钟死循环烧额度，撤回取消复位 `running`；`WorkshopDreamManager` 与 `rp_mark_dream_done` 修复未结束轮次被跳过及超过 12 轮水位线卡死；`rp_lorebook_upsert_entry` 局部更新不再静默覆盖既有字段；`ChatService` 增加取消归属校验防误杀同对话新回合；`AgentLoop` 遇到 `SAFETY` 空回零重试、统计正文前剥离 `<think>`、续写防闭合代码块误判，`Truncation` 补齐 XML 闭合标签及 `:：;；`。\n4. 【记忆检索、请求日志安全与性能提速】`RequestLoggingInterceptor` 与 `HttpLoggingInterceptor` 补齐全敏感头脱敏、修复超长响应 `usage` 伪造与 SSE 正文误解析，流断连异常透传日志；`MemoryGraph` 懒建邻接索引消除 O(N·E) 扫边；`VectorStoreCache` 升级内存 LRU + 原子写；`MemoryVectorTailTransformer` 先查 query 向量、节点编辑更新 `graphHash`、同名节点防碰撞、冻结缓存改 LRU；`ChatRequestFactory` 跳过空工具提示保护前缀缓存；`LogPage` 大 JSON 异步解析（>64KB 按需展开树），`JsonTree` 改 `remember` 防 SavedState 过大。\n5. 【实用新增与上游同步】网络设置新增强制 **HTTP/1.1** 开关（缓解部分代理 HTTP/2 大请求 `stream was reset: CANCEL`）；Codex 客户端版本升至 `0.177.4`；`SshShell` 妥善响应中断退出。",
   "downloads": [
     {
-      "name": "kairos-2.2.0-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.2.0/kairos-2.2.0-arm64-v8a.apk",
+      "name": "kairos-2.2.1-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.2.1/kairos-2.2.1-arm64-v8a.apk",
       "size": "约 60 MB"
     },
     {
-      "name": "kairos-2.2.0-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.2.0/kairos-2.2.0-universal.apk",
+      "name": "kairos-2.2.1-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.2.1/kairos-2.2.1-universal.apk",
       "size": "约 63 MB"
     }
   ]
