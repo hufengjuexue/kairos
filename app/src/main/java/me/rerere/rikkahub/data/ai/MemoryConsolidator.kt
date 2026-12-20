@@ -19,13 +19,21 @@ import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderManager
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.android.Logging
 import me.rerere.rikkahub.data.ai.prompts.MemoryConsolidationConversation
 import me.rerere.rikkahub.data.ai.prompts.buildGraphOnlySyncInput
 import me.rerere.rikkahub.data.ai.prompts.buildGraphOnlySyncPrompt
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryConsolidationInput
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryConsolidationPrompt
+import me.rerere.rikkahub.data.ai.tools.MemoryGraphToolNames
 import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
 import me.rerere.rikkahub.data.ai.tools.buildMemoryGraphTools
 import me.rerere.rikkahub.data.ai.tools.buildMemoryTools
@@ -157,9 +165,17 @@ class MemoryConsolidator(
         conversationIds: Set<Uuid>,
         fullReview: Boolean,
         onProgress: (String) -> Unit,
+    ): MemoryConsolidationRun? = consolidate(memoryId, conversationIds, fullReview, emptyMap(), onProgress)
+
+    override suspend fun consolidate(
+        memoryId: String,
+        conversationIds: Set<Uuid>,
+        fullReview: Boolean,
+        cutoffByConvId: Map<Uuid, Long>,
+        onProgress: (String) -> Unit,
     ): MemoryConsolidationRun? = withContext(Dispatchers.IO) {
         try {
-            consolidateStore(memoryId, conversationIds, fullReview, onProgress)
+            consolidateStore(memoryId, conversationIds, fullReview, cutoffByConvId, onProgress)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -337,7 +353,13 @@ class MemoryConsolidator(
             return@withContext null
         }
 
-        val batch = Batch(conversation, dialogue, pending)
+        val batch = Batch(
+            conversation = conversation,
+            dialogue = dialogue,
+            pending = pending,
+            previousConsolidatedAt = consolidatedAt,
+            cutoffAt = null,
+        )
         runConsolidationAgent(
             settings = settings,
             memoryId = assistant.memoryId,
@@ -352,6 +374,7 @@ class MemoryConsolidator(
         memoryId: String,
         conversationIds: Set<Uuid>,
         fullReview: Boolean,
+        cutoffByConvId: Map<Uuid, Long> = emptyMap(),
         onProgress: (String) -> Unit = {},
     ): MemoryConsolidationRun? {
         val settings = settingsStore.awaitLoaded()
@@ -362,13 +385,20 @@ class MemoryConsolidator(
         val assistantById = assistants.associateBy { it.id }
         val batches = conversationIds
             .mapNotNull { conversationRepo.getConversationById(it) }
-            .filter { it.assistantId in assistantIds }
+            .filter { it.assistantId in assistantIds && !it.isWorkspaceChat }
             .sortedByDescending { it.updateAt }
             .mapNotNull { conversation ->
+                val cutoffAt = cutoffByConvId[conversation.id]
                 val threshold = assistantById[conversation.assistantId]?.autoConsolidateTurnThreshold ?: MAX_TURNS_PER_CONVERSATION
                 val maxTurns = if (threshold > 0) maxOf(MAX_TURNS_PER_CONVERSATION, threshold) else 100
-                val pending = loadPendingTurns(conversation, maxTurns = maxTurns)
-                if (pending.turns.isEmpty()) null else Batch(conversation, conversation.dialogueMessages(), pending)
+                val loaded = loadPendingTurnsWithMeta(conversation, maxTurns = maxTurns, cutoffAt = cutoffAt)
+                if (loaded.pending.turns.isEmpty()) null else Batch(
+                    conversation = conversation,
+                    dialogue = loaded.sourceDialogue,
+                    pending = loaded.pending,
+                    previousConsolidatedAt = loaded.previousConsolidatedAt,
+                    cutoffAt = cutoffAt,
+                )
             }
             .withinTranscriptBudget()
 
@@ -490,9 +520,13 @@ class MemoryConsolidator(
             Logging.log(TAG, "consolidate $memoryId: stopped after $MAX_STEPS steps")
         }
 
-        // 生成中途失败会抛出，走不到这里：进度不推进，下次连同新的轮次一起重试
+        // 生成中途失败会抛出，走不到这里：进度不推进，下次连同新的轮次一起重试；
+        // 若传入了触发快照 cutoffAt，双重钳位绝不超过 cutoffAt，确保做梦期间新聊的轮次绝不被误吞
         val advanced = batches.filter { batch ->
-            batch.pending.consolidatedThrough?.let { advance(batch.conversation.id, it) } == true
+            val rawThrough = batch.pending.consolidatedThrough ?: return@filter false
+            val targetThrough = batch.cutoffAt?.let { minOf(rawThrough, it) } ?: rawThrough
+            if (targetThrough <= batch.previousConsolidatedAt) return@filter false
+            advance(batch.conversation.id, targetThrough)
         }
 
         val afterSnapshot = memoryGraphRepository.getSnapshot(memoryId)
@@ -514,37 +548,89 @@ class MemoryConsolidator(
                 else MemoryFile.pinnedAliasOf(norm)?.takeIf { it in remaining } ?: MemoryFile.canonicalPinnedPath(norm)
             }
             .distinct()
+        val changedPaths = touched.filter { it in remaining }
+        val deletedPaths = touched.filterNot { it in remaining }
+        val titles = touched.mapNotNull { path -> remaining[path]?.let { path to it.title } }.toMap()
+        val inspectedConversations = batches.map { it.displaySummary }
+        val toolTraceSummary = formatToolTraceSummary(steps)
+        val rawReport = finished.message.toText().trim()
+        val reasoningSummary = finished.message.parts
+            .filterIsInstance<UIMessagePart.Reasoning>()
+            .joinToString("\n\n") { it.reasoning.trim() }
+            .trim()
+        val fallbackReport = buildFallbackConsolidationReport(
+            changedPaths = changedPaths,
+            deletedPaths = deletedPaths,
+            titles = titles,
+            addedNodes = addedNodes,
+            addedEdges = addedEdges,
+            supersededEdges = supersededEdges,
+        )
+        val finalReport = buildString {
+            append(rawReport.ifBlank { fallbackReport })
+            if (reasoningSummary.isNotBlank()) {
+                val clipped = if (reasoningSummary.length > 1500) reasoningSummary.take(1500) + "…" else reasoningSummary
+                append("\n\n<details><summary>整理思考摘要</summary>\n\n")
+                append(clipped)
+                append("\n</details>")
+            }
+        }.trim().ifBlank { null }
+
         return MemoryConsolidationRun(
             memoryId = memoryId,
             finishedAt = System.currentTimeMillis(),
             fullReview = fullReview,
-            changedPaths = touched.filter { it in remaining },
-            deletedPaths = touched.filterNot { it in remaining },
-            titles = touched.mapNotNull { path -> remaining[path]?.let { path to it.title } }.toMap(),
+            changedPaths = changedPaths,
+            deletedPaths = deletedPaths,
+            titles = titles,
             addedNodes = addedNodes,
             addedEdges = addedEdges,
             supersededEdges = supersededEdges,
             advancedConversations = advanced.map { it.conversation.id }.toSet(),
+            inspectedConversations = inspectedConversations,
+            assistantReport = finalReport,
+            toolTraceSummary = toolTraceSummary,
         )
     }
+
+    private data class LoadedPendingTurns(
+        val pending: PendingMemoryTurns,
+        val previousConsolidatedAt: Long,
+        val sourceDialogue: List<UIMessage>,
+    )
 
     private suspend fun loadPendingTurns(
         conversation: Conversation,
         maxTurns: Int = MAX_TURNS_PER_CONVERSATION,
-    ): PendingMemoryTurns {
-        val messages = conversation.dialogueMessages()
+        cutoffAt: Long? = null,
+    ): PendingMemoryTurns = loadPendingTurnsWithMeta(conversation, maxTurns, cutoffAt).pending
+
+    private suspend fun loadPendingTurnsWithMeta(
+        conversation: Conversation,
+        maxTurns: Int = MAX_TURNS_PER_CONVERSATION,
+        cutoffAt: Long? = null,
+    ): LoadedPendingTurns {
+        val rawMessages = conversation.dialogueMessages()
+        val messages = if (cutoffAt == null) rawMessages else freezeDialogueAtCutoff(rawMessages, cutoffAt)
         val consolidatedAt = consolidationDao.getConsolidatedAt(conversation.id.toString())
             // 第一次见到这个对话：定下从哪里开始整理并记下来，这之后的轮次一轮都不会被跳过
-            ?: initialMemoryProgress(messages).also { advance(conversation.id, it) }
-        val pending = pendingMemoryTurns(
+            ?: initialMemoryProgress(rawMessages).also { advance(conversation.id, it) }
+        val pending = pendingMemoryTurnsWithCutoff(
             messages = messages,
             updatedAt = conversation.updateAt.toEpochMilli(),
             consolidatedAt = consolidatedAt,
+            cutoffAt = cutoffAt,
             maxTurns = maxTurns,
         )
-        // 没有新的轮次（比如只是重新生成了回复）也推进进度，免得每次扫描都把它读出来
-        if (pending.turns.isEmpty()) pending.consolidatedThrough?.let { advance(conversation.id, it) }
-        return pending
+        // 没有新的轮次（比如只是重新生成了回复）也推进进度（且绝不超过 cutoffAt），免得每次扫描都把它读出来
+        if (pending.turns.isEmpty() && cutoffAt == null) {
+            pending.consolidatedThrough?.let { advance(conversation.id, it) }
+        }
+        return LoadedPendingTurns(
+            pending = pending,
+            previousConsolidatedAt = consolidatedAt,
+            sourceDialogue = messages,
+        )
     }
 
     // 返回进度是否写进去了
@@ -560,7 +646,15 @@ private class Batch(
     val conversation: Conversation,
     private val dialogue: List<UIMessage>,
     val pending: PendingMemoryTurns,
+    val previousConsolidatedAt: Long,
+    val cutoffAt: Long?,
 ) {
+    val displaySummary: String by lazy {
+        val cleanTitle = conversation.title.replace(Regex("[\\r\\n]+"), " ").trim().ifEmpty { "未命名对话" }
+        val chars = pending.turns.sumOf { turn -> turn.messages.sumOf { it.value.toText().trim().length } }
+        "「$cleanTitle」（新增 ${pending.turns.size} 轮 · 约 $chars 字）"
+    }
+
     val input: MemoryConsolidationConversation by lazy {
         val messages = dialogue.withIndex().filterNot { it.value.isContextCheckpoint }
         val firstPosition = pending.turns.first().position
@@ -750,6 +844,160 @@ internal fun pendingMemoryTurns(
         totalChars = totalChars,
         consolidatedThrough = consolidatedThrough.takeIf { it > consolidatedAt },
     )
+}
+
+/**
+ * 按完整轮次冻结对话消息：排除 `userMessage.time() > cutoffAt` 的整轮（含它之后的 ASSISTANT 回复），
+ * 确保冻结后的索引与内容严格一致，且不把触发后新生成的回复误并进上一轮。
+ */
+internal fun freezeDialogueAtCutoff(
+    messages: List<UIMessage>,
+    cutoffAt: Long,
+    timeZone: TimeZone = TimeZone.currentSystemDefault(),
+): List<UIMessage> {
+    fun UIMessage.time() = createdAt.toInstant(timeZone).toEpochMilliseconds()
+    return memoryTurnsOf(messages)
+        .filter { it.userMessage.time() <= cutoffAt }
+        .flatMap { turn -> turn.messages.map { it.value } }
+}
+
+/**
+ * 在 [pendingMemoryTurns] 基础上支持触发瞬间冻结的 [cutoffAt] 上限：
+ * - 所有 `userMessage.time() > cutoffAt` 的新轮次（含其回复）一律排除在外，绝不混入本次整理批次；
+ * - 返回的 `consolidatedThrough` 严格钳位在 `<= cutoffAt` 以内，防止做梦完成后误吞期间新聊的轮次。
+ */
+internal fun pendingMemoryTurnsWithCutoff(
+    messages: List<UIMessage>,
+    updatedAt: Long,
+    consolidatedAt: Long,
+    cutoffAt: Long?,
+    timeZone: TimeZone = TimeZone.currentSystemDefault(),
+    maxTurns: Int = MAX_TURNS_PER_CONVERSATION,
+): PendingMemoryTurns {
+    if (cutoffAt == null) {
+        return pendingMemoryTurns(
+            messages = messages,
+            updatedAt = updatedAt,
+            consolidatedAt = consolidatedAt,
+            timeZone = timeZone,
+            maxTurns = maxTurns,
+        )
+    }
+    val frozenMessages = freezeDialogueAtCutoff(messages, cutoffAt, timeZone)
+    val raw = pendingMemoryTurns(
+        messages = frozenMessages,
+        updatedAt = minOf(updatedAt, cutoffAt),
+        consolidatedAt = consolidatedAt,
+        timeZone = timeZone,
+        maxTurns = maxTurns,
+    )
+    return PendingMemoryTurns(
+        turns = raw.turns,
+        totalTurns = raw.totalTurns,
+        totalChars = raw.totalChars,
+        consolidatedThrough = raw.consolidatedThrough?.let { minOf(it, cutoffAt) }?.takeIf { it > consolidatedAt },
+    )
+}
+
+/** 格式化实际执行的记忆/图谱工具调用明细，供白盒工坊对话清晰展示每一步变更。 */
+internal fun formatToolTraceSummary(tools: List<UIMessagePart.Tool>): String? {
+    val lines = tools.mapNotNull { tool ->
+        val argsJson = runCatching { Json.parseToJsonElement(tool.input).jsonObject }.getOrNull()
+        val outText = tool.output.filterIsInstance<UIMessagePart.Text>().joinToString("") { it.text }
+        val outJson = runCatching { Json.parseToJsonElement(outText).jsonObject }.getOrNull()
+        val error = (outJson?.get("error") as? JsonPrimitive)?.contentOrNull
+        val statusSuffix = when {
+            !tool.isExecuted -> "（未执行）"
+            error != null -> "（失败：$error）"
+            else -> ""
+        }
+        when (tool.toolName) {
+            MemoryToolNames.WRITE -> {
+                val path = (outJson?.get("path") as? JsonPrimitive)?.contentOrNull
+                    ?: (argsJson?.get("path") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                "- 写入记忆 `$path`$statusSuffix"
+            }
+            MemoryToolNames.STR_REPLACE -> {
+                val path = (outJson?.get("path") as? JsonPrimitive)?.contentOrNull
+                    ?: (argsJson?.get("path") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                "- 修改记忆 `$path`$statusSuffix"
+            }
+            MemoryToolNames.APPEND -> {
+                val path = (outJson?.get("path") as? JsonPrimitive)?.contentOrNull
+                    ?: (argsJson?.get("path") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                "- 追加记忆 `$path`$statusSuffix"
+            }
+            MemoryToolNames.DELETE -> {
+                val path = (outJson?.get("path") as? JsonPrimitive)?.contentOrNull
+                    ?: (argsJson?.get("path") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                "- 删除记忆 `$path`$statusSuffix"
+            }
+            MemoryToolNames.READ -> {
+                val paths = when (val raw = argsJson?.get("path")) {
+                    is JsonArray -> raw.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    is JsonPrimitive -> listOfNotNull(raw.contentOrNull)
+                    else -> emptyList()
+                }
+                if (paths.isEmpty()) null else "- 读取记忆 ${paths.joinToString("、") { "`$it`" }}$statusSuffix"
+            }
+            MemoryGraphToolNames.UPSERT_RELATIONS -> {
+                val nc = (outJson?.get("nodes_created") as? JsonPrimitive)?.intOrNull ?: 0
+                val nu = (outJson?.get("nodes_updated") as? JsonPrimitive)?.intOrNull ?: 0
+                val ec = (outJson?.get("edges_created") as? JsonPrimitive)?.intOrNull ?: 0
+                val eu = (outJson?.get("edges_updated") as? JsonPrimitive)?.intOrNull ?: 0
+                val es = (outJson?.get("edges_superseded") as? JsonPrimitive)?.intOrNull ?: 0
+                val detail = buildList {
+                    if (nc > 0) add("新增节点 $nc")
+                    if (nu > 0) add("更新节点 $nu")
+                    if (ec > 0) add("新增关系 $ec")
+                    if (eu > 0) add("更新关系 $eu")
+                    if (es > 0) add("归档旧关系 $es")
+                }.joinToString("、").ifBlank { "无变更" }
+                "- 更新关系图谱：$detail$statusSuffix"
+            }
+            MemoryGraphToolNames.RECALL_RELATIONS -> {
+                val entity = (argsJson?.get("entity") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                "- 核查关系图谱「$entity」$statusSuffix"
+            }
+            else -> null
+        }
+    }
+    return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+}
+
+private fun buildFallbackConsolidationReport(
+    changedPaths: List<String>,
+    deletedPaths: List<String>,
+    titles: Map<String, String>,
+    addedNodes: Int,
+    addedEdges: Int,
+    supersededEdges: Int,
+): String {
+    val parts = buildList {
+        if (changedPaths.isNotEmpty()) {
+            val labels = changedPaths.joinToString("、") { path ->
+                val title = titles[path]
+                if (!title.isNullOrBlank()) "$title (`$path`)" else "`$path`"
+            }
+            add("更新记忆：$labels")
+        }
+        if (deletedPaths.isNotEmpty()) {
+            add("删除记忆：${deletedPaths.joinToString("、") { "`$it`" }}")
+        }
+        val graphBits = buildList {
+            if (addedNodes > 0) add("新增实体 $addedNodes 个")
+            if (addedEdges > 0) add("新增关系 $addedEdges 条")
+            if (supersededEdges > 0) add("归档旧关系 $supersededEdges 条")
+        }
+        if (graphBits.isNotEmpty()) {
+            add("关系图谱：${graphBits.joinToString("、")}")
+        }
+    }
+    return if (parts.isEmpty()) {
+        "本次检视后无新增需要长期保存的记忆或关系变化。"
+    } else {
+        parts.joinToString("\n")
+    }
 }
 
 /**

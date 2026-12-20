@@ -49,7 +49,7 @@ internal class GoogleStreamDecoder(
         if (blockedReason != null) error("Prompt feedback: $blockedReason")
 
         val chunks = buildList {
-            parseUsage(jsonData["usageMetadata"] as? JsonObject)?.let { add(StreamChunk.Usage(it)) }
+            parseGoogleUsageMetadata(jsonData)?.let { add(StreamChunk.Usage(it)) }
             val candidate = jsonData["candidates"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@buildList
             candidate["finishReason"]?.jsonPrimitive?.contentOrNull?.let { finishReason = it }
             val content = candidate["content"]?.jsonObject ?: return@buildList
@@ -159,20 +159,7 @@ internal class GoogleStreamDecoder(
             UIMessageAnnotation.UrlCitation(title, url)
         }
 
-    private fun parseUsage(usage: JsonObject?): TokenUsage? {
-        if (usage == null) return null
-        val promptTokens = usage["promptTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val thoughtTokens = usage["thoughtsTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val cachedTokens = usage["cachedContentTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val candidateTokens = usage["candidatesTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        val totalTokens = usage["totalTokenCount"]?.jsonPrimitiveOrNull?.intOrNull ?: 0
-        return TokenUsage(
-            promptTokens = promptTokens,
-            completionTokens = candidateTokens + thoughtTokens,
-            totalTokens = totalTokens,
-            cachedTokens = cachedTokens,
-        )
-    }
+    private fun parseUsage(usage: JsonObject?): TokenUsage? = parseGoogleUsageObject(usage)
 
     private class GoogleStreamState {
         private var sequence = 0
@@ -338,4 +325,34 @@ internal class GoogleStreamDecoder(
         this["thoughtSignature"]?.jsonPrimitive?.contentOrNull?.let {
             GoogleThoughtMetadata(thoughtSignature = it).toMetadata()
         }
+}
+
+internal fun parseGoogleUsageMetadata(root: JsonObject): TokenUsage? {
+    val usage = (root["usageMetadata"] as? JsonObject)
+        ?: ((root["response"] as? JsonObject)?.get("usageMetadata") as? JsonObject)
+    return parseGoogleUsageObject(usage)
+}
+
+internal fun parseGoogleUsageObject(usage: JsonObject?): TokenUsage? {
+    if (usage == null) return null
+    fun firstInt(vararg keys: String): Int =
+        keys.firstNotNullOfOrNull { key -> usage[key]?.jsonPrimitiveOrNull?.intOrNull } ?: 0
+
+    val promptTokens = firstInt("promptTokenCount", "prompt_token_count")
+    val thoughtTokens = firstInt("thoughtsTokenCount", "thoughts_token_count")
+    val cachedTokens = firstInt("cachedContentTokenCount", "cached_content_token_count")
+    val candidateTokens = firstInt("candidatesTokenCount", "candidates_token_count")
+    val totalTokens = firstInt("totalTokenCount", "total_token_count")
+    val completionTokens = candidateTokens + thoughtTokens
+
+    // 中转站未回填用量时常返回全 0 占位对象，返回 null 避免界面误显示「上下文 0」
+    if (promptTokens == 0 && completionTokens == 0 && totalTokens == 0 && cachedTokens == 0) {
+        return null
+    }
+    return TokenUsage(
+        promptTokens = promptTokens,
+        completionTokens = completionTokens,
+        totalTokens = totalTokens,
+        cachedTokens = cachedTokens,
+    )
 }

@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.data.ai.ChatRequestFactory
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
+import me.rerere.rikkahub.data.ai.workspace.RpSnapshotManager
 import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.event.AppEventBus
@@ -120,6 +121,15 @@ val appModule = module {
     }
 
     single {
+        RpSnapshotManager(
+            context = get(),
+            settingsStore = get(),
+            memoryRepository = get(),
+            memoryGraphRepository = get(),
+        )
+    }
+
+    single {
         ChatToolFactory(
             context = get(),
             memoryRepository = get(),
@@ -134,6 +144,8 @@ val appModule = module {
             memoryConsolidationDAO = get(),
             memoryConsolidationScheduler = get(),
             settingsStore = get(),
+            rpSnapshotManager = get(),
+            webServerManager = lazy { get() },
         )
     }
 
@@ -197,7 +209,10 @@ val appModule = module {
             conversationRepo = get(),
             folderRepo = get(),
             settingsStore = get(),
-            filesManager = get()
+            filesManager = get(),
+            memoryRepository = get(),
+            memoryGraphRepository = get(),
+            rpSnapshotManager = get(),
         )
     }
 }

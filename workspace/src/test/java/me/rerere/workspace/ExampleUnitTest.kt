@@ -240,6 +240,69 @@ class ExampleUnitTest {
         assertEquals(manager.sharedLinuxDir(), manager.linuxDir("ws-a"))
     }
 
+    @Test
+    fun sharedRootfsWithPythonOverridesLegacyBareOwnRootfs() {
+        val baseDir = Files.createTempDirectory("workspace-shadow-rootfs-test").toFile()
+        val manager = WorkspaceManager(baseDir)
+        val root = "legacy-ws"
+        manager.ensureWorkspace(root)
+
+        // 旧独立底座只有 /bin/sh，没有 python3
+        val ownSh = File(manager.ownLinuxDir(root), "bin/sh")
+        ownSh.parentFile?.mkdirs()
+        ownSh.writeText("#!/bin/sh\n")
+
+        // 内置共享底座包含 /bin/sh 与 /usr/bin/python3
+        val sharedSh = File(manager.sharedLinuxDir(), "bin/sh")
+        sharedSh.parentFile?.mkdirs()
+        sharedSh.writeText("#!/bin/sh\n")
+        val sharedPy = File(manager.sharedLinuxDir(), "usr/bin/python3")
+        sharedPy.parentFile?.mkdirs()
+        sharedPy.writeText("#!/bin/sh\n")
+
+        assertTrue(manager.hasOwnRootfs(root))
+        assertTrue(manager.hasSharedRootfs())
+        assertFalse(manager.hasPythonToolchain(manager.ownLinuxDir(root)))
+        assertTrue(manager.hasPythonToolchain(manager.sharedLinuxDir()))
+        assertTrue(manager.isOwnRootfsLegacyShadowed(root))
+        assertEquals(manager.sharedLinuxDir(), manager.linuxDir(root))
+
+        // 清理旧裸空壳后状态恢复纯净
+        assertTrue(manager.removeOwnRootfs(root))
+        assertFalse(manager.hasOwnRootfs(root))
+        assertFalse(manager.isOwnRootfsLegacyShadowed(root))
+        assertEquals(manager.sharedLinuxDir(), manager.linuxDir(root))
+    }
+
+    @Test
+    fun ownRootfsWithPythonStillTakesPrecedenceOverSharedRootfs() {
+        val baseDir = Files.createTempDirectory("workspace-own-py-test").toFile()
+        val manager = WorkspaceManager(baseDir)
+        val root = "custom-ws"
+        manager.ensureWorkspace(root)
+
+        File(manager.ownLinuxDir(root), "bin/sh").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+        File(manager.ownLinuxDir(root), "usr/local/bin/python3").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+        File(manager.sharedLinuxDir(), "bin/sh").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+        File(manager.sharedLinuxDir(), "usr/bin/python3").apply { parentFile?.mkdirs(); writeText("#!/bin/sh\n") }
+
+        assertFalse(manager.isOwnRootfsLegacyShadowed(root))
+        assertEquals(manager.ownLinuxDir(root), manager.linuxDir(root))
+    }
+
+    @Test
+    fun hasPythonToolchainDetectsDanglingProotSymlink() {
+        val rootDir = Files.createTempDirectory("workspace-py-symlink-test").toFile()
+        val targetLink = File(rootDir, "usr/bin/python3")
+        targetLink.parentFile?.mkdirs()
+        val created = runCatching {
+            Files.createSymbolicLink(targetLink.toPath(), java.nio.file.Path.of("/usr/bin/python3.12"))
+        }.isSuccess
+        org.junit.Assume.assumeTrue("Symbolic link creation not permitted in this environment", created)
+
+        assertTrue(WorkspaceManager.hasPythonToolchain(rootDir))
+    }
+
     private fun tarGz(vararg entries: TarTestEntry): ByteArray {
         val output = ByteArrayOutputStream()
         GZIPOutputStream(output).use { gzip ->

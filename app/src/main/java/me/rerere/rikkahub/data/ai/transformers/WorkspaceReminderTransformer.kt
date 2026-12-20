@@ -50,7 +50,7 @@ class WorkspaceReminderTransformer(
             return if (rpWorkshopPrompt.isNotBlank()) {
                 messages.withPrompt(
                     rpWorkshopPrompt +
-                        "\n\nNote: The Linux Rootfs for this workspace is not ready yet, so shell/file tools are temporarily unavailable. You can still use `rp_*` tools to read and update RP memories and graphs."
+                        "\n\nNote: The Linux Rootfs for this workspace is not ready yet, so shell/file tools are temporarily unavailable. You still have full direct `rp_*` tools to read and manage characters, conversations, memories, graphs, lorebooks, personas, and snapshots."
                 )
             } else {
                 messages
@@ -272,18 +272,25 @@ private fun buildRpWorkshopAgentPrompt(
                 appendLine("- ${c.name.ifBlank { "Unnamed" }} (assistant_id=${c.id}, memory_enabled=${c.enableMemory})")
             }
             if (scoped.size > 30) {
-                appendLine("- ... and ${scoped.size - 30} more (call `rp_list_characters` or read `$rpRoot/manifest.json`)")
+                appendLine("- ... and ${scoped.size - 30} more (call `rp_character` to list all)")
             }
         }
         appendLine()
-        appendLine("White-box RP data & workflow:")
-        appendLine("- A fresh read-only mirror of ALL RP data—character profiles, memories (`.md`), temporal graphs (`graph.json`), lorebooks (`lorebooks.json`), user personas (`personas.json`), and full conversation transcripts (`.md` + `.jsonl` with message #positions)—is synced at `$rpRoot/`.")
-        appendLine("- Use `workspace_shell` (`python3`, `rg`, `jq`, `sqlite3`, `git`) freely to inspect long transcripts, audit foreshadowing/continuity, compile chapters, or build reusable scripts in `/workspace/scripts/`.")
-        appendLine("- A zero-dependency helper library `/workspace/scripts/kairos_rp.py` is pre-installed and on `PYTHONPATH`: you can write one-liners or custom scripts with `import kairos_rp as rp; c = rp.character('...')` (plus `rp.lorebooks()` and `rp.personas()`) to build new tools in seconds.")
-        appendLine("- To save changes back into Kairos's database, ALWAYS use `rp_memory_*`, `rp_graph_*`, `rp_lorebook_*`, `rp_create_continuation_chat`, and `rp_mark_dream_done` rather than editing files inside `$rpRoot/`.")
-        appendLine("- Cross-character world sync: when an event in Character A's storyline affects Character B in the same world, inspect A's transcript and update both characters via `rp_memory_*` / `rp_graph_*` or a shared lorebook via `rp_lorebook_upsert_entry`.")
-        appendLine("- Built-in white-box skills and reference Python scripts live in `/builtin_skills/`. Use `use_skill` when relevant, and encourage building or adapting custom scripts in `/workspace/scripts/` (documenting useful ones in `/workspace/AGENTS.md`).")
-        appendLine("- Communicate clearly, concisely, and transparently about what you inspected and changed so the user can review or ask for revisions.")
+        appendLine("Direct native tools (PREFERRED — 7 consolidated live DB tools, zero sync delay):")
+        appendLine("- `rp_character`: list/read/update characters & cards (auto-snapshot before edit)")
+        appendLine("- `rp_conversation`: list/search (keyword/regex)/read (offset/limit/tail)/edit/delete messages, create continuation chat, mark dream done")
+        appendLine("- `rp_memory`: list/read/read_all/write/str_replace/append/rename/delete memory files")
+        appendLine("- `rp_graph`: dump/recall/upsert/delete_node/delete_edge/merge_nodes on temporal relationship graph")
+        appendLine("- `rp_lorebook`: list/upsert_entry/delete_entry/delete/bind worldbooks")
+        appendLine("- `rp_persona`: list/upsert/delete user personas")
+        appendLine("- `rp_snapshot`: create/list/restore rollback snapshots (mutating/destructive ops auto-create a snapshot and return `snapshot_id`)")
+        appendLine()
+        appendLine("Workflow & PRoot Python direct bridge:")
+        appendLine("- Fast lane: use the 7 native `rp_*` tools directly for routine reads, searches, dumps, and targeted edits—no manual sync is needed.")
+        appendLine("- Script lane (batch scans, external card/lore cleaning, custom reusable tools): use `workspace_shell` with `/workspace/scripts/kairos_rp.py` (env vars `KAIROS_RP_API` and `KAIROS_RP_TOKEN` are auto-injected to connect straight to Kairos live DB—no manual sync required).")
+        appendLine("- Ready-to-run scripts in `/workspace/scripts/`: `rp_timeline_audit.py` (full conversation timeline/promise/conflict audit), `rp_memory_dedup.py` (memory & graph dedup/orphan checkup, `--apply` to clean with auto-snapshot), `rp_import_lore.py` (clean & import external `.md`/SillyTavern `.json` lore/cards, `--apply` to write with auto-snapshot).")
+        appendLine("- Cross-character world sync: when an event in Character A's storyline affects Character B in the same world, inspect A via `rp_conversation` and update both via `rp_memory` / `rp_graph` or a shared lorebook via `rp_lorebook`.")
+        appendLine("- Built-in white-box skills live in `/builtin_skills/` (`use_skill` when relevant). Report what you inspected and changed clearly and include returned `snapshot_id` values so the user can review or roll back.")
         append("</kairos_rp_workshop>")
     }
 }

@@ -70,6 +70,14 @@ data class MemoryConsolidationRun(
     val dreamConversationId: Uuid? = null,
     val dreamWorkspaceId: String? = null,
     val viaWorkshop: Boolean = false,
+    /** 检视过的对话标题与新增轮数/字数摘要（不含冰冷 UUID 与楼层号） */
+    val inspectedConversations: List<String> = emptyList(),
+    /** 模型最终输出的人话变更汇报与思考摘要 */
+    val assistantReport: String? = null,
+    /** 实际调用的记忆/图谱工具变更明细摘要 */
+    val toolTraceSummary: String? = null,
+    /** 若本次做梦执行前自动留存了轻量回滚快照，记录其快照 ID 供一键撤销 */
+    val rollbackSnapshotId: String? = null,
 ) {
     val hasGraphChanges: Boolean get() = addedNodes > 0 || addedEdges > 0 || supersededEdges > 0
     val hasChanges: Boolean get() = changedPaths.isNotEmpty() || deletedPaths.isNotEmpty() || hasGraphChanges
@@ -116,6 +124,16 @@ internal operator fun MemoryConsolidationRun.plus(next: MemoryConsolidationRun):
         supersededEdges = supersededEdges + next.supersededEdges,
         advancedConversations = advancedConversations + next.advancedConversations,
         duration = duration + next.duration,
+        inspectedConversations = (inspectedConversations + next.inspectedConversations).distinct(),
+        assistantReport = listOfNotNull(
+            assistantReport?.takeIf { it.isNotBlank() },
+            next.assistantReport?.takeIf { it.isNotBlank() },
+        ).joinToString("\n\n").ifBlank { null },
+        toolTraceSummary = listOfNotNull(
+            toolTraceSummary?.takeIf { it.isNotBlank() },
+            next.toolTraceSummary?.takeIf { it.isNotBlank() },
+        ).joinToString("\n").ifBlank { null },
+        rollbackSnapshotId = next.rollbackSnapshotId ?: rollbackSnapshotId,
     )
 }
 
@@ -129,6 +147,8 @@ data class MemoryConsolidationStatus(
     val activeDreamWorkspaceId: String? = null,
     val lastDreamConversationId: Uuid? = null,
     val lastDreamWorkspaceId: String? = null,
+    /** 最近一次做梦整理前自动留存的轻量快照 ID，供记忆页一键撤销上次做梦 */
+    val lastDreamSnapshotId: String? = null,
 )
 
 /** 独立同步关系图谱（只读记忆库/对话，绝不改写 Markdown 记忆文件）的单次结果 */
@@ -187,6 +207,18 @@ interface MemoryConsolidationWorker {
         onProgress: (String) -> Unit,
     ): MemoryConsolidationRun? = consolidate(memoryId, conversationIds, fullReview)
 
+    /**
+     * 整理 [conversationIds] 里新增的轮次；传入 [cutoffByConvId] 时严格截断在各对话触发瞬间的截止水位线内，
+     * 绝不混入触发后用户与角色新聊的轮次，且游标最多只推进到对应 cutoff。
+     */
+    suspend fun consolidate(
+        memoryId: String,
+        conversationIds: Set<Uuid>,
+        fullReview: Boolean,
+        cutoffByConvId: Map<Uuid, Long>,
+        onProgress: (String) -> Unit,
+    ): MemoryConsolidationRun? = consolidate(memoryId, conversationIds, fullReview, onProgress)
+
     /** 仅同步关系图谱：只读记忆库与近期对话，绝不修改任何 Markdown 记忆文件或整理进度 */
     suspend fun syncGraph(memoryId: String): GraphSyncRun? = null
 
@@ -206,6 +238,17 @@ data class WorkshopDreamRunResult(
     val advancedConversations: Set<Uuid> = emptySet(),
     val summaryPreview: String? = null,
     val error: String? = null,
+    val fullReview: Boolean = false,
+    val changedPaths: List<String> = emptyList(),
+    val deletedPaths: List<String> = emptyList(),
+    val titles: Map<String, String> = emptyMap(),
+    val addedNodes: Int = 0,
+    val addedEdges: Int = 0,
+    val supersededEdges: Int = 0,
+    val inspectedConversations: List<String> = emptyList(),
+    val assistantReport: String? = null,
+    val toolTraceSummary: String? = null,
+    val rollbackSnapshotId: String? = null,
 )
 
 /** 将自动做梦落入 Kairos Agent 工坊真实可见对话线程执行，彻底消除黑盒 */
@@ -265,6 +308,10 @@ class MemoryConsolidationScheduler(
     fun graphSyncStatusOf(memoryId: String): Flow<GraphSyncStatus> =
         graphStatus.map { it[memoryId] ?: GraphSyncStatus() }.distinctUntilChanged()
 
+    fun isRunning(memoryId: String): Boolean = synchronized(lock) {
+        activeRuns[memoryId]?.job?.isActive == true || status.value[memoryId]?.running == true
+    }
+
     /** 一轮对话结束：配置了累计轮次门槛时，未满不偷跑；攒够设定轮次后自动启动后台做梦 */
     fun onTurnFinished(conversation: Conversation) {
         // 应用不在前台时，聊天生成的前台服务一释放进程就可能被冻结，空闲计时走不完。
@@ -276,6 +323,8 @@ class MemoryConsolidationScheduler(
                 val item = worker.pendingOf(conversation) ?: return@launch
                 markPending(item)
                 if (!item.automatic) return@launch
+                // 正在做梦期间收到新轮次：只静默记进 pending 池，绝不重复拉起冲突任务、绝不覆写状态或弹“暂不插队”
+                if (isRunning(item.memoryId)) return@launch
                 val bucket = synchronized(lock) { pending[item.memoryId].orEmpty() }
                 if (bucket.usesThresholdGate()) {
                     if (bucket.hasReachedAutoThreshold()) {
@@ -382,7 +431,25 @@ class MemoryConsolidationScheduler(
         job?.cancel()
     }
 
-    /** 工坊 Agent 显式调用 rp_mark_dream_done 后，立即同步清理内存中的待整理计数，消除残留提示。 */
+    /** 撤销上次做梦并恢复快照后，清除已失效的最近快照 ID，避免记忆页继续展示过期撤销入口。 */
+    fun clearLastDreamSnapshot(memoryId: String, snapshotId: String? = null) {
+        updateStatus(memoryId) { current ->
+            val clearSnapshot = snapshotId == null || current.lastDreamSnapshotId == snapshotId
+            val updatedLastRun = current.lastRun?.let { last ->
+                if (snapshotId == null || last.rollbackSnapshotId == snapshotId) {
+                    last.copy(rollbackSnapshotId = null)
+                } else {
+                    last
+                }
+            }
+            current.copy(
+                lastDreamSnapshotId = if (clearSnapshot) null else current.lastDreamSnapshotId,
+                lastRun = updatedLastRun,
+            )
+        }
+    }
+
+    /** 工坊 Agent 显式调用 rp_conversation(action="mark_dream_done") 后，立即同步清理内存中的待整理计数，消除残留提示。 */
     fun markExternallyDone(memoryId: String, conversationIds: Set<Uuid>) {
         val remaining = synchronized(lock) {
             failed -= memoryId
@@ -537,7 +604,7 @@ class MemoryConsolidationScheduler(
 
     private fun launchRun(memoryId: String, hold: AutoCloseable? = null): Boolean {
         val (token, jobToStart) = synchronized(lock) {
-            if (activeRuns[memoryId]?.job?.isActive == true) return false
+            if (activeRuns[memoryId]?.job?.isActive == true || status.value[memoryId]?.running == true) return false
             val nextToken = runTokenSeq.incrementAndGet()
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 runAutomatically(memoryId, token = nextToken)
@@ -592,8 +659,8 @@ class MemoryConsolidationScheduler(
         val initialTurns = initialPending.values.sumOf { it.turns }
         val initialChars = initialPending.values.sumOf { it.chars }
 
-        // 自动做梦默认在 Kairos Agent 工坊的可见对话线程中执行（用户可随时点进看过程、看完整汇报、直接沟通修改）
-        val activeWorkshopRunner = if (!manual) workshopDreamRunner?.invoke() else null
+        // 自动与手动做梦均优先走极速冻结快照 + 白盒工坊落盘通道（用户可随时点进看变更汇报、直接沟通返工/撤回）
+        val activeWorkshopRunner = workshopDreamRunner?.invoke()
         if (activeWorkshopRunner != null) {
             return@withLock runInWorkshop(
                 runner = activeWorkshopRunner,
@@ -602,6 +669,7 @@ class MemoryConsolidationScheduler(
                 initialPending = initialPending,
                 initialTurns = initialTurns,
                 initialChars = initialChars,
+                manual = manual,
                 token = token,
             )
         }
@@ -651,6 +719,8 @@ class MemoryConsolidationScheduler(
                     activeDreamConversationId = null,
                     activeDreamWorkspaceId = null,
                     lastRun = run ?: it.lastRun,
+                    lastDreamSnapshotId = run?.rollbackSnapshotId?.takeIf { id -> id.isNotBlank() }
+                        ?: it.lastDreamSnapshotId,
                 )
             }
             if (isCurrentRun(memoryId, token)) {
@@ -669,7 +739,7 @@ class MemoryConsolidationScheduler(
         run
     }
 
-    /** 白盒自动做梦：在 Kairos Agent 工坊对话线程中执行，并向外广播可点击直达的对话 ID 与工作区 ID */
+    /** 白盒做梦：走极速冻结快照整理并将变更汇报落盘到 Kairos Agent 工坊可见对话线程，广播可点击直达的对话 ID 与工作区 ID */
     private suspend fun runInWorkshop(
         runner: WorkshopDreamRunner,
         memoryId: String,
@@ -677,6 +747,7 @@ class MemoryConsolidationScheduler(
         initialPending: Map<Uuid, PendingMemoryConversation>,
         initialTurns: Int,
         initialChars: Int,
+        manual: Boolean,
         token: Long,
     ): MemoryConsolidationRun? {
         val started = TimeSource.Monotonic.markNow()
@@ -702,7 +773,7 @@ class MemoryConsolidationScheduler(
                     pendingConversationIds = pendingIds,
                     pendingTurns = initialTurns,
                     pendingChars = initialChars,
-                    manual = false,
+                    manual = manual,
                     onThreadReady = { convId, wsId ->
                         if (!isCurrentRun(memoryId, token)) return@runDreamInWorkshop
                         activeConvId = convId
@@ -723,7 +794,7 @@ class MemoryConsolidationScheduler(
                                     displayName = displayName,
                                     pendingTurns = initialTurns,
                                     pendingChars = initialChars,
-                                    automatic = true,
+                                    automatic = !manual,
                                     conversationId = convId,
                                     workspaceId = wsId,
                                 )
@@ -738,7 +809,7 @@ class MemoryConsolidationScheduler(
                 )
             } catch (e: CancellationException) {
                 if (!currentCoroutineContext().isActive) throw e
-                // 用户在工坊对话框内手动点了停止生成：安静收尾，并抑制到下一轮新对话再自动触发，避免离页/切后台死循环重拉
+                // 用户手动停止：安静收尾，并抑制到下一轮新对话再自动触发，避免离页/切后台死循环重拉
                 synchronized(lock) { failed += memoryId }
                 return null
             } catch (e: Exception) {
@@ -754,13 +825,23 @@ class MemoryConsolidationScheduler(
             completedRun = MemoryConsolidationRun(
                 memoryId = memoryId,
                 finishedAt = System.currentTimeMillis(),
-                fullReview = false,
+                fullReview = result.fullReview || manual,
+                changedPaths = result.changedPaths,
+                deletedPaths = result.deletedPaths,
+                titles = result.titles,
+                addedNodes = result.addedNodes,
+                addedEdges = result.addedEdges,
+                supersededEdges = result.supersededEdges,
                 advancedConversations = result.advancedConversations,
                 duration = started.elapsedNow(),
                 error = result.error,
                 dreamConversationId = finalConvId,
                 dreamWorkspaceId = finalWsId,
                 viaWorkshop = true,
+                inspectedConversations = result.inspectedConversations,
+                assistantReport = result.assistantReport,
+                toolTraceSummary = result.toolTraceSummary,
+                rollbackSnapshotId = result.rollbackSnapshotId,
             )
 
             val remaining = synchronized(lock) {
@@ -786,9 +867,15 @@ class MemoryConsolidationScheduler(
                     lastDreamWorkspaceId = finalWsId ?: it.lastDreamWorkspaceId,
                 )
             }
-            // 重新核实数据库里在做梦期间新产生的对话轮次，确保不会被整条抹掉
+            // 重新核实数据库里在做梦期间新产生的对话轮次，确保不会被整条抹掉；若残余本身也已达标则排定时空闲接力
             if (result.error == null) {
-                runCatching { mergePending(memoryId, worker.findPending(memoryId)) }
+                val hasEligibleLeft = runCatching {
+                    mergePending(memoryId, worker.findPending(memoryId))
+                    synchronized(lock) { pending[memoryId].orEmpty().isAutoTriggerEligible() }
+                }.getOrDefault(false)
+                if (hasEligibleLeft && result.advancedConversations.isNotEmpty()) {
+                    restartTimer(memoryId)
+                }
             }
         } finally {
             hold.close()
@@ -799,6 +886,8 @@ class MemoryConsolidationScheduler(
                     activeDreamConversationId = null,
                     activeDreamWorkspaceId = null,
                     lastRun = completedRun ?: it.lastRun,
+                    lastDreamSnapshotId = completedRun?.rollbackSnapshotId?.takeIf { id -> id.isNotBlank() }
+                        ?: it.lastDreamSnapshotId,
                 )
             }
             if (isCurrentRun(memoryId, token)) {
@@ -808,7 +897,7 @@ class MemoryConsolidationScheduler(
                             memoryId = memoryId,
                             displayName = displayName,
                             run = run,
-                            automatic = true,
+                            automatic = !manual,
                             conversationId = run.dreamConversationId,
                             workspaceId = run.dreamWorkspaceId,
                         )

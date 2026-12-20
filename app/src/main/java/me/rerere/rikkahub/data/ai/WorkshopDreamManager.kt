@@ -8,12 +8,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.tools.dialogueMessages
+import me.rerere.rikkahub.data.ai.workspace.RpSnapshotManager
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.dao.MemoryConsolidationDAO
-import me.rerere.rikkahub.data.db.entity.MemoryConsolidationEntity
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.memoryTitleOf
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
@@ -116,8 +116,8 @@ internal fun buildWorkshopDreamPrompt(
     } else {
         appendLine("1. 检查该角色近期未整理的新增对话与楼层；")
     }
-    appendLine("2. 对照现有记忆与时序关系图谱，通过 `rp_memory_*` 与 `rp_graph_*` 安全更新；")
-    appendLine("3. 整理完毕后调用 `rp_mark_dream_done` 推进整理游标；")
+    appendLine("2. 对照现有记忆与时序关系图谱，通过 `rp_memory` 与 `rp_graph` 安全更新；")
+    appendLine("3. 整理完毕后调用 `rp_conversation(action=\"mark_dream_done\")` 推进整理游标；")
     appendLine("4. 最后给我一份完整清晰的变更汇报（说明检视了哪些剧情、新增/修改/删除了哪些记忆与图谱关系及原因），方便我核对，若我需要调整、撤回或补充会直接在这条对话里回复你。")
 }.trim()
 
@@ -126,10 +126,87 @@ internal fun buildWorkshopDreamTitle(assistantName: String): String {
     return "做梦整理 · $label"
 }
 
+/** 构造白盒做梦记录的简明触发摘要（USER 消息），绝不输出冰冷 UUID 与楼层号。 */
+internal fun buildWorkshopDreamTriggerSummary(
+    assistantName: String,
+    manual: Boolean,
+    inspectedConversations: List<String>,
+    pendingTurns: Int,
+    pendingChars: Int,
+): String = buildString {
+    val charName = assistantName.ifBlank { "当前角色" }
+    val kind = if (manual) "手动做梦整理" else "自动做梦整理"
+    val stats = buildList {
+        if (pendingTurns > 0) add("约 $pendingTurns 轮")
+        if (pendingChars > 0) add("约 $pendingChars 字")
+    }.joinToString(" · ")
+    val statsSuffix = if (stats.isNotEmpty()) "（$stats）" else ""
+    append("【$kind】角色「$charName」$statsSuffix")
+    if (inspectedConversations.isNotEmpty()) {
+        append("\n检视范围：")
+        append(inspectedConversations.joinToString("、"))
+    }
+    if (manual) {
+        append("\n模式：含全库记忆与关系图谱一致性核查")
+    }
+}
+
+/** 构造白盒做梦记录的清晰变更汇报（ASSISTANT 消息），供用户核对并随时直接回复返工/撤回。 */
+internal fun buildWorkshopDreamReportMarkdown(
+    run: MemoryConsolidationRun,
+): String = buildString {
+    val summaryBits = buildList {
+        if (run.changedPaths.isNotEmpty()) {
+            val labels = run.changedPaths.joinToString("、") { path ->
+                run.titles[path]?.takeIf { it.isNotBlank() } ?: memoryTitleOf(path.substringAfterLast('/').removeSuffix(".md"))
+            }
+            add("更新记忆：$labels")
+        }
+        if (run.deletedPaths.isNotEmpty()) {
+            val labels = run.deletedPaths.joinToString("、") { path ->
+                memoryTitleOf(path.substringAfterLast('/').removeSuffix(".md"))
+            }
+            add("删除记忆：$labels")
+        }
+        val graphBits = buildList {
+            if (run.addedNodes > 0) add("新增实体 ${run.addedNodes}")
+            if (run.addedEdges > 0) add("新增关系 ${run.addedEdges}")
+            if (run.supersededEdges > 0) add("归档旧关系 ${run.supersededEdges}")
+        }
+        if (graphBits.isNotEmpty()) {
+            add("关系图谱：${graphBits.joinToString(" · ")}")
+        }
+    }
+    if (summaryBits.isNotEmpty()) {
+        appendLine("**本次变更概览**")
+        summaryBits.forEach { appendLine("- $it") }
+        appendLine()
+    }
+    val report = run.assistantReport?.trim().orEmpty()
+    if (report.isNotEmpty()) {
+        appendLine(report)
+        appendLine()
+    }
+    val trace = run.toolTraceSummary?.trim().orEmpty()
+    if (trace.isNotEmpty()) {
+        appendLine("<details><summary>执行明细（记忆与图谱工具）</summary>")
+        appendLine()
+        appendLine(trace)
+        appendLine("</details>")
+        appendLine()
+    }
+    append("_以上记录基于触发瞬间冻结的增量对话整理，不会混入期间新聊内容。若发现遗漏、写错或想撤回，直接在这条对话里回复我即可。_")
+    run.rollbackSnapshotId?.takeIf { it.isNotBlank() }?.let { snapshotId ->
+        appendLine()
+        append("已自动留存整理前快照（ID: $snapshotId），不满意可在角色记忆页一键撤销，或直接在这里回复我微调。")
+    }
+}.trim()
+
 /**
- * Kairos Agent 白盒做梦协调器：
- * - 统一管理每个角色的专属工坊做梦对话框（默认复用同一对话，保留上下文与用户约定；仅当旧对话被删除或用户主动选「新开对话」时新建）；
- * - 承担 [WorkshopDreamRunner]，将后台自动做梦直接落入真实的 Kairos Agent 工坊对话线程执行，彻底消除黑盒。
+ * 极速冻结快照 + 白盒工坊落盘做梦协调器：
+ * - 彻底废除把慢速技能指令塞进通用工坊聊天框跑 PRoot/Python/翻楼层的旧路径；
+ * - 直接复用专职记忆整理模型（[MemoryConsolidationWorker]）一次性直喂「冻结增量原文 + 现有记忆 + 现有图谱」；
+ * - 完成后将清晰中文变更汇报与工具调用明细静默写入该角色绑定的可见工坊对话，用户不满意直接回复即可由全权 Agent 返工/撤回。
  */
 class WorkshopDreamCoordinator(
     private val settingsStore: SettingsStore,
@@ -138,6 +215,9 @@ class WorkshopDreamCoordinator(
     private val consolidationDAO: MemoryConsolidationDAO,
     private val threadStore: WorkshopDreamThreadStore,
     private val lazyChatService: Lazy<ChatService>,
+    private val consolidationWorker: MemoryConsolidationWorker? = null,
+    private val lazyScheduler: Lazy<MemoryConsolidationScheduler>? = null,
+    private val rpSnapshotManager: RpSnapshotManager? = null,
 ) : WorkshopDreamRunner {
 
     private val resolveMutex = Mutex()
@@ -186,9 +266,10 @@ class WorkshopDreamCoordinator(
     }
 
     /**
-     * 手动发起白盒工坊做梦：
-     * 直接通过 [ChatService] 在目标工坊对话中初始化并发送整理指令（不依赖导航参数 autoSend，
-     * 彻底杜绝进程被杀重建后重复发送做梦指令），返回对话坐标供界面干净跳转。
+     * 手动发起极速白盒做梦：
+     * - 绝不再给通用工坊聊天框塞“请按技能自己去翻 UUID/楼层”的慢指令；
+     * - 若当前已在做梦，直接返回正在承载本次做梦的对话框坐标，绝不报错或弹“暂不插队”；
+     * - 否则立即初始化目标可见对话框并在调度器后台协程拉起极速冻结快照通道，立即返回坐标供界面跳转。
      */
     suspend fun startManualDreamInWorkshop(
         assistant: Assistant,
@@ -196,19 +277,15 @@ class WorkshopDreamCoordinator(
         pendingChars: Int = 0,
         forceNew: Boolean = false,
     ): DreamThreadRef {
+        val scheduler = lazyScheduler?.value
+        if (scheduler != null && scheduler.isRunning(assistant.memoryId)) {
+            return prepareManualDreamThread(assistant, forceNew = false)
+        }
         val ref = prepareManualDreamThread(assistant, forceNew = forceNew)
-        val prompt = buildWorkshopDreamPrompt(
-            assistantName = assistant.name,
-            assistantId = assistant.id,
-            pendingTurns = pendingTurns,
-            pendingChars = pendingChars,
-            automatic = false,
-        )
-        lazyChatService.value.sendMessage(
-            conversationId = ref.conversationId,
-            content = listOf(UIMessagePart.Text(prompt)),
-            answer = true,
-        )
+        checkNotNull(scheduler) {
+            "MemoryConsolidationScheduler 未注入 WorkshopDreamCoordinator，无法启动后台极速做梦"
+        }
+        scheduler.organize(assistant.memoryId)
         return ref
     }
 
@@ -244,14 +321,114 @@ class WorkshopDreamCoordinator(
                 workspaceId = null,
                 error = "未找到启用记忆的角色 ($memoryId)",
             )
+        val worker = consolidationWorker
+            ?: return WorkshopDreamRunResult(
+                conversationId = null,
+                workspaceId = null,
+                error = "未注入 MemoryConsolidationWorker，无法执行极速冻结快照做梦",
+            )
 
+        val charName = assistant.name.ifBlank { displayName }
+        val dreamTitle = buildWorkshopDreamTitle(charName)
         val ref = resolveOrCreateThread(assistant, forceNew = false)
+        lazyChatService.value.ensureWorkshopDreamConversation(
+            conversationId = ref.conversationId,
+            workspaceId = ref.workspaceId,
+            assistantId = assistant.id,
+            initialTitle = dreamTitle,
+        )
         onThreadReady(ref.conversationId, ref.workspaceId)
-        onProgress("正在 Kairos 工坊对话中整理记忆与图谱…")
+        onProgress("正在冻结增量对话快照…")
 
-        // 开始执行前先快照每条待整理对话当时的截止水位线，确保做梦期间用户新聊的消息绝不被后续游标误吞
+        // 触发瞬间快照每条待整理对话的截止水位线，确保做梦期间用户新聊的轮次绝不混入、游标绝不误吞
+        val candidateIds = if (pendingConversationIds.isNotEmpty()) {
+            pendingConversationIds
+        } else if (manual) {
+            worker.findPending(memoryId).map { it.conversationId }.toSet()
+        } else {
+            emptySet()
+        }
+        val cutoffByConvId = snapshotCutoffs(candidateIds)
+        if (!manual && cutoffByConvId.isEmpty()) {
+            return WorkshopDreamRunResult(
+                conversationId = ref.conversationId,
+                workspaceId = ref.workspaceId,
+                summaryPreview = "当前没有新的已完成对话需要整理",
+            )
+        }
+
+        val targetIds = if (cutoffByConvId.isNotEmpty()) cutoffByConvId.keys else candidateIds
+        // 做梦改前自动落盘轻量快照，失败绝不阻断整理主流程
+        val rollbackSnapshotId = runCatching {
+            rpSnapshotManager?.createSnapshot(
+                assistantId = assistant.id,
+                reason = if (manual) "manual_dream" else "auto_dream",
+            )?.id
+        }.getOrNull()
+        val run = worker.consolidate(
+            memoryId = memoryId,
+            conversationIds = targetIds,
+            fullReview = manual,
+            cutoffByConvId = cutoffByConvId,
+            onProgress = onProgress,
+        ) ?: return WorkshopDreamRunResult(
+            conversationId = ref.conversationId,
+            workspaceId = ref.workspaceId,
+            summaryPreview = "本次无新增需长期保存的内容",
+        )
+        val runWithSnapshot = if (!run.rollbackSnapshotId.isNullOrBlank()) {
+            run
+        } else {
+            run.copy(rollbackSnapshotId = rollbackSnapshotId)
+        }
+
+        val triggerSummary = buildWorkshopDreamTriggerSummary(
+            assistantName = charName,
+            manual = manual,
+            inspectedConversations = runWithSnapshot.inspectedConversations,
+            pendingTurns = pendingTurns,
+            pendingChars = pendingChars,
+        )
+        val reportText = buildWorkshopDreamReportMarkdown(runWithSnapshot)
+
+        // 白盒落盘：静默追加到可见工坊对话（若用户正在该对话生成回复则等待该步完成，绝不弹窗报"暂不插队"）
+        lazyChatService.value.recordWorkshopDreamResult(
+            conversationId = ref.conversationId,
+            workspaceId = ref.workspaceId,
+            assistantId = assistant.id,
+            initialTitle = dreamTitle,
+            triggerSummary = triggerSummary,
+            reportText = reportText,
+        )
+
+        val preview = (runWithSnapshot.assistantReport ?: reportText).lineSequence()
+            .firstOrNull { it.isNotBlank() }
+            ?.trim()
+            ?.take(160)
+
+        return WorkshopDreamRunResult(
+            conversationId = ref.conversationId,
+            workspaceId = ref.workspaceId,
+            advancedConversations = runWithSnapshot.advancedConversations,
+            summaryPreview = preview,
+            error = runWithSnapshot.error,
+            fullReview = runWithSnapshot.fullReview,
+            changedPaths = runWithSnapshot.changedPaths,
+            deletedPaths = runWithSnapshot.deletedPaths,
+            titles = runWithSnapshot.titles,
+            addedNodes = runWithSnapshot.addedNodes,
+            addedEdges = runWithSnapshot.addedEdges,
+            supersededEdges = runWithSnapshot.supersededEdges,
+            inspectedConversations = runWithSnapshot.inspectedConversations,
+            assistantReport = runWithSnapshot.assistantReport,
+            toolTraceSummary = runWithSnapshot.toolTraceSummary,
+            rollbackSnapshotId = runWithSnapshot.rollbackSnapshotId,
+        )
+    }
+
+    private suspend fun snapshotCutoffs(conversationIds: Set<Uuid>): Map<Uuid, Long> {
         val cutoffByConvId = mutableMapOf<Uuid, Long>()
-        for (convId in pendingConversationIds) {
+        for (convId in conversationIds) {
             val conv = lazyChatService.value.getConversation(convId)
                 ?: conversationRepository.getConversationById(convId)
                 ?: continue
@@ -267,45 +444,6 @@ class WorkshopDreamCoordinator(
                 cutoffByConvId[convId] = computed
             }
         }
-
-        val prompt = buildWorkshopDreamPrompt(
-            assistantName = assistant.name.ifBlank { displayName },
-            assistantId = assistant.id,
-            pendingTurns = pendingTurns,
-            pendingChars = pendingChars,
-            pendingConversationIds = pendingConversationIds,
-            automatic = !manual,
-        )
-
-        val reply = lazyChatService.value.runWorkshopDreamTurn(
-            conversationId = ref.conversationId,
-            workspaceId = ref.workspaceId,
-            assistantId = assistant.id,
-            initialTitle = buildWorkshopDreamTitle(assistant.name.ifBlank { displayName }),
-            prompt = prompt,
-        )
-
-        // 若 Agent 本轮正常完成但漏调 rp_mark_dream_done，按启动前快照水位线补推游标（外键容错，绝不误吞期间新消息）
-        // 若 reply 为空或空白，仅确认已由工具推进过的游标，绝不盲推
-        val advanced = mutableSetOf<Uuid>()
-        val shouldBackfill = !reply.isNullOrBlank()
-        for ((convId, cutoff) in cutoffByConvId) {
-            val latest = runCatching { consolidationDAO.getConsolidatedAt(convId.toString()) }.getOrNull() ?: 0L
-            if (latest >= cutoff) {
-                advanced += convId
-            } else if (shouldBackfill) {
-                val ok = runCatching {
-                    consolidationDAO.upsert(MemoryConsolidationEntity(convId.toString(), cutoff))
-                }.isSuccess
-                if (ok) advanced += convId
-            }
-        }
-
-        return WorkshopDreamRunResult(
-            conversationId = ref.conversationId,
-            workspaceId = ref.workspaceId,
-            advancedConversations = advanced,
-            summaryPreview = reply?.trim()?.take(160),
-        )
+        return cutoffByConvId
     }
 }

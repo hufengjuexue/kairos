@@ -20,6 +20,7 @@ import me.rerere.rikkahub.data.ai.MemoryConsolidator
 import me.rerere.rikkahub.data.ai.RequestLoggingInterceptor
 import me.rerere.rikkahub.data.ai.WorkshopDreamCoordinator
 import me.rerere.rikkahub.data.ai.WorkshopDreamThreadStore
+import me.rerere.rikkahub.data.ai.workspace.RpSnapshotManager
 import me.rerere.rikkahub.data.ai.TranslationHandler
 import me.rerere.rikkahub.data.ai.UsageRecorder
 import me.rerere.rikkahub.data.ai.account.ProviderAccountManager
@@ -176,6 +177,9 @@ val dataSourceModule = module {
             consolidationDAO = get(),
             threadStore = get(),
             lazyChatService = lazy { get() },
+            consolidationWorker = get<MemoryConsolidator>(),
+            lazyScheduler = lazy { get<MemoryConsolidationScheduler>() },
+            rpSnapshotManager = get<RpSnapshotManager>(),
         )
     }
 

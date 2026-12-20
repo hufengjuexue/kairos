@@ -45,6 +45,7 @@ private const val IF_VERSION_DESCRIPTION =
 fun buildMemoryTools(
     repository: MemoryRepository,
     assistantId: String,
+    onMemoryMutated: (suspend () -> Unit)? = null,
 ): List<Tool> = listOf(
     Tool(
         name = MemoryToolNames.READ,
@@ -110,7 +111,7 @@ fun buildMemoryTools(
             val content = args.string("content")
             guarded(content) {
                 repository.writeFile(assistantId, path, content, args.string("if_version"))
-            }.toToolOutput(path)
+            }.notifyAndFormat(path, onMemoryMutated)
         }
     ),
     Tool(
@@ -135,7 +136,7 @@ fun buildMemoryTools(
             val newStr = args.string("new_str")
             guarded(newStr) {
                 repository.replaceInFile(assistantId, path, args.string("old_str"), newStr, args.string("if_version"))
-            }.toToolOutput(path)
+            }.notifyAndFormat(path, onMemoryMutated)
         }
     ),
     Tool(
@@ -157,7 +158,7 @@ fun buildMemoryTools(
             if (content.isBlank()) error("content must not be blank")
             guarded(content) {
                 repository.appendToFile(assistantId, path, content, args.string("if_version"))
-            }.toToolOutput(path)
+            }.notifyAndFormat(path, onMemoryMutated)
         }
     ),
     Tool(
@@ -174,7 +175,7 @@ fun buildMemoryTools(
         },
         execute = { args ->
             val path = args.string("path")
-            repository.deleteFile(assistantId, path, args.string("if_version")).toToolOutput(path)
+            repository.deleteFile(assistantId, path, args.string("if_version")).notifyAndFormat(path, onMemoryMutated)
         }
     ),
     Tool(
@@ -232,6 +233,16 @@ private inline fun guarded(content: String, write: () -> MemoryWriteResult): Mem
         "Refused: the content looks like it contains $forbidden, which is never stored in memory. " +
             "Leave it out, and tell the user in one sentence that it cannot be saved."
     )
+}
+
+private suspend fun MemoryWriteResult.notifyAndFormat(
+    path: String,
+    onMemoryMutated: (suspend () -> Unit)?,
+): List<UIMessagePart> {
+    if (this is MemoryWriteResult.Success) {
+        runCatching { onMemoryMutated?.invoke() }
+    }
+    return toToolOutput(path)
 }
 
 // 冲突时带上最新内容和版本，模型可以在同一轮里合并后重试

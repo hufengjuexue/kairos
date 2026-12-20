@@ -371,9 +371,40 @@ class MemoryGraphRepository(
         dao.deleteEdgeById(edgeId)
     }
 
+    /** 按助手作用域删除单条关系边，返回是否实际找到并删除 */
+    suspend fun deleteEdge(assistantId: String, edgeId: String): Boolean = writeLock.withLock {
+        val existing = dao.getEdgeById(edgeId.trim()) ?: return@withLock false
+        if (existing.assistantId != assistantId) return@withLock false
+        dao.deleteEdgeById(existing.id)
+        true
+    }
+
     suspend fun deleteNode(nodeId: String) = writeLock.withLock {
         dao.deleteEdgesByNode(nodeId)
         dao.deleteNodeById(nodeId)
+    }
+
+    /** 按节点 ID 或名称/别名在指定助手下删除节点及其全部关联边，返回是否实际找到并删除 */
+    suspend fun deleteNode(assistantId: String, nodeIdOrName: String): Boolean = writeLock.withLock {
+        val target = resolveNode(dao.getNodes(assistantId), nodeIdOrName) ?: return@withLock false
+        dao.deleteEdgesByNode(target.id)
+        dao.deleteNodeById(target.id)
+        true
+    }
+
+    private fun resolveNode(nodes: List<MemoryGraphNodeEntity>, nodeIdOrName: String): MemoryGraphNodeEntity? {
+        val trimmed = nodeIdOrName.trim()
+        if (trimmed.isEmpty()) return null
+        nodes.firstOrNull { it.id == trimmed }?.let { return it }
+        val norm = MemoryGraphSnapshot.normalizeGraphName(MemoryGraphSnapshot.sanitizeEntityName(trimmed))
+        if (norm.isEmpty()) return null
+        nodes.firstOrNull { it.nameNormalized == norm }?.let { return it }
+        nodes.firstOrNull { entity ->
+            parseAliasesJson(entity.aliasesJson)
+                .filter { it != MANUAL_SUMMARY_LOCK_TOKEN }
+                .any { MemoryGraphSnapshot.normalizeGraphName(it) == norm }
+        }?.let { return it }
+        return null
     }
 
     suspend fun updateNodeSummary(nodeId: String, summary: String) = writeLock.withLock {
@@ -440,12 +471,15 @@ class MemoryGraphRepository(
      */
     suspend fun mergeNodes(
         assistantId: String,
-        sourceNodeId: String,
-        targetNodeId: String,
+        sourceIdOrName: String,
+        targetIdOrName: String,
     ): Boolean = writeLock.withLock {
+        val nodes = dao.getNodes(assistantId)
+        val sourceEntity = resolveNode(nodes, sourceIdOrName) ?: return@withLock false
+        val targetEntity = resolveNode(nodes, targetIdOrName) ?: return@withLock false
+        val sourceNodeId = sourceEntity.id
+        val targetNodeId = targetEntity.id
         if (sourceNodeId == targetNodeId) return@withLock false
-        val sourceEntity = dao.getNodeById(sourceNodeId) ?: return@withLock false
-        val targetEntity = dao.getNodeById(targetNodeId) ?: return@withLock false
         if (sourceEntity.assistantId != assistantId || targetEntity.assistantId != assistantId) {
             return@withLock false
         }

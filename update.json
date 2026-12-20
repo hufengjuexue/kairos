@@ -1,17 +1,17 @@
 {
-  "version": "2.2.1",
-  "versionCode": 228,
-  "publishedAt": "2026-12-19T09:02:30Z",
-  "changelog": "Kairos v2.2.1（全链路稳定性深度加固、Gemini Helium 入池、检索与日志提速、强制 HTTP/1.1 版）：\n\n1. 【Google 号池竞态根治、防误报与 Gemini Helium 入池】修复 `GoogleProvider` / `InteractionsAPI` 流终结与超时 watchdog 竞态（杜绝双重上报 504 与误杀新流）；`onEvent` 仅在产出实质内容后才取消首包超时并上报成功，未吐内容前的 SSE 内嵌 error 自动切号；`reportSuccess` 严格保护未过期的 `RPD_EXHAUSTED` 当日冷却；跨模型降级同步修正 `thinkingConfig` / `thinking_level` 防 400 断链；本地超时/断网改用 15s 短冷却、状态码补齐 402/404 降级切换、`onFailure` 复用 `parseErrorDetail()` 保留 HTTP 状态码；落盘升级为 `.tmp` 原子写 + 250ms 后台防抖；新增 `ModelRegistry.GEMINI_HELIUM` 与 `gemini-helium` 号池桶（20/日，支持全 5 档 `thinking_level`，降级链 `Helium → Hydrogen → 3.8 → 3.6 → 前 2 把 Key 3.5fl`）。\n2. 【实事求是的新手引导与设置说明】不再夸大主力免费 Key（`5 RPM / 20 RPD` 易撞墙且有封项目 API 权限风险），重点突出真正稳的免费三件套：**Embedding 2**（1,000 次/日）、**Decision 2**（10,000 次/日）与 **3.5 Flash-Lite**（500 次/日 稳定生成标题与轻辅助）。\n3. 【工坊做梦、RP 工具与抗截断加固】`MemoryConsolidationScheduler` 引入代际令牌修复「停止」失效与旧任务覆盖新状态，游标卡死停止每 2 分钟死循环烧额度，撤回取消复位 `running`；`WorkshopDreamManager` 与 `rp_mark_dream_done` 修复未结束轮次被跳过及超过 12 轮水位线卡死；`rp_lorebook_upsert_entry` 局部更新不再静默覆盖既有字段；`ChatService` 增加取消归属校验防误杀同对话新回合；`AgentLoop` 遇到 `SAFETY` 空回零重试、统计正文前剥离 `<think>`、续写防闭合代码块误判，`Truncation` 补齐 XML 闭合标签及 `:：;；`。\n4. 【记忆检索、请求日志安全与性能提速】`RequestLoggingInterceptor` 与 `HttpLoggingInterceptor` 补齐全敏感头脱敏、修复超长响应 `usage` 伪造与 SSE 正文误解析，流断连异常透传日志；`MemoryGraph` 懒建邻接索引消除 O(N·E) 扫边；`VectorStoreCache` 升级内存 LRU + 原子写；`MemoryVectorTailTransformer` 先查 query 向量、节点编辑更新 `graphHash`、同名节点防碰撞、冻结缓存改 LRU；`ChatRequestFactory` 跳过空工具提示保护前缀缓存；`LogPage` 大 JSON 异步解析（>64KB 按需展开树），`JsonTree` 改 `remember` 防 SavedState 过大。\n5. 【实用新增与上游同步】网络设置新增强制 **HTTP/1.1** 开关（缓解部分代理 HTTP/2 大请求 `stream was reset: CANCEL`）；Codex 客户端版本升至 `0.177.4`；`SshShell` 妥善响应中断退出。",
+  "version": "2.3.0",
+  "versionCode": 229,
+  "publishedAt": "2026-12-20T08:40:00Z",
+  "changelog": "Kairos v2.3.0（工坊 Agent 重构、7 大原生直连工具、PRoot 本机真库通道与极速做梦版）：\n\n1. 【精简 7 大全权限 RP 原生直连工具】将碎片化 RP 工具合并为 `rp_character`、`rp_conversation`、`rp_memory`、`rp_graph`、`rp_lorebook`、`rp_persona`、`rp_snapshot` 7 个高内聚直连工具（`action` 分派，写入前自动快照留档），彻底移除多余的“同步 RP 数据到工坊”与设置内重复桥接入口。\n2. 【打通 PRoot ⇄ Kairos 真库活通道 + 3 个实战脚本】执行 `workspace_shell` 时自动按需拉起仅监听 `127.0.0.1` 的本机内部接口并静默注入 `KAIROS_RP_API` / `KAIROS_RP_TOKEN`（输出自动脱敏）；`scripts/kairos_rp.py` 升级为纯标准库直连客户端，内置 `rp_timeline_audit.py`（全量时间线与约定审计）、`rp_memory_dedup.py`（记忆与图谱体检去重）、`rp_import_lore.py`（外部 Markdown / 酒馆角色卡与世界书清洗入库）；同步在「Web 服务器」开放局域网纯文本 RP API 与一次性令牌。\n3. 【极速冻结快照做梦与一键撤销闭环】做梦触发瞬间冻结当前批次对话直接直连整理，大幅提速并杜绝楼层黑话；前台继续聊天零阻塞、不报“工坊正忙”、不往正在整理的批次里塞新消息；整理前强制自动建快照，角色记忆页新增「一键撤销上次做梦」，工坊抽屉「自动做梦记录」支持默认续写单条线程 + 右侧一键「新开做梦对话」。\n4. 【工坊前端清晰分层与开箱实战示例】工坊详情页首屏只留人直接操作的「绑定角色（含快捷快照回滚）」「Agent 预设（4 套示例）」「4 张开箱实战示例卡（点击自动切预设并拉起工坊开跑）」；AI 规则、文件、PRoot 运行环境与完整快照管理收口至底部折叠透明白盒区。\n5. 【底层问题修复】修复旧版无 `python3` 的独立 Linux 镜像遮蔽 APK 内置共享 Ubuntu 工具链的问题（支持一键清理迁移）；修复部分 Google 协议中转返回全 0 `usageMetadata` 时误显示 `0 / 1M · 0%` 的问题。",
   "downloads": [
     {
-      "name": "kairos-2.2.1-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.2.1/kairos-2.2.1-arm64-v8a.apk",
+      "name": "kairos-2.3.0-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.0/kairos-2.3.0-arm64-v8a.apk",
       "size": "约 60 MB"
     },
     {
-      "name": "kairos-2.2.1-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.2.1/kairos-2.2.1-universal.apk",
+      "name": "kairos-2.3.0-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.0/kairos-2.3.0-universal.apk",
       "size": "约 63 MB"
     }
   ]

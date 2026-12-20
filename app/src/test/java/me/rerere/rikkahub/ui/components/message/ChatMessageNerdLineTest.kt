@@ -180,4 +180,28 @@ class ChatMessageNerdLineTest {
             ),
         )
     }
+
+    @Test
+    fun `resolveContextTokens uses prompt plus completion and falls back to totalTokens`() {
+        assertEquals(
+            1250,
+            resolveContextTokens(TokenUsage(promptTokens = 1000, completionTokens = 250, totalTokens = 1250)),
+        )
+        assertEquals(
+            980,
+            resolveContextTokens(TokenUsage(promptTokens = 0, completionTokens = 0, totalTokens = 980)),
+        )
+        assertEquals(
+            0,
+            resolveContextTokens(TokenUsage(promptTokens = 0, completionTokens = 0, totalTokens = 0)),
+        )
+    }
+
+    @Test
+    fun `isContextUnknown flags historical zero-usage messages that already produced output`() {
+        assertTrue(isContextUnknown(contextTokens = 0, textChars = 42, reasoningChars = 0))
+        assertTrue(isContextUnknown(contextTokens = 0, textChars = 0, reasoningChars = 15))
+        assertEquals(false, isContextUnknown(contextTokens = 0, textChars = 0, reasoningChars = 0))
+        assertEquals(false, isContextUnknown(contextTokens = 512, textChars = 42, reasoningChars = 10))
+    }
 }

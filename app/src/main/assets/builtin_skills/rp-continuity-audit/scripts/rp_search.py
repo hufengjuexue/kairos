@@ -15,7 +15,7 @@ RP_ROOT = Path("/workspace/.kairos/rp")
 def load_characters(char_filter):
     manifest_path = RP_ROOT / "manifest.json"
     if not manifest_path.exists():
-        print(f"[错误] 未找到 {manifest_path}，请先调用 rp_sync_data。", file=sys.stderr)
+        print(f"[错误] 未找到 {manifest_path}，请优先使用直连数据库的 rp_conversation(action='search'/'read') 或 scripts/kairos_rp.py。", file=sys.stderr)
         sys.exit(1)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     chars = manifest.get("characters", [])

@@ -17,10 +17,13 @@ import io.ktor.server.response.respond
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import me.rerere.rikkahub.data.ai.workspace.RpSnapshotManager
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.data.repository.MemoryGraphRepository
+import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.utils.JsonInstant
 import me.rerere.rikkahub.web.dto.ErrorResponse
@@ -32,6 +35,7 @@ import me.rerere.rikkahub.web.routes.conversationRoutes
 import me.rerere.rikkahub.web.routes.eventsRoutes
 import me.rerere.rikkahub.web.routes.filesRoutes
 import me.rerere.rikkahub.web.routes.folderRoutes
+import me.rerere.rikkahub.web.routes.rpDataRoutes
 import me.rerere.rikkahub.web.routes.settingsRoutes
 import java.security.MessageDigest
 
@@ -59,7 +63,11 @@ fun Application.configureWebApi(
     conversationRepo: ConversationRepository,
     folderRepo: FolderRepository,
     settingsStore: SettingsStore,
-    filesManager: FilesManager
+    filesManager: FilesManager,
+    memoryRepository: MemoryRepository,
+    memoryGraphRepository: MemoryGraphRepository,
+    rpSnapshotManager: RpSnapshotManager,
+    rpBridgeToken: String? = null,
 ) {
     val jwtEnabled = settingsStore.settingsFlow.value.webServerJwtEnabled
 
@@ -152,6 +160,16 @@ fun Application.configureWebApi(
 
             aiIconRoutes(context)
 
+            // /api/rp/** 无论全局 JWT 是否开启，始终强制校验一次性 Token 或有效 JWT
+            rpDataRoutes(
+                settingsStore = settingsStore,
+                conversationRepo = conversationRepo,
+                memoryRepository = memoryRepository,
+                memoryGraphRepository = memoryGraphRepository,
+                rpSnapshotManager = rpSnapshotManager,
+                rpBridgeToken = rpBridgeToken,
+            )
+
             if (jwtEnabled) {
                 authenticate(WEB_AUTH_PROVIDER) {
                     conversationRoutes(chatService, conversationRepo, folderRepo, settingsStore)
@@ -187,7 +205,7 @@ private fun createWebJwt(secret: String): Pair<String, Long> {
     return token to expiresAt
 }
 
-private fun verifyWebJwt(token: String, secret: String): Boolean {
+internal fun verifyWebJwt(token: String, secret: String): Boolean {
     return WebJwt.verify(
         token = token,
         secret = secret,
@@ -197,7 +215,7 @@ private fun verifyWebJwt(token: String, secret: String): Boolean {
     )
 }
 
-private fun extractBearerToken(authorizationHeader: String?): String? {
+internal fun extractBearerToken(authorizationHeader: String?): String? {
     if (authorizationHeader.isNullOrBlank()) return null
     val prefix = "Bearer "
     if (!authorizationHeader.startsWith(prefix, ignoreCase = true)) return null
@@ -209,6 +227,6 @@ private fun extractAccessToken(authorizationHeader: String?, queryToken: String?
         ?: queryToken?.trim()?.takeIf { it.isNotEmpty() }
 }
 
-private fun secureEquals(left: String, right: String): Boolean {
+internal fun secureEquals(left: String, right: String): Boolean {
     return MessageDigest.isEqual(left.toByteArray(Charsets.UTF_8), right.toByteArray(Charsets.UTF_8))
 }

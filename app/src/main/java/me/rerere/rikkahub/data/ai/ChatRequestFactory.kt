@@ -308,12 +308,13 @@ class ChatRequestFactory(
                     }
                 }
 
-                // 工坊自动镜像同步失败提示（不阻塞对话，告知 Agent 可按需手动调用 rp_sync_data）
+                // 工坊自动镜像同步失败提示（不阻塞对话；原生 rp_* 工具直连数据库不受影响）
                 if (turn.isWorkspaceChat && !turn.rpSyncWarning.isNullOrBlank()) {
                     if (isNotEmpty()) appendLine()
                     append(
-                        "[Note] Automatic RP data mirror sync before this turn failed (${turn.rpSyncWarning}). " +
-                            "Files under /workspace/.kairos/rp/ may be stale; call `rp_sync_data` manually if you need a fresh snapshot."
+                        "[Note] Background RP mirror refresh skipped/failed (${turn.rpSyncWarning}). " +
+                            "Native `rp_*` tools always read/write the live database directly without needing a mirror; " +
+                            "shell commands referencing `.kairos/rp/` will retry refreshing the mirror automatically."
                     )
                 }
 

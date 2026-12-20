@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -18,6 +19,8 @@ import me.rerere.rikkahub.data.ai.GraphSyncStatus
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.MemoryConsolidationStatus
 import me.rerere.rikkahub.data.ai.WorkshopDreamCoordinator
+import me.rerere.rikkahub.data.ai.workspace.RpSnapshotManager
+import me.rerere.rikkahub.data.ai.workspace.RpSnapshotSummary
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
@@ -48,11 +51,15 @@ class AssistantDetailVM(
     private val skillManager: SkillManager,
     private val workspaceRepository: WorkspaceRepository,
     private val workshopDreamCoordinator: WorkshopDreamCoordinator,
+    private val rpSnapshotManager: RpSnapshotManager,
 ) : ViewModel() {
     private val assistantId = Uuid.parse(id)
 
     private val _skills = MutableStateFlow<List<SkillMetadata>>(emptyList())
     val skills = _skills.asStateFlow()
+
+    private val _restoringDreamSnapshot = MutableStateFlow(false)
+    val restoringDreamSnapshot: StateFlow<Boolean> = _restoringDreamSnapshot.asStateFlow()
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -264,9 +271,29 @@ class AssistantDetailVM(
         memoryConsolidationScheduler.syncGraph(memoryId)
     }
 
-    /** 一键撤回上次关系图谱同步，恢复到同步前快照 */
+    /** 一键撤销上次关系图谱同步，恢复到同步前快照 */
     fun undoLastGraphSync() {
         memoryConsolidationScheduler.undoLastGraphSync(memoryId)
+    }
+
+    /** 一键撤销做梦：从整理前自动留存的快照还原该角色的记忆文件、关系图谱与设定 */
+    suspend fun restoreDreamSnapshot(snapshotId: String): Result<RpSnapshotSummary> {
+        if (!_restoringDreamSnapshot.compareAndSet(false, true)) {
+            return Result.failure(IllegalStateException("正在恢复快照，请稍候"))
+        }
+        return try {
+            // 还原完成后 memories / memoryGraph / assistant 均由 Room 与 SettingsStore Flow 自动刷新
+            val restored = rpSnapshotManager.restoreSnapshot(snapshotId)
+            memoryConsolidationScheduler.clearLastDreamSnapshot(memoryId, snapshotId)
+            Result.success(restored)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to restore dream snapshot: $snapshotId", e)
+            Result.failure(e)
+        } finally {
+            _restoringDreamSnapshot.value = false
+        }
     }
 
     fun deleteMemory(memory: MemoryFile) {

@@ -1,9 +1,11 @@
 package me.rerere.rikkahub.ui.pages.assistant.detail
 
 import android.text.format.DateUtils
+import android.widget.Toast
 import androidx.annotation.StringRes
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Add01
+import me.rerere.hugeicons.stroke.ArrowTurnBackward
 import me.rerere.hugeicons.stroke.Brain02
 import me.rerere.hugeicons.stroke.ChartScatter
 import me.rerere.hugeicons.stroke.Delete01
@@ -15,10 +17,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -48,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -110,7 +115,9 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
     val memoryGraph by vm.memoryGraph.collectAsStateWithLifecycle()
     val consolidation by vm.memoryConsolidation.collectAsStateWithLifecycle()
     val dreamThread by vm.dreamThread.collectAsStateWithLifecycle()
+    val restoringDreamSnapshot by vm.restoringDreamSnapshot.collectAsStateWithLifecycle()
     val graphSync by vm.graphSync.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val navController = LocalNavController.current
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val pagerState = rememberPagerState(
@@ -143,6 +150,26 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
                     isLaunchingDream = false
                 }
             }
+        }
+    }
+
+    val restoreDreamSnapshot: (String) -> Unit = { snapshotId ->
+        scope.launch {
+            vm.restoreDreamSnapshot(snapshotId)
+                .onSuccess {
+                    Toast.makeText(
+                        context,
+                        "已还原至整理前状态（记忆、图谱与设定已恢复）",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+                .onFailure { error ->
+                    Toast.makeText(
+                        context,
+                        "撤销失败：${error.message ?: "快照可能已损坏或不存在"}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
         }
     }
 
@@ -231,6 +258,8 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
                         onOrganizeInNewThread = { launchDreamInWorkshop(true) },
                         onBackgroundOrganizeMemory = { vm.organizeMemory() },
                         onCancelOrganizeMemory = { vm.cancelOrganizeMemory() },
+                        restoringDreamSnapshot = restoringDreamSnapshot,
+                        onRestoreDreamSnapshot = restoreDreamSnapshot,
                         onOpenMemory = { path -> navController.navigate(Screen.MemoryFile(vm.memoryId, path)) },
                         onDeleteMemory = { vm.deleteMemory(it) },
                         onOpenSettings = {
@@ -631,6 +660,8 @@ private fun MemoryFilesTab(
     onOrganizeInNewThread: () -> Unit,
     onBackgroundOrganizeMemory: () -> Unit,
     onCancelOrganizeMemory: () -> Unit,
+    restoringDreamSnapshot: Boolean,
+    onRestoreDreamSnapshot: (String) -> Unit,
     onOpenMemory: (path: String) -> Unit,
     onDeleteMemory: (MemoryFile) -> Unit,
     onOpenSettings: () -> Unit,
@@ -657,6 +688,8 @@ private fun MemoryFilesTab(
                     onOrganizeInNewThread = onOrganizeInNewThread,
                     onBackgroundOrganize = onBackgroundOrganizeMemory,
                     onCancel = onCancelOrganizeMemory,
+                    restoringSnapshot = restoringDreamSnapshot,
+                    onRestoreSnapshot = onRestoreDreamSnapshot,
                 )
             }
             Box(modifier = Modifier.weight(1f)) {
@@ -696,6 +729,8 @@ private fun MemoryFilesTab(
                 onOrganizeInNewThread = onOrganizeInNewThread,
                 onBackgroundOrganize = onBackgroundOrganizeMemory,
                 onCancel = onCancelOrganizeMemory,
+                restoringSnapshot = restoringDreamSnapshot,
+                onRestoreSnapshot = onRestoreDreamSnapshot,
             )
         }
 
@@ -782,8 +817,12 @@ private fun MemoryConsolidationSection(
     onOrganizeInNewThread: () -> Unit,
     onBackgroundOrganize: () -> Unit,
     onCancel: () -> Unit,
+    restoringSnapshot: Boolean,
+    onRestoreSnapshot: (String) -> Unit,
 ) {
     val lastRun = status.lastRun
+    val rollbackSnapshotId = (status.lastDreamSnapshotId ?: lastRun?.rollbackSnapshotId)?.takeIf { it.isNotBlank() }
+    var showRollbackConfirm by remember(rollbackSnapshotId) { mutableStateOf(false) }
     val hasActiveWorkshopThread = status.activeDreamConversationId != null && !status.activeDreamWorkspaceId.isNullOrBlank()
     CardGroup {
         item(
@@ -794,7 +833,52 @@ private fun MemoryConsolidationSection(
                 else -> onOrganize
             },
             headlineContent = { Text(stringResource(R.string.memory_dream_title)) },
-            supportingContent = { Text(memoryConsolidationSummary(status, autoDreamThreshold, autoDreamCharThreshold, hasDreamThread)) },
+            supportingContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(memoryConsolidationSummary(status, autoDreamThreshold, autoDreamCharThreshold, hasDreamThread))
+                    if (!status.running) {
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(0.dp),
+                        ) {
+                            TextButton(
+                                onClick = onOrganizeInNewThread,
+                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                            ) {
+                                Icon(
+                                    imageVector = HugeIcons.Add01,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(R.string.assistant_page_memory_dream_new_thread),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            if (rollbackSnapshotId != null) {
+                                TextButton(
+                                    enabled = !restoringSnapshot,
+                                    onClick = { showRollbackConfirm = true },
+                                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = HugeIcons.ArrowTurnBackward,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (restoringSnapshot) "正在还原…" else "撤销上次做梦",
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
             trailingContent = {
                 if (status.running) {
                     Row(
@@ -844,6 +928,16 @@ private fun MemoryConsolidationSection(
                                     onClick = onOrganizeInNewThread,
                                 )
                             )
+                            if (rollbackSnapshotId != null && !restoringSnapshot) {
+                                add(
+                                    ItemAction(
+                                        text = "撤销上次做梦（回滚快照）",
+                                        icon = HugeIcons.ArrowTurnBackward,
+                                        destructive = true,
+                                        onClick = { showRollbackConfirm = true },
+                                    )
+                                )
+                            }
                             add(
                                 ItemAction(
                                     text = stringResource(R.string.assistant_page_memory_dream_background_silent),
@@ -858,6 +952,23 @@ private fun MemoryConsolidationSection(
             },
         )
     }
+
+    RikkaConfirmDialog(
+        show = showRollbackConfirm && rollbackSnapshotId != null,
+        title = "撤销上次做梦",
+        confirmText = stringResource(R.string.confirm),
+        dismissText = stringResource(R.string.cancel),
+        onConfirm = {
+            showRollbackConfirm = false
+            rollbackSnapshotId?.let(onRestoreSnapshot)
+        },
+        onDismiss = { showRollbackConfirm = false },
+        text = {
+            Text(
+                text = "确定要回滚到整理前自动留存的快照（ID: ${rollbackSnapshotId.orEmpty()}）吗？角色记忆文件、关系图谱与设定将还原到做梦前状态。",
+            )
+        },
+    )
 }
 
 @Composable

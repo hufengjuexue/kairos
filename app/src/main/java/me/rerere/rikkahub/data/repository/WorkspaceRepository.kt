@@ -98,7 +98,20 @@ class WorkspaceRepository(
         workspace.capabilities().rootfs && manager.hasOwnRootfs(workspace.root)
 
     fun usesSharedRootfs(workspace: WorkspaceEntity): Boolean =
-        workspace.capabilities().rootfs && !manager.hasOwnRootfs(workspace.root) && manager.hasSharedRootfs()
+        workspace.capabilities().rootfs &&
+            manager.hasSharedRootfs() &&
+            manager.linuxDir(workspace.root) == manager.sharedLinuxDir()
+
+    fun isOwnRootfsLegacyShadowed(workspace: WorkspaceEntity): Boolean =
+        workspace.capabilities().rootfs && manager.isOwnRootfsLegacyShadowed(workspace.root)
+
+    suspend fun removeOwnRootfs(id: String): Boolean = withContext(Dispatchers.IO) {
+        val workspace = dao.getById(id) ?: return@withContext false
+        if (!workspace.capabilities().rootfs) return@withContext false
+        val removed = manager.removeOwnRootfs(workspace.root)
+        checkIntegrity()
+        removed
+    }
 
     fun listFlow(): Flow<List<WorkspaceEntity>> = dao.listFlow()
 
@@ -224,19 +237,28 @@ class WorkspaceRepository(
             if (!agentsFile.exists()) {
                 agentsFile.writeText(WorkspaceDefaults.DEFAULT_AGENTS_MD)
             }
-            val scriptsDir = File(filesDir, "scripts").apply { mkdirs() }
-            val readmeFile = File(scriptsDir, "README.md")
-            if (!readmeFile.exists()) {
-                readmeFile.writeText(WorkspaceDefaults.DEFAULT_SCRIPTS_README)
-            }
-            val sdkFile = File(scriptsDir, "kairos_rp.py")
-            if (!sdkFile.exists()) {
-                sdkFile.writeText(WorkspaceDefaults.DEFAULT_KAIROS_RP_PY)
-            }
+            seedScriptFiles(filesDir)
             seedPresetFiles(filesDir)
             File(filesDir, "exports").mkdirs()
         }.onFailure {
             Log.w(TAG, "seedWorkspaceTemplates failed: root=$root", it)
+        }
+    }
+
+    private fun seedScriptFiles(filesDir: File) {
+        File(filesDir, "scripts").mkdirs()
+        WorkspaceDefaults.DEFAULT_SCRIPTS.forEach { (relPath, content) ->
+            val target = File(filesDir, relPath)
+            if (!target.exists()) {
+                target.parentFile?.mkdirs()
+                target.writeText(content)
+            } else if (relPath == "scripts/kairos_rp.py") {
+                // 平滑升级旧版只读镜像 kairos_rp.py 到直连真库版，不覆盖用户已自定义的新版脚本
+                val existing = runCatching { target.readText() }.getOrNull()
+                if (existing != null && !existing.contains("KAIROS_RP_API") && existing.contains(".kairos/rp")) {
+                    runCatching { target.writeText(content) }
+                }
+            }
         }
     }
 
@@ -257,6 +279,7 @@ class WorkspaceRepository(
         if (!workspace.capabilities().localFiles) return@withContext emptyList()
         val filesDir = manager.filesDir(workspace.root).apply { mkdirs() }
         seedPresetFiles(filesDir)
+        seedScriptFiles(filesDir)
         val presetsDir = File(filesDir, WorkspaceDefaults.PRESETS_DIR)
         presetsDir.listFiles()
             .orEmpty()
@@ -322,6 +345,12 @@ class WorkspaceRepository(
                 continue
             }
             val usable = manager.hasRootfs(workspace.root)
+            if (manager.isOwnRootfsLegacyShadowed(workspace.root)) {
+                Log.i(
+                    TAG,
+                    "Legacy own rootfs lacks python3; shadowed by shared rootfs for workspace id=${workspace.id}, root=${workspace.root}"
+                )
+            }
             val statusName = workspace.shellStatus
             if (usable && statusName != WorkspaceShellStatus.READY.name) {
                 updateShellState(workspace.id, WorkspaceShellStatus.READY.name)
@@ -479,7 +508,7 @@ class WorkspaceRepository(
     ): Boolean {
         val workspace = dao.getById(id) ?: return false
         require(workspace.capabilities().rootfs) { "Rootfs is not available for ${workspace.type} workspaces" }
-        val useOwn = manager.hasOwnRootfs(workspace.root)
+        val useOwn = manager.hasOwnRootfs(workspace.root) && !manager.isOwnRootfsLegacyShadowed(workspace.root)
         updateShellState(workspace, WorkspaceShellStatus.INSTALLING.name)
         try {
             // runInterruptible 让协程取消转成线程中断, 打断 install 内阻塞的下载/解压循环

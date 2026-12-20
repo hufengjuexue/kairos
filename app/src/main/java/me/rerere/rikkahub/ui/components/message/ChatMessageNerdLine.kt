@@ -250,10 +250,14 @@ fun ChatMessageNerdLine(
                 StatsItem(
                     icon = { StatsIcon(HugeIcons.Layers01, stringResource(R.string.chat_message_usage_context)) },
                     content = {
-                        Text(text = stringResource(R.string.chat_message_usage_context_short, stats.contextTokens.formatNumber()))
-                        val cacheRate = stats.cacheHitRate
-                        if (cacheRate != null && stats.lastUsage.cachedTokens > 0) {
-                            Text(text = " (${(cacheRate * 100f).toFixed(0)}%)")
+                        if (stats.isContextUnknown) {
+                            Text(text = stringResource(R.string.chat_message_usage_context_short, "--"))
+                        } else {
+                            Text(text = stringResource(R.string.chat_message_usage_context_short, stats.contextTokens.formatNumber()))
+                            val cacheRate = stats.cacheHitRate
+                            if (cacheRate != null && stats.lastUsage.cachedTokens > 0) {
+                                Text(text = " (${(cacheRate * 100f).toFixed(0)}%)")
+                            }
                         }
                     }
                 )
@@ -479,7 +483,12 @@ private fun UsageDashboardSheet(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Medium,
                         )
-                        if (contextLength != null) {
+                        if (stats.isContextUnknown) {
+                            UsageValue(
+                                text = "上游未返回",
+                                color = colorScheme.onSurfaceVariant,
+                            )
+                        } else if (contextLength != null) {
                             val fraction = contextTokens.toFloat() / contextLength
                             UsageValue(
                                 text = "${contextTokens.formatNumber()} / ${contextLength.formatNumber()} · ${(fraction * 100).toFixed(0)}%",
@@ -492,7 +501,9 @@ private fun UsageDashboardSheet(
                             )
                         }
                     }
-                    ContextUsageBar(lastUsage = stats.lastUsage, contextLength = contextLength)
+                    if (!stats.isContextUnknown) {
+                        ContextUsageBar(lastUsage = stats.lastUsage, contextLength = contextLength)
+                    }
                 }
 
                 // 耗时拆解卡片（前置向量检索 / 决策精排 / 主模型首字 / 流式生成）
@@ -953,6 +964,7 @@ private data class NerdStats(
     val lastUsage: TokenUsage,
     val steps: Int,
     val contextTokens: Int,
+    val isContextUnknown: Boolean,
     val cacheHitRate: Float?,
     val embeddingTimeMs: Long?,
     val decisionTimeMs: Long?,
@@ -1001,6 +1013,7 @@ private fun UIMessage.nerdStats(usage: TokenUsage): NerdStats {
     } else {
         null
     }
+    val resolvedContextTokens = resolveContextTokens(last)
     val textChars = parts.filterIsInstance<UIMessagePart.Text>().sumOf { it.text.trim().length }
     val reasoningChars = parts.filterIsInstance<UIMessagePart.Reasoning>().sumOf { it.reasoning.trim().length }
     val toolCounts = buildMap<String, Int> {
@@ -1012,7 +1025,8 @@ private fun UIMessage.nerdStats(usage: TokenUsage): NerdStats {
         total = usage,
         lastUsage = last,
         steps = stepCount ?: 1,
-        contextTokens = last.promptTokens + last.completionTokens,
+        contextTokens = resolvedContextTokens,
+        isContextUnknown = isContextUnknown(resolvedContextTokens, textChars, reasoningChars),
         cacheHitRate = cacheHitRate,
         embeddingTimeMs = embedMs,
         decisionTimeMs = decMs,
@@ -1027,6 +1041,14 @@ private fun UIMessage.nerdStats(usage: TokenUsage): NerdStats {
         truncationKind = truncationKind(),
     )
 }
+
+internal fun resolveContextTokens(usage: TokenUsage): Int {
+    val sum = usage.promptTokens + usage.completionTokens
+    return if (sum > 0) sum else usage.totalTokens.coerceAtLeast(0)
+}
+
+internal fun isContextUnknown(contextTokens: Int, textChars: Int, reasoningChars: Int = 0): Boolean =
+    contextTokens == 0 && (textChars > 0 || reasoningChars > 0)
 
 private fun formatDurationMs(ms: Long): String = when {
     ms < 1000L -> "${ms}ms"
