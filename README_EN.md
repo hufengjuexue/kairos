@@ -23,19 +23,20 @@
 
 ## Philosophy: The Chronos × Kairos Dual Architecture
 
-**Kairos v2.0** unifies pure front-stage storytelling with programmable back-stage world engineering:
+**Kairos v2.3** unifies pure front-stage storytelling with a full-access back-stage Agent workshop:
 * **Chronos (Warm Gold Left Arc · Immersive Theater)**: Pure Android Jetpack Compose typography and fluid interaction — zero WebView wrappers, zero sampler-slider mysticism, and zero built-in commercial relay ads.
-* **Kairos (Platinum Blue Right Arc · Agent Workshop)**: Ships with an offline shared **Ubuntu 24.04 (ARM64) Linux runtime** (`python3`, `rg`, `jq`, `sqlite3`, `git`) and white-box RP skills. Workshop chats are physically isolated via Room v37 yet continuously bridged to your roleplay archives, relation graphs, and transcripts for scriptable continuity audits and memory maintenance.
+* **Kairos (Platinum Blue Right Arc · White-Box Agent Workshop)**: Combines **7 consolidated native direct-DB RP tools** (fast, zero manual sync, automatic pre-write snapshots) with an embedded **Ubuntu 24.04 (ARM64) PRoot runtime** wired directly to Kairos's live loopback RP API for batch audits, external card/lore imports, and on-the-fly custom Python tools.
 * **Prompt Cache First**: Everything at the prefix (system prompt, permanent `/core.md` & `/state.md` anchors, memory index) stays byte-stable across turns. Deep `topics/*.md` archives, 2-hop temporal graph subgraphs, and overflowed early dialogue chunks are recalled on demand and injected strictly before the final `USER` message.
 
 ---
 
 ## Core Capabilities
 
-### 1. Chronos ⇄ Kairos Phase Transition & Embedded Linux Agent Workshop
-* **1.38s AGSL 3D Twin-Arc Energy Transition**: Android 13+ native GPU `RuntimeShader` at 120Hz mapping warm-gold **Chronos** (left arc) and platinum-blue **Kairos** (right arc), committing page switches silently at the 0.64s obsidian blackout peak (with an instant-switch toggle in Appearance settings). Dedicated dual-mode drawers remember each side's latest conversation seamlessly.
-* **Out-of-the-Box Shared Ubuntu 24.04 Rootfs**: Bundled offline Linux runtime in the ARM64 APK initializes silently on first launch and is shared across all local projects with zero duplicated footprint, plus one-tap health check/reinstall and **SSH remote workspace** support.
-* **Chronos Data Bridge & Built-In RP Skills**: Incrementally mirrors character cards, Markdown memories, `graph.json` temporal graphs, and full dialogue histories to `/workspace/.kairos/rp/` alongside `kairos_rp.py` and 3 built-in skills (`rp-continuity-audit`, `rp-memory-workshop`, `rp-story-compiler`).
+### 1. Chronos ⇄ Kairos Phase Transition, 7 Core RP Tools & Live PRoot Bridge
+* **1.38s AGSL 3D Twin-Arc Energy Transition**: Android 13+ native GPU `RuntimeShader` at 120Hz mapping warm-gold **Chronos** (left arc) and platinum-blue **Kairos** (right arc), committing page switches silently at the 0.64s obsidian blackout peak (with an instant-switch toggle in Appearance settings). Workshop drawer cleanly separates **Auto-Dream Threads** (continuous per character with a quick **New Dream Thread** button) from general **Workshop Chats**.
+* **7 Consolidated Native RP Tools (Zero Manual Sync + Auto Snapshots)**: Full read/write access consolidated into `rp_character`, `rp_conversation`, `rp_memory`, `rp_graph`, `rp_lorebook`, `rp_persona`, and `rp_snapshot` — directly updating Room/Settings with automatic pre-write snapshots and instant vector/graph refresh.
+* **Shared Ubuntu 24.04 Rootfs + Live Loopback RP API**: Bundled offline ARM64 Linux runtime (`python3`, `rg`, `jq`, `sqlite3`, `git`) automatically injects a loopback-only `KAIROS_RP_API` & one-time `KAIROS_RP_TOKEN` (redacted from outputs) on shell execution. Includes a zero-dependency `scripts/kairos_rp.py` client and 3 ready-to-run scripts (`rp_timeline_audit.py`, `rp_memory_dedup.py`, `rp_import_lore.py`), plus **SSH remote workspace** support.
+* **Layered Workshop UI & 4 Quick-Start Examples**: Front screen focuses purely on human controls — **Bound Characters (with quick snapshot rollback)**, **4 White-Box Agent Presets**, and **4 One-Tap Practical Example Cards** that switch presets and launch a live workshop run; AI workspace files, PRoot runtime controls, and full snapshot history live cleanly in a collapsible white-box section below.
 
 ### 2. Embedding 2 × Decision 2 Recall, Auto Dream & Temporal Relation Graph
 * **Upgraded 3-Model Pipeline (`Chat × Embedding 2 × Decision 2`)**:
@@ -44,7 +45,7 @@
   * **Roll-Safe Recall & Per-Turn Freezing**: Regenerating/editing immediately clears frozen recall so every roll re-evaluates memory, while multi-step tool turns stay frozen to protect Prompt Cache;
   * 4-stage **Timing Breakdown** (**Vector Recall / Decision Rerank / Model TTFT / Stream Generation**) on every message.
 * **Temporal Relation Graph**: SQLite entity-relation graph tracking `valid_from` / `valid_to` / `is_current` lifecycles, active-vs-past separation, and unresolved vows (`VOW`), complete with a collision-free interactive canvas, manual summary locks, duplicate entity merging, and undoable sync.
-* **Global Auto Dream & Cache Control**: Manage Auto Dream policies across all characters, inspect local `VEC1` cache size, and clear/rebuild vector indexes from the dedicated **Memory & World Evolution** settings page.
+* **Fast Frozen-Snapshot Auto Dream & One-Tap Undo**: Freezes pending turns at trigger time so foreground RP chatting is never blocked or mixed into an active batch; automatically captures a pre-dream snapshot with a one-tap **Undo Last Dream** button on the Character Memory page, plus global thresholds and `VEC1` cache controls in **Memory & World Evolution**.
 
 ### 3. Immersive RP Experience, Resilience & Unified Settings Hub
 * **Lightweight Narrative Rules**: Clean, toggleable global RP guardrails (perspective, pacing, anti-user-impersonation, natural prose) without bloated prompts or slider mysticism, plus global **Silent Inline Timeline** controls (100% cache-safe).
@@ -56,9 +57,9 @@
 
 ### 4. SillyTavern Compatibility, Cross-Key Pool & Modern Voice
 * **V2 / V3 Character Card Import**: Direct PNG/JSON import with automatic `character_book` Lorebook unpacking and `extensions.regex_scripts` conversion.
-* **Zero-Ad Direct Providers & Cross-Key Pool (`KeyRoulette`)**: Direct native support for Google, Anthropic, OpenAI, DeepSeek, Grok, Xiaomi MiMo, and compatible endpoints; Google cross-key sequential rotation with strong-model-first tiering (`Hydrogen → 3.8 → 3.6`, `3.5 Flash Lite` fallback on primary keys), 10s first-packet failover, and 30s mid-stream watchdog.
+* **Zero-Ad Direct Providers & Cross-Key Pool (`KeyRoulette`)**: Direct native support for Google, Anthropic, OpenAI, DeepSeek, Grok, Xiaomi MiMo, and compatible endpoints; Google cross-key sequential rotation with strong-model-first tiering (`Helium → Hydrogen → 3.8 → 3.6`, `3.5 Flash Lite` fallback on primary keys), 10s first-packet failover, 30s mid-stream watchdog, and optional force-HTTP/1.1 toggle.
 * **Modern VoiceDesign TTS & Per-Character Voice**: Focused on **Gemini 3.8 TTS** and **MiMo V2.5 TTS** with per-character voice binding and quoted-only / outside-brackets reading modes.
-* **Isolated Package, Desktop Web Access & Backup Compatibility**: Independent package `me.kairos.app` (coexists with RikkaHub), built-in LAN Web Server for desktop-screen editing of long lorebooks and scripts, and RikkaHub 3.4.0 backup compatibility.
+* **Isolated Package, LAN Plaintext RP API & Backup Compatibility**: Independent package `me.kairos.app` (coexists with RikkaHub), built-in LAN Web Server with a tokenized **plaintext RP REST API** for fast desktop editing and snapshot rollback without exporting 100MB backup zips, plus RikkaHub 3.4.0 backup compatibility.
 
 ---
 
