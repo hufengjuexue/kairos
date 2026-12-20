@@ -2,7 +2,7 @@ package me.rerere.rikkahub.web.routes
 
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.application.ApplicationCallPipeline
+import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.respond
@@ -263,37 +263,38 @@ fun Route.rpDataRoutes(
     rpBridgeToken: String?,
     allowJwt: Boolean = true,
 ) {
-    route("/rp") {
-        intercept(ApplicationCallPipeline.Call) {
-            val tokenCandidate = call.request.headers[RP_BRIDGE_TOKEN_HEADER]?.trim()?.takeIf { it.isNotEmpty() }
-                ?: call.request.queryParameters[RP_BRIDGE_TOKEN_QUERY]?.trim()?.takeIf { it.isNotEmpty() }
-            val bridgeAuthorized = !rpBridgeToken.isNullOrBlank() &&
-                tokenCandidate != null &&
-                secureEquals(tokenCandidate, rpBridgeToken)
+    suspend fun ApplicationCall.authorizeRp(): Boolean {
+        val tokenCandidate = request.headers[RP_BRIDGE_TOKEN_HEADER]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: request.queryParameters[RP_BRIDGE_TOKEN_QUERY]?.trim()?.takeIf { it.isNotEmpty() }
+        val bridgeAuthorized = !rpBridgeToken.isNullOrBlank() &&
+            tokenCandidate != null &&
+            secureEquals(tokenCandidate, rpBridgeToken)
 
-            val jwtAuthorized = if (!bridgeAuthorized && allowJwt) {
-                val settings = settingsStore.settingsFlow.value
-                val bearer = extractBearerToken(call.request.headers[HttpHeaders.Authorization])
-                settings.webServerJwtEnabled &&
-                    settings.webServerAccessPassword.isNotBlank() &&
-                    bearer != null &&
-                    verifyWebJwt(bearer, settings.webServerAccessPassword)
-            } else {
-                false
-            }
-
-            if (!bridgeAuthorized && !jwtAuthorized) {
-                call.respond(
-                    HttpStatusCode.Unauthorized,
-                    ErrorResponse("Unauthorized", HttpStatusCode.Unauthorized.value),
-                )
-                finish()
-                return@intercept
-            }
+        val jwtAuthorized = if (!bridgeAuthorized && allowJwt) {
+            val settings = settingsStore.settingsFlow.value
+            val bearer = extractBearerToken(request.headers[HttpHeaders.Authorization])
+            settings.webServerJwtEnabled &&
+                settings.webServerAccessPassword.isNotBlank() &&
+                bearer != null &&
+                verifyWebJwt(bearer, settings.webServerAccessPassword)
+        } else {
+            false
         }
 
+        if (!bridgeAuthorized && !jwtAuthorized) {
+            respond(
+                HttpStatusCode.Unauthorized,
+                ErrorResponse("Unauthorized", HttpStatusCode.Unauthorized.value),
+            )
+            return false
+        }
+        return true
+    }
+
+    route("/rp") {
         // GET /api/rp/characters
         get("/characters") {
+            if (!call.authorizeRp()) return@get
             val settings = settingsStore.awaitLoaded()
             val items = settings.assistants.map { assistant ->
                 val memoryId = assistant.memoryId
@@ -317,6 +318,7 @@ fun Route.rpDataRoutes(
 
         // GET /api/rp/characters/{id}/bundle
         get("/characters/{id}/bundle") {
+            if (!call.authorizeRp()) return@get
             val assistantId = call.parameters["id"].toUuid("character id")
             val settings = settingsStore.awaitLoaded()
             val assistant = settings.assistants.firstOrNull { it.id == assistantId }
@@ -390,6 +392,7 @@ fun Route.rpDataRoutes(
 
         // PUT /api/rp/characters/{id}/bundle
         put("/characters/{id}/bundle") {
+            if (!call.authorizeRp()) return@put
             val assistantId = call.parameters["id"].toUuid("character id")
             val request = call.receive<RpBundleUpdateRequest>()
             val settings = settingsStore.awaitLoaded()
@@ -683,6 +686,7 @@ fun Route.rpDataRoutes(
 
         // GET /api/rp/characters/{id}/conversations
         get("/characters/{id}/conversations") {
+            if (!call.authorizeRp()) return@get
             val assistantId = call.parameters["id"].toUuid("character id")
             val settings = settingsStore.awaitLoaded()
             if (settings.assistants.none { it.id == assistantId }) {
@@ -704,6 +708,7 @@ fun Route.rpDataRoutes(
 
         // GET /api/rp/conversations/{convId}?offset=&limit= (omit limit to return all messages)
         get("/conversations/{convId}") {
+            if (!call.authorizeRp()) return@get
             val convId = call.parameters["convId"].toUuid("conversation id")
             val offset = call.request.queryParameters["offset"]?.toIntOrNull() ?: 0
             val rawLimit = call.request.queryParameters["limit"]
@@ -754,6 +759,7 @@ fun Route.rpDataRoutes(
 
         // GET /api/rp/characters/{id}/snapshots
         get("/characters/{id}/snapshots") {
+            if (!call.authorizeRp()) return@get
             val assistantId = call.parameters["id"].toUuid("character id")
             val settings = settingsStore.awaitLoaded()
             if (settings.assistants.none { it.id == assistantId }) {
@@ -764,6 +770,7 @@ fun Route.rpDataRoutes(
 
         // POST /api/rp/characters/{id}/snapshots
         post("/characters/{id}/snapshots") {
+            if (!call.authorizeRp()) return@post
             val assistantId = call.parameters["id"].toUuid("character id")
             val settings = settingsStore.awaitLoaded()
             if (settings.assistants.none { it.id == assistantId }) {
@@ -786,6 +793,7 @@ fun Route.rpDataRoutes(
 
         // GET /api/rp/snapshots?assistantId=
         get("/snapshots") {
+            if (!call.authorizeRp()) return@get
             val assistantId = call.request.queryParameters["assistantId"]
                 ?.takeIf { it.isNotBlank() }
                 ?.toUuid("assistantId")
@@ -794,6 +802,7 @@ fun Route.rpDataRoutes(
 
         // POST /api/rp/snapshots/{snapshotId}/restore
         post("/snapshots/{snapshotId}/restore") {
+            if (!call.authorizeRp()) return@post
             val snapshotId = call.parameters["snapshotId"]?.trim().orEmpty()
             if (snapshotId.isEmpty()) {
                 throw BadRequestException("Missing snapshotId")

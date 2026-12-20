@@ -471,15 +471,15 @@ class MemoryGraphRepository(
      */
     suspend fun mergeNodes(
         assistantId: String,
-        sourceIdOrName: String,
-        targetIdOrName: String,
+        sourceNodeId: String,
+        targetNodeId: String,
     ): Boolean = writeLock.withLock {
         val nodes = dao.getNodes(assistantId)
-        val sourceEntity = resolveNode(nodes, sourceIdOrName) ?: return@withLock false
-        val targetEntity = resolveNode(nodes, targetIdOrName) ?: return@withLock false
-        val sourceNodeId = sourceEntity.id
-        val targetNodeId = targetEntity.id
-        if (sourceNodeId == targetNodeId) return@withLock false
+        val sourceEntity = resolveNode(nodes, sourceNodeId) ?: return@withLock false
+        val targetEntity = resolveNode(nodes, targetNodeId) ?: return@withLock false
+        val resolvedSourceId = sourceEntity.id
+        val resolvedTargetId = targetEntity.id
+        if (resolvedSourceId == resolvedTargetId) return@withLock false
         if (sourceEntity.assistantId != assistantId || targetEntity.assistantId != assistantId) {
             return@withLock false
         }
@@ -513,15 +513,15 @@ class MemoryGraphRepository(
 
         val allEdges = dao.getEdges(assistantId).map { it.toDomain() }
         val existingTargetCurrentKeys = allEdges
-            .filter { it.isCurrent && it.fromId != sourceNodeId && it.toId != sourceNodeId }
+            .filter { it.isCurrent && it.fromId != resolvedSourceId && it.toId != resolvedSourceId }
             .mapTo(HashSet()) { edge ->
                 Triple(edge.fromId, edge.toId, MemoryGraphSnapshot.normalizeGraphName(edge.relation))
             }
 
         for (edge in allEdges) {
-            if (edge.fromId != sourceNodeId && edge.toId != sourceNodeId) continue
-            val newFrom = if (edge.fromId == sourceNodeId) targetNodeId else edge.fromId
-            val newTo = if (edge.toId == sourceNodeId) targetNodeId else edge.toId
+            if (edge.fromId != resolvedSourceId && edge.toId != resolvedSourceId) continue
+            val newFrom = if (edge.fromId == resolvedSourceId) resolvedTargetId else edge.fromId
+            val newTo = if (edge.toId == resolvedSourceId) resolvedTargetId else edge.toId
             if (newFrom == newTo) {
                 dao.deleteEdgeById(edge.id)
                 continue
@@ -540,7 +540,7 @@ class MemoryGraphRepository(
             )
         }
 
-        dao.deleteNodeById(sourceNodeId)
+        dao.deleteNodeById(resolvedSourceId)
         true
     }
 
