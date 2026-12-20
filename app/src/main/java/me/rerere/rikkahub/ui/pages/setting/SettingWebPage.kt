@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Build
 
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.hugeicons.stroke.View
 import me.rerere.hugeicons.stroke.ViewOff
 import me.rerere.hugeicons.stroke.Play
@@ -364,6 +365,62 @@ fun SettingWebPage() {
                                 Text(
                                     text = serverState.error ?: "",
                                     color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+            if (serverState.isRunning && !serverState.rpBridgeToken.isNullOrBlank()) {
+                item {
+                    val host = if (serverState.localhostOnly) "localhost" else (serverState.address ?: "localhost")
+                    val rpBaseUrl = "http://$host:${serverState.port}/api/rp"
+                    val rpToken = serverState.rpBridgeToken.orEmpty()
+                    CardGroup(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp),
+                        title = { Text("电脑直连纯文本 RP 接口") },
+                    ) {
+                        item(
+                            onClick = { copyUrl(rpBaseUrl) },
+                            headlineContent = { Text("接口地址") },
+                            supportingContent = { Text(rpBaseUrl) },
+                            trailingContent = {
+                                IconButton(onClick = { copyUrl(rpBaseUrl) }) {
+                                    Icon(
+                                        imageVector = HugeIcons.Copy01,
+                                        contentDescription = stringResource(R.string.copy),
+                                    )
+                                }
+                            },
+                        )
+                        item(
+                            onClick = { copyUrl(rpToken) },
+                            headlineContent = { Text("一次性访问 Token") },
+                            supportingContent = { Text(rpToken) },
+                            trailingContent = {
+                                IconButton(onClick = { copyUrl(rpToken) }) {
+                                    Icon(
+                                        imageVector = HugeIcons.Copy01,
+                                        contentDescription = stringResource(R.string.copy),
+                                    )
+                                }
+                            },
+                        )
+                        item(
+                            headlineContent = {
+                                Text(
+                                    text = "使用说明",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = "仅传输纯文本 JSON（不含图片/附件）。请求携带 X-Kairos-Token 头或 ?token= 参数即可直连；每次启动重新生成，关闭服务器即失效。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
                         )

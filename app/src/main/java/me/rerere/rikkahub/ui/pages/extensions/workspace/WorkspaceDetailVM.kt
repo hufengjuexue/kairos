@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.extensions.workspace
 
 import android.content.ContentResolver
+import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
@@ -20,15 +21,20 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.workspace.RpSnapshotManager
+import me.rerere.rikkahub.data.ai.workspace.RpSnapshotSummary
 import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
 import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpScope
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.WorkspaceStorageMount
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.WorkspaceDefaults
 import me.rerere.rikkahub.data.repository.WorkspacePresetInfo
+import me.rerere.rikkahub.data.repository.WorkspaceQuickExample
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.ChatService
@@ -37,10 +43,12 @@ import me.rerere.workspace.RootfsInstallStage
 import me.rerere.workspace.WorkspaceCommandResult
 import me.rerere.workspace.WorkspaceFileEntry
 import me.rerere.workspace.WorkspaceLayout
+import me.rerere.workspace.WorkspaceManager
 import me.rerere.workspace.WorkspaceStorageArea
 import org.koin.core.context.GlobalContext
 import java.io.File
 import java.io.InputStream
+import kotlin.uuid.Uuid
 
 class WorkspaceDetailVM(
     private val id: String,
@@ -50,15 +58,32 @@ class WorkspaceDetailVM(
     private val rpDataExporter: WorkspaceRpDataExporter,
     private val terminalSessionManager: WorkspaceTerminalSessionManager,
     private val backgroundShellManager: BackgroundShellManager,
+    private val rpSnapshotManager: RpSnapshotManager? = null,
     private val chatService: ChatService? = null,
 ) : ViewModel() {
     private fun resolveChatService(): ChatService = chatService ?: GlobalContext.get().get()
+    private fun resolveSnapshotManager(): RpSnapshotManager = rpSnapshotManager ?: GlobalContext.get().get()
+    private fun resolveWorkspaceManager(): WorkspaceManager? =
+        GlobalContext.getOrNull()?.getOrNull<WorkspaceManager>()
     private val _state = MutableStateFlow(WorkspaceDetailState())
     val state = _state.asStateFlow()
 
     val conversations: StateFlow<List<Conversation>> = conversationRepository
         .getConversationsOfWorkspace(id)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val allAssistants: StateFlow<List<Assistant>> = settingsStore.settingsFlow
+        .map { it.assistants }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val boundAssistantIds: StateFlow<Set<Uuid>> = settingsStore.settingsFlow
+        .map { settings ->
+            settings.assistants
+                .filter { it.workspaceId?.toString() == id }
+                .map { it.id }
+                .toSet()
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     val rpScope: StateFlow<WorkspaceRpScope> = settingsStore.settingsFlow
         .map { settings -> rpDataExporter.resolveScope(settings, id) }
@@ -73,17 +98,124 @@ class WorkspaceDetailVM(
     private val _syncMessage = MutableStateFlow<String?>(null)
     val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
 
-    private val _syncingRpData = MutableStateFlow(false)
-    val syncingRpData: StateFlow<Boolean> = _syncingRpData.asStateFlow()
-
     private val _presets = MutableStateFlow<List<WorkspacePresetInfo>>(emptyList())
     val presets: StateFlow<List<WorkspacePresetInfo>> = _presets.asStateFlow()
+
+    private val _scripts = MutableStateFlow<List<WorkspaceFileEntry>>(emptyList())
+    val scripts: StateFlow<List<WorkspaceFileEntry>> = _scripts.asStateFlow()
+
+    private val _migratingRootfs = MutableStateFlow(false)
+    val migratingRootfs: StateFlow<Boolean> = _migratingRootfs.asStateFlow()
 
     private val _selectedPresetPath = MutableStateFlow(WorkspaceDefaults.DEFAULT_PRESET_PATH)
     val selectedPresetPath: StateFlow<String> = _selectedPresetPath.asStateFlow()
 
+    private val _snapshots = MutableStateFlow<List<RpSnapshotSummary>>(emptyList())
+    val snapshots: StateFlow<List<RpSnapshotSummary>> = _snapshots.asStateFlow()
+
+    private val _loadingSnapshots = MutableStateFlow(false)
+    val loadingSnapshots: StateFlow<Boolean> = _loadingSnapshots.asStateFlow()
+
+    private val _restoringSnapshotId = MutableStateFlow<String?>(null)
+    val restoringSnapshotId: StateFlow<String?> = _restoringSnapshotId.asStateFlow()
+
+    private val _launchingExampleId = MutableStateFlow<String?>(null)
+    val launchingExampleId: StateFlow<String?> = _launchingExampleId.asStateFlow()
+
     fun selectPreset(relativePath: String) {
         _selectedPresetPath.value = relativePath
+    }
+
+    /** 加载快照列表：[scopedOnly] = true 时优先聚焦本项目绑定角色（未绑定时返回全部角色）。 */
+    fun loadSnapshots(scopedOnly: Boolean = true) {
+        if (_loadingSnapshots.value) return
+        viewModelScope.launch {
+            _loadingSnapshots.value = true
+            try {
+                val manager = resolveSnapshotManager()
+                val targetIds = if (scopedOnly) boundAssistantIds.value else emptySet()
+                val loaded = withContext(Dispatchers.IO) {
+                    if (targetIds.isEmpty()) {
+                        manager.listSnapshots(assistantId = null)
+                    } else {
+                        targetIds.flatMap { assistantId -> manager.listSnapshots(assistantId) }
+                            .distinctBy { it.id }
+                            .sortedByDescending { it.createdAt }
+                    }
+                }
+                _snapshots.value = loaded
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _syncMessage.value = "加载快照失败：${e.message ?: "未知错误"}"
+            } finally {
+                _loadingSnapshots.value = false
+            }
+        }
+    }
+
+    fun restoreSnapshot(snapshotId: String, onRestored: (RpSnapshotSummary) -> Unit = {}) {
+        if (_restoringSnapshotId.value != null) return
+        viewModelScope.launch {
+            _restoringSnapshotId.value = snapshotId
+            try {
+                val restored = resolveSnapshotManager().restoreSnapshot(snapshotId)
+                _syncMessage.value = "已恢复「${restored.assistantName}」的快照（记忆、图谱与设定已回滚）"
+                onRestored(restored)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _syncMessage.value = "恢复快照失败：${e.message ?: "快照可能已损坏或不存在"}"
+            } finally {
+                _restoringSnapshotId.value = null
+            }
+        }
+    }
+
+    /** 点击开箱实战示例：自动切到推荐预设，新建工坊对话并直接发送渲染好的 prompt，随后跳入对话实时看 Agent 开跑。 */
+    fun startQuickExampleConversation(
+        example: WorkspaceQuickExample,
+        onReady: (conversationId: Uuid, presetPath: String) -> Unit,
+    ) {
+        if (_launchingExampleId.value != null) return
+        _launchingExampleId.value = example.id
+        viewModelScope.launch {
+            try {
+                val targetPreset = if (_presets.value.any { it.relativePath == example.recommendedPresetPath }) {
+                    example.recommendedPresetPath
+                } else {
+                    _selectedPresetPath.value.takeIf { it.isNotBlank() } ?: example.recommendedPresetPath
+                }
+                _selectedPresetPath.value = targetPreset
+
+                val boundIds = boundAssistantIds.value
+                val characterName = allAssistants.value
+                    .firstOrNull { it.id in boundIds }
+                    ?.name
+                    ?.takeIf { it.isNotBlank() }
+                    ?: rpScope.value.assistants.firstOrNull()?.name?.takeIf { it.isNotBlank() }
+                val prompt = WorkspaceDefaults.renderExamplePrompt(example, characterName)
+                val newConvId = Uuid.random()
+                val service = resolveChatService()
+                service.initializeConversation(
+                    conversationId = newConvId,
+                    workspaceId = id,
+                    workspacePreset = targetPreset,
+                )
+                service.sendMessage(
+                    conversationId = newConvId,
+                    content = listOf(UIMessagePart.Text(prompt)),
+                    answer = true,
+                )
+                onReady(newConvId, targetPreset)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _syncMessage.value = "启动示例对话失败：${e.message ?: "未知错误"}"
+            } finally {
+                _launchingExampleId.value = null
+            }
+        }
     }
 
     fun loadPresets() {
@@ -92,6 +224,114 @@ class WorkspaceDetailVM(
             _presets.value = loaded
             if (loaded.isNotEmpty() && loaded.none { it.relativePath == _selectedPresetPath.value }) {
                 _selectedPresetPath.value = loaded.first().relativePath
+            }
+        }
+    }
+
+    fun loadScripts() {
+        viewModelScope.launch {
+            val loaded = runCatching {
+                repository.listFiles(
+                    id = id,
+                    area = WorkspaceStorageArea.FILES,
+                    path = "scripts",
+                )
+            }.getOrDefault(emptyList())
+            _scripts.value = loaded
+                .filterNot { isHiddenInternalCache(it.path, it.name) }
+                .sortedWith(
+                    compareBy<WorkspaceFileEntry>(
+                        { if (it.isDirectory) 1 else 0 },
+                        {
+                            when (it.name.lowercase()) {
+                                "kairos_rp.py" -> 0
+                                "readme.md" -> 2
+                                else -> 1
+                            }
+                        },
+                        { it.name.lowercase() },
+                    )
+                )
+        }
+    }
+
+    fun createScript(rawName: String, onCreated: (String) -> Unit) {
+        val cleaned = rawName.trim()
+        if (cleaned.isEmpty()) return
+        if (cleaned.contains('/') || cleaned.contains('\\') || cleaned.contains("..")) {
+            _syncMessage.value = "脚本文件名不能包含路径分隔符或 .."
+            return
+        }
+        val fileName = if ('.' in cleaned) cleaned else "$cleaned.py"
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val template = when (ext) {
+            "py" -> """
+                #!/usr/bin/env python3
+                '''
+                自定义工坊脚本：scripts/$fileName
+                已自动注入 PYTHONPATH=/workspace/scripts，可直接 import kairos_rp as rp
+                '''
+                import kairos_rp as rp
+
+
+                def main() -> None:
+                    chars = rp.characters()
+                    print(f"当前可访问角色数：{len(chars)}")
+
+
+                if __name__ == "__main__":
+                    main()
+            """.trimIndent() + "\n"
+            "sh" -> """
+                #!/usr/bin/env bash
+                set -euo pipefail
+
+                echo "运行脚本：/workspace/scripts/$fileName"
+            """.trimIndent() + "\n"
+            else -> ""
+        }
+        val relativePath = "scripts/$fileName"
+        viewModelScope.launch {
+            runCatching {
+                repository.writeText(id, relativePath, template, overwrite = false)
+            }.onSuccess {
+                loadScripts()
+                refresh()
+                onCreated(relativePath)
+            }.onFailure { e ->
+                _syncMessage.value = "创建脚本失败：${e.message ?: "文件可能已存在"}"
+            }
+        }
+    }
+
+    fun updateBoundAssistants(selectedIds: Set<Uuid>) {
+        val wsUuid = runCatching { Uuid.parse(id) }.getOrNull()
+        if (wsUuid == null) {
+            _settingsError.value = "无效的项目 ID，无法更新关联角色"
+            return
+        }
+        viewModelScope.launch {
+            try {
+                settingsStore.update { settings ->
+                    settings.copy(
+                        assistants = settings.assistants.map { assistant ->
+                            when {
+                                assistant.id in selectedIds -> assistant.copy(workspaceId = wsUuid)
+                                assistant.workspaceId == wsUuid -> assistant.copy(workspaceId = null)
+                                else -> assistant
+                            }
+                        }
+                    )
+                }
+                _syncMessage.value = if (selectedIds.isEmpty()) {
+                    "已解除显式角色绑定（当前默认互通全部角色）"
+                } else {
+                    "已更新关联角色（共 ${selectedIds.size} 个）"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _settingsError.value = e.message ?: "更新关联角色失败"
             }
         }
     }
@@ -115,29 +355,11 @@ class WorkspaceDetailVM(
         _syncMessage.value = null
     }
 
-    fun syncRpDataNow() {
-        if (_syncingRpData.value) return
-        viewModelScope.launch {
-            _syncingRpData.value = true
-            try {
-                val settings = settingsStore.awaitLoaded()
-                val summary = rpDataExporter.sync(id, settings)
-                _syncMessage.value = if (summary.skippedReason != null) {
-                    summary.skippedReason
-                } else {
-                    val totalConvs = summary.characters.sumOf { it.conversationCount }
-                    val updated = summary.characters.sumOf { it.updatedConversations }
-                    "已同步 ${summary.characters.size} 个角色（共 $totalConvs 条对话，本次更新 $updated 条）至 /workspace/.kairos/rp/"
-                }
-                refresh()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _syncMessage.value = "同步失败：${e.message ?: "未知错误"}"
-            } finally {
-                _syncingRpData.value = false
-            }
-        }
+    fun refreshAll() {
+        loadWorkspace()
+        loadPresets()
+        loadScripts()
+        refresh()
     }
 
     fun ensureAgentsFile(onReady: () -> Unit) {
@@ -283,6 +505,28 @@ class WorkspaceDetailVM(
     init {
         loadWorkspace()
         loadPresets()
+        loadScripts()
+        refresh()
+    }
+
+    fun navigateToDirectory(
+        area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
+        path: String = "",
+    ) {
+        val raw = path.trim('/').replace('\\', '/')
+        val safePath = if (area == WorkspaceStorageArea.FILES && isHiddenInternalCache(raw, raw.substringAfterLast('/'))) {
+            ""
+        } else {
+            raw
+        }
+        _state.update {
+            it.copy(
+                area = area,
+                path = safePath,
+                entries = emptyList(),
+                error = null,
+            )
+        }
         refresh()
     }
 
@@ -321,16 +565,23 @@ class WorkspaceDetailVM(
 
     fun refresh() {
         // 远程工作区列目录要走网络, 快速切换目录时旧请求可能晚到, 只保留最新一次
+        val currentArea = state.value.area
+        val currentPath = state.value.path
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null) }
             try {
                 val entries = repository.listFiles(
                     id = id,
-                    area = state.value.area,
-                    path = state.value.path,
+                    area = currentArea,
+                    path = currentPath,
                 )
-                _state.update { it.copy(entries = entries, loading = false) }
+                val visibleEntries = if (currentArea == WorkspaceStorageArea.FILES) {
+                    entries.filterNot { isHiddenInternalCache(it.path, it.name) }
+                } else {
+                    entries
+                }
+                _state.update { it.copy(entries = visibleEntries, loading = false) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -486,6 +737,47 @@ class WorkspaceDetailVM(
         }
     }
 
+    fun migrateToSharedRootfs(context: Context) {
+        if (_migratingRootfs.value) return
+        val workspace = state.value.workspace ?: return
+        val wsManager = resolveWorkspaceManager()
+        if (wsManager == null) {
+            _installError.value = "未能获取工作区环境管理器，无法迁移"
+            return
+        }
+        viewModelScope.launch {
+            _migratingRootfs.value = true
+            _installError.value = null
+            try {
+                terminalSessionManager.closeWorkspace(workspace.root)
+                backgroundShellManager.killWorkspace(workspace.id)
+                if (!repository.hasSharedRootfs()) {
+                    repository.reinstallEmbeddedSharedRootfs(context.applicationContext)
+                }
+                val sharedReady = withContext(Dispatchers.IO) { repository.hasSharedRootfs() }
+                if (!sharedReady) {
+                    _installError.value = repository.sharedRootfsError.value
+                        ?: "内置共享 Linux 底座尚未就绪，已保留原有独立底座"
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    wsManager.ownLinuxDir(workspace.root).deleteRecursively()
+                }
+                repository.checkIntegrity()
+                loadWorkspace()
+                loadScripts()
+                refresh()
+                _syncMessage.value = "已迁移至内置共享 Linux 底座"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _installError.value = e.message ?: "迁移至内置共享底座失败"
+            } finally {
+                _migratingRootfs.value = false
+            }
+        }
+    }
+
     fun dismissInstallError() {
         _installError.value = null
     }
@@ -539,10 +831,20 @@ class WorkspaceDetailVM(
         viewModelScope.launch {
             val workspace = repository.getById(id)
             val layout = repository.layout(id)
-            val (usesShared, hasOwn) = withContext(Dispatchers.IO) {
+            val (usesShared, hasOwn, hasShared, pythonAvailable) = withContext(Dispatchers.IO) {
                 val shared = workspace?.let { repository.usesSharedRootfs(it) } ?: false
                 val own = workspace?.let { repository.hasOwnRootfs(it) } ?: false
-                shared to own
+                val sharedReady = runCatching { repository.hasSharedRootfs() }.getOrDefault(false)
+                val wsManager = resolveWorkspaceManager()
+                val hasPython = if (workspace != null && workspace.capabilities().rootfs && wsManager != null) {
+                    val dir = wsManager.linuxDir(workspace.root)
+                    File(dir, "usr/bin/python3").exists() ||
+                        File(dir, "bin/python3").exists() ||
+                        File(dir, "usr/local/bin/python3").exists()
+                } else {
+                    false
+                }
+                WorkspaceRuntimeProbe(shared, own, sharedReady, hasPython)
             }
             _state.update {
                 it.copy(
@@ -550,10 +852,26 @@ class WorkspaceDetailVM(
                     layout = layout,
                     usesSharedRootfs = usesShared,
                     hasOwnRootfs = hasOwn,
+                    hasSharedRootfs = hasShared,
+                    pythonAvailable = pythonAvailable,
                 )
             }
         }
     }
+}
+
+private data class WorkspaceRuntimeProbe(
+    val usesShared: Boolean,
+    val hasOwn: Boolean,
+    val hasShared: Boolean,
+    val pythonAvailable: Boolean,
+)
+
+internal fun isHiddenInternalCache(path: String, name: String): Boolean {
+    val normalized = path.trim('/').replace('\\', '/')
+    return name == ".kairos" ||
+        normalized == ".kairos" ||
+        normalized.startsWith(".kairos/")
 }
 
 data class WorkspaceDetailState(
@@ -561,6 +879,8 @@ data class WorkspaceDetailState(
     val layout: WorkspaceLayout? = null,
     val usesSharedRootfs: Boolean = false,
     val hasOwnRootfs: Boolean = false,
+    val hasSharedRootfs: Boolean = false,
+    val pythonAvailable: Boolean = false,
     val area: WorkspaceStorageArea = WorkspaceStorageArea.FILES,
     val path: String = "",
     val entries: List<WorkspaceFileEntry> = emptyList(),

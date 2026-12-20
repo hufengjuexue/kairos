@@ -7,6 +7,14 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
+import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.tools.MemoryGraphToolNames
+import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
 import me.rerere.rikkahub.data.model.Conversation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,7 +62,7 @@ class WorkshopDreamTest {
         assertTrue(prompt.contains("温既白"))
         assertTrue(prompt.contains(assistantId.toString()))
         assertTrue(prompt.contains(convId.toString()))
-        assertTrue(prompt.contains("rp_mark_dream_done"))
+        assertTrue(prompt.contains("mark_dream_done"))
         assertTrue(prompt.contains("变更汇报"))
     }
 
@@ -331,5 +339,405 @@ class WorkshopDreamTest {
         scheduler.onConversationLeft(convId)
         runCurrent()
         assertEquals(1, runs)
+    }
+
+    @Test
+    fun `frozen cutoff excludes new turns and replies sent during dream and clamps cursor`() {
+        val zone = TimeZone.UTC
+        fun at(minute: Int) = LocalDateTime(2026, 12, 20, 12, minute)
+        fun ts(minute: Int) = at(minute).toInstant(zone).toEpochMilliseconds()
+        fun userMsg(minute: Int, text: String) =
+            UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text(text)), createdAt = at(minute))
+        fun assistantMsg(minute: Int, text: String) =
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(text)), createdAt = at(minute))
+
+        // 触发前有 2 轮已完成；做梦期间用户与角色又新聊了第 3 轮
+        val messages = listOf(
+            userMsg(1, "旧轮次1"),
+            assistantMsg(2, "回复1"),
+            userMsg(3, "旧轮次2"),
+            assistantMsg(4, "回复2"),
+            userMsg(6, "做梦期间新聊的话"),
+            assistantMsg(7, "做梦期间新回复"),
+        )
+        val cutoff = ts(4)
+
+        val frozen = pendingMemoryTurnsWithCutoff(
+            messages = messages,
+            updatedAt = ts(8),
+            consolidatedAt = 0L,
+            cutoffAt = cutoff,
+            timeZone = zone,
+            maxTurns = Int.MAX_VALUE,
+        )
+
+        assertEquals(2, frozen.totalTurns)
+        assertEquals(2, frozen.turns.size)
+        assertEquals(listOf("旧轮次1", "旧轮次2"), frozen.turns.map { it.userMessage.toText() })
+        assertTrue(frozen.turns.flatMap { it.messages }.none { it.value.toText().contains("做梦期间") })
+        assertEquals(cutoff, frozen.consolidatedThrough)
+
+        // 推进游标到 cutoff 后，做梦期间新聊的第 3 轮必须 100% 完好保留在待整理池里
+        val remaining = pendingMemoryTurns(
+            messages = messages,
+            updatedAt = ts(8),
+            consolidatedAt = frozen.consolidatedThrough!!,
+            timeZone = zone,
+            maxTurns = Int.MAX_VALUE,
+        )
+        assertEquals(1, remaining.totalTurns)
+        assertEquals("做梦期间新聊的话", remaining.turns.single().userMessage.toText())
+    }
+
+    @Test
+    fun `chatting during active dream queues turns silently without duplicate runs or busy errors`() = runTest {
+        val convId = Uuid.random()
+        val dreamConvId = Uuid.random()
+        val dreamGate = CompletableDeferred<Unit>()
+        var currentTurns = 50
+        var runCount = 0
+        val events = mutableListOf<MemoryDreamEvent>()
+
+        val worker = object : MemoryConsolidationWorker {
+            override suspend fun pendingOf(conversation: Conversation) = PendingMemoryConversation(
+                conversationId = conversation.id,
+                memoryId = "mem-live-chat",
+                turns = currentTurns,
+                automatic = true,
+                minTurnsToAutoDream = 50,
+                chars = currentTurns * 100,
+                displayName = "温既白",
+            )
+
+            override suspend fun memoryIdsWithUpdates(): List<String> = emptyList()
+            override suspend fun findPending(memoryId: String): List<PendingMemoryConversation> =
+                if (currentTurns > 50) {
+                    listOf(
+                        PendingMemoryConversation(
+                            conversationId = convId,
+                            memoryId = memoryId,
+                            turns = currentTurns - 50,
+                            automatic = true,
+                            minTurnsToAutoDream = 50,
+                            chars = (currentTurns - 50) * 100,
+                            displayName = "温既白",
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
+
+            override suspend fun markConsolidated(conversation: Conversation) = Unit
+            override suspend fun consolidate(
+                memoryId: String,
+                conversationIds: Set<Uuid>,
+                fullReview: Boolean,
+            ): MemoryConsolidationRun? = null
+        }
+
+        val runner = WorkshopDreamRunner { _, _, pendingIds, _, _, _, onThreadReady, _ ->
+            runCount += 1
+            onThreadReady(dreamConvId, "ws-default")
+            dreamGate.await()
+            WorkshopDreamRunResult(
+                conversationId = dreamConvId,
+                workspaceId = "ws-default",
+                advancedConversations = pendingIds,
+                changedPaths = listOf("/core.md"),
+                titles = mapOf("/core.md" to "核心设定"),
+                addedEdges = 1,
+                inspectedConversations = listOf("「雨夜对话」（新增 50 轮 · 约 5000 字）"),
+                assistantReport = "已整理核心记忆并新增 1 条关系。",
+                toolTraceSummary = "- 修改记忆 `/core.md`",
+            )
+        }
+
+        val scheduler = MemoryConsolidationScheduler(
+            scope = backgroundScope,
+            worker = worker,
+            workshopDreamRunner = { runner },
+        )
+        val collectJob = backgroundScope.launch {
+            scheduler.dreamEvents.collect { events += it }
+        }
+        runCurrent()
+
+        // 触发第 1 次做梦并停在门控处
+        scheduler.onTurnFinished(Conversation.ofId(id = convId, assistantId = Uuid.random()))
+        runCurrent()
+        assertEquals(1, runCount)
+        assertTrue(scheduler.isRunning("mem-live-chat"))
+
+        // 做梦期间前台连续聊完 3 轮：只静默记录，绝不重复拉起或抛出错误
+        currentTurns = 51
+        scheduler.onTurnFinished(Conversation.ofId(id = convId, assistantId = Uuid.random()))
+        currentTurns = 52
+        scheduler.onTurnFinished(Conversation.ofId(id = convId, assistantId = Uuid.random()))
+        currentTurns = 53
+        scheduler.onTurnFinished(Conversation.ofId(id = convId, assistantId = Uuid.random()))
+        runCurrent()
+        assertEquals(1, runCount)
+        assertEquals(53, scheduler.statusOf("mem-live-chat").first().pendingTurns)
+        assertNull(scheduler.statusOf("mem-live-chat").first().lastRun?.error)
+
+        // 放行做梦结束：白盒详情透传进 run，且做梦期间新聊的 3 轮被完整保留
+        dreamGate.complete(Unit)
+        runCurrent()
+        collectJob.cancel()
+
+        val status = scheduler.statusOf("mem-live-chat").first()
+        assertFalse(status.running)
+        assertEquals(3, status.pendingTurns)
+        val finishedRun = status.lastRun!!
+        assertNull(finishedRun.error)
+        assertEquals(listOf("/core.md"), finishedRun.changedPaths)
+        assertEquals(1, finishedRun.addedEdges)
+        assertEquals(listOf("「雨夜对话」（新增 50 轮 · 约 5000 字）"), finishedRun.inspectedConversations)
+        assertEquals("已整理核心记忆并新增 1 条关系。", finishedRun.assistantReport)
+        assertEquals("- 修改记忆 `/core.md`", finishedRun.toolTraceSummary)
+        assertEquals(2, events.size)
+    }
+
+    @Test
+    fun `manual organize routes through whitebox workshop runner and preserves report details`() = runTest {
+        val dreamConvId = Uuid.random()
+        var sawManual = false
+        var silentConsolidateCalled = false
+        val events = mutableListOf<MemoryDreamEvent>()
+
+        val worker = object : MemoryConsolidationWorker {
+            override suspend fun pendingOf(conversation: Conversation): PendingMemoryConversation? = null
+            override suspend fun memoryIdsWithUpdates(): List<String> = emptyList()
+            override suspend fun findPending(memoryId: String): List<PendingMemoryConversation> = emptyList()
+            override suspend fun markConsolidated(conversation: Conversation) = Unit
+            override suspend fun consolidate(
+                memoryId: String,
+                conversationIds: Set<Uuid>,
+                fullReview: Boolean,
+            ): MemoryConsolidationRun? {
+                silentConsolidateCalled = true
+                return null
+            }
+        }
+
+        val runner = WorkshopDreamRunner { _, _, _, _, _, manual, onThreadReady, _ ->
+            sawManual = manual
+            onThreadReady(dreamConvId, "ws-default")
+            WorkshopDreamRunResult(
+                conversationId = dreamConvId,
+                workspaceId = "ws-default",
+                fullReview = true,
+                changedPaths = listOf("/state.md"),
+                assistantReport = "完成全库去重核查。",
+            )
+        }
+
+        val scheduler = MemoryConsolidationScheduler(
+            scope = backgroundScope,
+            worker = worker,
+            workshopDreamRunner = { runner },
+        )
+        val collectJob = backgroundScope.launch {
+            scheduler.dreamEvents.collect { events += it }
+        }
+        runCurrent()
+
+        scheduler.organize("mem-manual-whitebox")
+        runCurrent()
+        collectJob.cancel()
+
+        assertTrue(sawManual)
+        assertFalse(silentConsolidateCalled)
+        val finished = events.filterIsInstance<MemoryDreamEvent.Finished>().single()
+        assertFalse(finished.automatic)
+        assertTrue(finished.run.viaWorkshop)
+        assertTrue(finished.run.fullReview)
+        assertEquals("完成全库去重核查。", finished.run.assistantReport)
+    }
+
+    @Test
+    fun `whitebox summary markdown and tool trace stay human readable without uuids or floor numbers`() {
+        val trigger = buildWorkshopDreamTriggerSummary(
+            assistantName = "温既白",
+            manual = false,
+            inspectedConversations = listOf("「雨夜重逢」（新增 12 轮 · 约 6400 字）"),
+            pendingTurns = 12,
+            pendingChars = 6400,
+        )
+        assertTrue(trigger.contains("自动做梦整理"))
+        assertTrue(trigger.contains("「雨夜重逢」"))
+        assertFalse(trigger.contains("#"))
+
+        val trace = formatToolTraceSummary(
+            listOf(
+                UIMessagePart.Tool(
+                    toolCallId = "1",
+                    toolName = MemoryToolNames.STR_REPLACE,
+                    input = """{"path":"/core.md"}""",
+                    output = listOf(UIMessagePart.Text("""{"path":"/core.md","version":"v2"}""")),
+                ),
+                UIMessagePart.Tool(
+                    toolCallId = "2",
+                    toolName = MemoryGraphToolNames.UPSERT_RELATIONS,
+                    input = """{}""",
+                    output = listOf(UIMessagePart.Text("""{"nodes_created":1,"edges_created":2,"edges_superseded":1}""")),
+                ),
+            )
+        )
+        assertEquals(
+            """
+                - 修改记忆 `/core.md`
+                - 更新关系图谱：新增节点 1、新增关系 2、归档旧关系 1
+            """.trimIndent(),
+            trace,
+        )
+
+        val run = MemoryConsolidationRun(
+            memoryId = "mem-1",
+            finishedAt = 1L,
+            fullReview = false,
+            changedPaths = listOf("/core.md"),
+            titles = mapOf("/core.md" to "核心设定"),
+            addedNodes = 1,
+            addedEdges = 2,
+            supersededEdges = 1,
+            assistantReport = "修正了旧约定并补全角色称呼变化。",
+            toolTraceSummary = trace,
+        )
+        val markdown = buildWorkshopDreamReportMarkdown(run)
+        assertTrue(markdown.contains("本次变更概览"))
+        assertTrue(markdown.contains("核心设定"))
+        assertTrue(markdown.contains("执行明细"))
+        assertTrue(markdown.contains("修正了旧约定并补全角色称呼变化。"))
+        assertTrue(markdown.contains("直接在这条对话里回复我即可"))
+        assertFalse(markdown.contains("已自动留存整理前快照"))
+
+        val withSnapshot = run.copy(rollbackSnapshotId = "1766215000_ab12cd34")
+        val markdownWithSnapshot = buildWorkshopDreamReportMarkdown(withSnapshot)
+        assertTrue(
+            markdownWithSnapshot.contains(
+                "已自动留存整理前快照（ID: 1766215000_ab12cd34），不满意可在角色记忆页一键撤销，或直接在这里回复我微调。"
+            )
+        )
+    }
+
+    @Test
+    fun `rollbackSnapshotId propagates from workshop runner result and merges via plus preserving latest non-null`() = runTest {
+        val dreamConvId = Uuid.random()
+        val expectedSnapshotId = "1766215123_deadbeef"
+        val events = mutableListOf<MemoryDreamEvent>()
+
+        val worker = object : MemoryConsolidationWorker {
+            override suspend fun pendingOf(conversation: Conversation): PendingMemoryConversation? = null
+            override suspend fun memoryIdsWithUpdates(): List<String> = emptyList()
+            override suspend fun findPending(memoryId: String): List<PendingMemoryConversation> = emptyList()
+            override suspend fun markConsolidated(conversation: Conversation) = Unit
+            override suspend fun consolidate(
+                memoryId: String,
+                conversationIds: Set<Uuid>,
+                fullReview: Boolean,
+            ): MemoryConsolidationRun? = null
+        }
+
+        val runner = WorkshopDreamRunner { _, _, _, _, _, _, onThreadReady, _ ->
+            onThreadReady(dreamConvId, "ws-default")
+            WorkshopDreamRunResult(
+                conversationId = dreamConvId,
+                workspaceId = "ws-default",
+                fullReview = true,
+                changedPaths = listOf("/core.md"),
+                rollbackSnapshotId = expectedSnapshotId,
+            )
+        }
+
+        val scheduler = MemoryConsolidationScheduler(
+            scope = backgroundScope,
+            worker = worker,
+            workshopDreamRunner = { runner },
+        )
+        val collectJob = backgroundScope.launch {
+            scheduler.dreamEvents.collect { events += it }
+        }
+        runCurrent()
+
+        scheduler.organize("mem-rollback")
+        runCurrent()
+        collectJob.cancel()
+
+        val finished = events.filterIsInstance<MemoryDreamEvent.Finished>().single()
+        assertEquals(expectedSnapshotId, finished.run.rollbackSnapshotId)
+        val afterDreamStatus = scheduler.statusOf("mem-rollback").first()
+        assertEquals(expectedSnapshotId, afterDreamStatus.lastRun?.rollbackSnapshotId)
+        assertEquals(expectedSnapshotId, afterDreamStatus.lastDreamSnapshotId)
+
+        // 撤销快照后必须清空 lastDreamSnapshotId 与 lastRun.rollbackSnapshotId，避免记忆页残留过期按钮
+        scheduler.clearLastDreamSnapshot("mem-rollback", expectedSnapshotId)
+        val afterClearStatus = scheduler.statusOf("mem-rollback").first()
+        assertNull(afterClearStatus.lastDreamSnapshotId)
+        assertNull(afterClearStatus.lastRun?.rollbackSnapshotId)
+
+        val first = MemoryConsolidationRun(
+            memoryId = "mem-rollback",
+            finishedAt = 1L,
+            fullReview = false,
+            rollbackSnapshotId = "snap-1",
+        )
+        val secondWithoutSnapshot = MemoryConsolidationRun(
+            memoryId = "mem-rollback",
+            finishedAt = 2L,
+            fullReview = false,
+            rollbackSnapshotId = null,
+        )
+        val thirdWithSnapshot = MemoryConsolidationRun(
+            memoryId = "mem-rollback",
+            finishedAt = 3L,
+            fullReview = false,
+            rollbackSnapshotId = "snap-3",
+        )
+        assertEquals("snap-1", (first + secondWithoutSnapshot).rollbackSnapshotId)
+        assertEquals("snap-3", (first + thirdWithSnapshot).rollbackSnapshotId)
+    }
+
+    @Test
+    fun `noop dream run without snapshotId preserves previous lastDreamSnapshotId`() = runTest {
+        val dreamConvId = Uuid.random()
+        var currentSnapshotId: String? = "snap-before-noop"
+
+        val worker = object : MemoryConsolidationWorker {
+            override suspend fun pendingOf(conversation: Conversation): PendingMemoryConversation? = null
+            override suspend fun memoryIdsWithUpdates(): List<String> = emptyList()
+            override suspend fun findPending(memoryId: String): List<PendingMemoryConversation> = emptyList()
+            override suspend fun markConsolidated(conversation: Conversation) = Unit
+            override suspend fun consolidate(
+                memoryId: String,
+                conversationIds: Set<Uuid>,
+                fullReview: Boolean,
+            ): MemoryConsolidationRun? = null
+        }
+
+        val runner = WorkshopDreamRunner { _, _, _, _, _, _, onThreadReady, _ ->
+            onThreadReady(dreamConvId, "ws-default")
+            WorkshopDreamRunResult(
+                conversationId = dreamConvId,
+                workspaceId = "ws-default",
+                fullReview = true,
+                rollbackSnapshotId = currentSnapshotId,
+            )
+        }
+
+        val scheduler = MemoryConsolidationScheduler(
+            scope = backgroundScope,
+            worker = worker,
+            workshopDreamRunner = { runner },
+        )
+
+        scheduler.organize("mem-keep-snap")
+        runCurrent()
+        assertEquals("snap-before-noop", scheduler.statusOf("mem-keep-snap").first().lastDreamSnapshotId)
+
+        currentSnapshotId = null
+        scheduler.organize("mem-keep-snap")
+        runCurrent()
+        assertEquals("snap-before-noop", scheduler.statusOf("mem-keep-snap").first().lastDreamSnapshotId)
     }
 }

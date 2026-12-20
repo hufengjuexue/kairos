@@ -73,12 +73,9 @@ import me.rerere.hugeicons.stroke.ComputerTerminal01
 import me.rerere.hugeicons.stroke.Layers01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Favourite
-import me.rerere.hugeicons.stroke.FileEdit
-import me.rerere.hugeicons.stroke.Files02
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.FolderCode
 import me.rerere.hugeicons.stroke.FolderAdd
-import me.rerere.hugeicons.stroke.FolderOpen
 import me.rerere.hugeicons.stroke.ImageToVideo
 import me.rerere.hugeicons.stroke.LanguageCircle
 import me.rerere.hugeicons.stroke.LookTop
@@ -86,22 +83,22 @@ import me.rerere.hugeicons.stroke.MagicWand01
 import me.rerere.hugeicons.stroke.McpServer
 import me.rerere.hugeicons.stroke.Message01
 import me.rerere.hugeicons.stroke.MessageAdd01
+import me.rerere.hugeicons.stroke.Moon02
 import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.PencilEdit01
 import me.rerere.hugeicons.stroke.Pin
 import me.rerere.hugeicons.stroke.PinOff
 import me.rerere.hugeicons.stroke.Play
 import me.rerere.hugeicons.stroke.Puzzle
-import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.Search01
 import me.rerere.hugeicons.stroke.Settings03
-import me.rerere.hugeicons.stroke.SlidersHorizontal
 import me.rerere.hugeicons.stroke.Sorting01
 import me.rerere.hugeicons.stroke.Tick01
 import me.rerere.hugeicons.stroke.TransactionHistory
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.ai.WorkshopDreamThreadStore
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
@@ -111,6 +108,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Folder
 import me.rerere.rikkahub.data.repository.ConversationRepository
+import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.ui.components.ai.AssistantPicker
 import me.rerere.rikkahub.ui.components.ui.BackupReminderCard
 import me.rerere.rikkahub.ui.components.ui.Greeting
@@ -128,7 +126,6 @@ import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.toDp
 import me.rerere.ui.components.Tooltip
 import me.rerere.workspace.WorkspaceShellStatus
-import me.rerere.workspace.WorkspaceStorageArea
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import kotlin.uuid.Uuid
@@ -151,6 +148,7 @@ fun ChatDrawerContent(
     val context = LocalContext.current
     val toaster = LocalToaster.current
     val repo = koinInject<ConversationRepository>()
+    val dreamThreadStore = koinInject<WorkshopDreamThreadStore>()
 
     val activity = context as ComponentActivity
     val drawerVm: ChatDrawerVM = koinViewModel(viewModelStoreOwner = activity)
@@ -176,7 +174,34 @@ fun ChatDrawerContent(
     val workspaces by drawerVm.workspaces.collectAsStateWithLifecycle()
     val effectiveWorkspace by drawerVm.effectiveWorkspace.collectAsStateWithLifecycle()
     val workspaceConversations by drawerVm.workspaceConversations.collectAsStateWithLifecycle()
-    val syncingRpData by drawerVm.syncingRpData.collectAsStateWithLifecycle()
+    val dreamThreads by dreamThreadStore.threadsFlow.collectAsStateWithLifecycle()
+    val dreamConversationCharacters = remember(dreamThreads, settings.assistants) {
+        val byMemoryId = settings.assistants.associateBy { it.memoryId }
+        dreamThreads.entries.associate { (memId, ref) ->
+            val charName = byMemoryId[memId]?.name?.ifBlank { "未命名角色" } ?: ""
+            ref.conversationId to charName
+        }
+    }
+    val dreamConversationAssistants = remember(dreamThreads, settings.assistants) {
+        val byMemoryId = settings.assistants.associateBy { it.memoryId }
+        dreamThreads.entries.mapNotNull { (memId, ref) ->
+            byMemoryId[memId]?.let { assistant -> ref.conversationId to assistant }
+        }.toMap()
+    }
+    var isCreatingDreamThread by remember { mutableStateOf(false) }
+    val workspaceCharacterSummary = remember(effectiveWorkspace, settings.assistants) {
+        val ws = effectiveWorkspace
+        if (ws == null) {
+            ""
+        } else {
+            val bound = settings.assistants.filter { it.workspaceId?.toString() == ws.id }
+            when {
+                bound.isNotEmpty() -> "已关联 ${bound.size} 个角色"
+                settings.assistants.isNotEmpty() -> "互通全部角色（${settings.assistants.size} 个）"
+                else -> "暂无角色"
+            }
+        }
+    }
     var renamingWorkspaceConv by remember { mutableStateOf<Conversation?>(null) }
     var renameWorkspaceTitle by remember { mutableStateOf("") }
     var showCreateWorkspaceDialog by remember { mutableStateOf(false) }
@@ -378,28 +403,6 @@ fun ChatDrawerContent(
                     )
                 }
             } else {
-                WorkshopDrawerActions(
-                    workspace = effectiveWorkspace,
-                    syncingRpData = syncingRpData,
-                    onSyncRpData = {
-                        drawerVm.syncCurrentWorkspaceRpData { msg ->
-                            toaster.show(msg, type = ToastType.Info)
-                        }
-                    },
-                    onEditAgentsMd = { ws ->
-                        drawerVm.ensureAgentsFile(ws.id) {
-                            onCloseDrawer()
-                            navController.navigate(
-                                Screen.WorkspaceFileEditor(ws.id, WorkspaceStorageArea.FILES.name, "AGENTS.md")
-                            )
-                        }
-                    },
-                    onOpenDetail = { ws ->
-                        onCloseDrawer()
-                        navController.navigate(Screen.WorkspaceDetail(ws.id))
-                    },
-                )
-
                 WorkshopDrawerQuickActions(
                     workspace = effectiveWorkspace,
                     onNewChat = {
@@ -412,10 +415,6 @@ fun ChatDrawerContent(
                                 workspaceId = wsId,
                             )
                         }
-                    },
-                    onOpenDetail = { ws ->
-                        onCloseDrawer()
-                        navController.navigate(Screen.WorkspaceDetail(ws.id))
                     },
                     onOpenTerminal = { ws ->
                         onCloseDrawer()
@@ -564,6 +563,9 @@ fun ChatDrawerContent(
                     current = current,
                     conversations = workspaceConversations,
                     conversationJobs = conversationJobs.keys,
+                    assistants = settings.assistants,
+                    dreamConversationCharacters = dreamConversationCharacters,
+                    dreamConversationAssistants = dreamConversationAssistants,
                     header = if (scrollableHeader) drawerHeader else null,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -577,6 +579,30 @@ fun ChatDrawerContent(
                                 chatId = conv.id,
                                 workspaceId = wsId,
                             )
+                        }
+                    },
+                    onNewDreamChat = { assistant ->
+                        if (!isCreatingDreamThread) {
+                            isCreatingDreamThread = true
+                            scope.launch {
+                                try {
+                                    val ref = drawerVm.startNewDreamThread(assistant)
+                                    drawerVm.selectWorkspace(ref.workspaceId)
+                                    onCloseDrawer()
+                                    navigateToChatPage(
+                                        navigator = navController,
+                                        chatId = ref.conversationId,
+                                        workspaceId = ref.workspaceId,
+                                    )
+                                } catch (e: Exception) {
+                                    toaster.show(
+                                        "新开做梦对话失败：${e.message ?: "未知错误"}",
+                                        type = ToastType.Error,
+                                    )
+                                } finally {
+                                    isCreatingDreamThread = false
+                                }
+                            }
                         }
                     },
                     onNewChat = {
@@ -650,10 +676,12 @@ fun ChatDrawerContent(
                     },
                 )
             } else {
-                // 工坊选择器（1:1 镜像角色选择器：点击条切项目，右侧图标进项目详情，紧贴其左侧镶嵌 Kairos 双弧圆徽章直切回角色）
+                // 工坊选择器：点击条切项目，右侧唯一「管理项目」入口直达 4 分区项目空间，左侧 Kairos 双弧徽章直切回角色
                 WorkshopPicker(
                     workspaces = workspaces,
                     currentWorkspace = effectiveWorkspace,
+                    characterSummary = workspaceCharacterSummary,
+                    allAssistants = settings.assistants,
                     onSelectWorkspace = { ws ->
                         drawerVm.selectWorkspace(ws.id)
                     },
@@ -1537,48 +1565,16 @@ private fun AssistantItem(
 }
 
 @Composable
-private fun WorkshopDrawerActions(
-    workspace: WorkspaceEntity?,
-    syncingRpData: Boolean,
-    onSyncRpData: () -> Unit,
-    onEditAgentsMd: (WorkspaceEntity) -> Unit,
-    onOpenDetail: (WorkspaceEntity) -> Unit,
-) {
-    Column {
-        DrawerEntry(
-            icon = HugeIcons.Refresh01,
-            text = if (syncingRpData) "正在同步 RP 数据…" else "同步 RP 数据到工坊",
-            onClick = { if (!syncingRpData) onSyncRpData() },
-        )
-        if (workspace != null && !workspace.isSsh()) {
-            DrawerEntry(
-                icon = HugeIcons.FileEdit,
-                text = "编辑 AGENTS.md",
-                onClick = { onEditAgentsMd(workspace) },
-            )
-        }
-        if (workspace != null) {
-            DrawerEntry(
-                icon = HugeIcons.SlidersHorizontal,
-                text = "项目设置与文件",
-                onClick = { onOpenDetail(workspace) },
-            )
-        }
-    }
-}
-
-@Composable
 private fun WorkshopDrawerQuickActions(
     workspace: WorkspaceEntity?,
     onNewChat: () -> Unit,
-    onOpenDetail: (WorkspaceEntity) -> Unit,
     onOpenTerminal: (WorkspaceEntity) -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
@@ -1588,52 +1584,255 @@ private fun WorkshopDrawerQuickActions(
             modifier = Modifier.weight(1f),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     imageVector = HugeIcons.MessageAdd01,
                     contentDescription = null,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(16.dp),
                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
                 Text(
-                    text = "新建对话",
+                    text = "新建工坊对话",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                     maxLines = 1,
                 )
             }
         }
-        if (workspace != null) {
+        if (workspace != null && workspace.shellStatus == WorkspaceShellStatus.READY.name) {
             Surface(
-                onClick = { onOpenDetail(workspace) },
+                onClick = { onOpenTerminal(workspace) },
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(HugeIcons.Files02, null, modifier = Modifier.size(15.dp))
-                    Text("文件", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                }
-            }
-            if (workspace.shellStatus == WorkspaceShellStatus.READY.name) {
-                Surface(
-                    onClick = { onOpenTerminal(workspace) },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                Tooltip(tooltip = { Text("打开终端") }) {
+                    Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                         Icon(
                             HugeIcons.ComputerTerminal01,
-                            contentDescription = "终端",
-                            modifier = Modifier.size(15.dp),
+                            contentDescription = "打开终端",
+                            modifier = Modifier.size(16.dp),
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+private fun isDreamConversation(
+    conv: Conversation,
+    dreamConversationCharacters: Map<Uuid, String>,
+): Boolean = conv.id in dreamConversationCharacters || conv.title.contains("做梦整理")
+
+private fun resolveConversationCharacterLabel(
+    conv: Conversation,
+    assistants: List<Assistant>,
+    dreamConversationCharacters: Map<Uuid, String>,
+    isDream: Boolean,
+): String {
+    dreamConversationCharacters[conv.id]?.takeIf { it.isNotBlank() }?.let { return it }
+    if (isDream && conv.title.contains("·")) {
+        val afterDot = conv.title.substringAfterLast('·').trim()
+        if (afterDot.isNotBlank()) return afterDot
+    }
+    return assistants.firstOrNull { it.id == conv.assistantId }?.name?.ifBlank { "" }.orEmpty()
+}
+
+private fun resolveDreamAssistant(
+    conv: Conversation,
+    assistants: List<Assistant>,
+    dreamConversationAssistants: Map<Uuid, Assistant>,
+): Assistant? {
+    dreamConversationAssistants[conv.id]?.let { return it }
+    assistants.firstOrNull { it.id == conv.assistantId }?.let { return it }
+    if (conv.title.contains("·")) {
+        val afterDot = conv.title.substringAfterLast('·').trim()
+        if (afterDot.isNotBlank()) {
+            assistants.firstOrNull { it.name.trim() == afterDot }?.let { return it }
+        }
+    }
+    return null
+}
+
+@Composable
+private fun WorkspaceDrawerSectionHeader(
+    icon: ImageVector,
+    title: String,
+    count: Int,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(13.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+        )
+    }
+}
+
+@Composable
+private fun WorkspaceDrawerConversationRow(
+    conv: Conversation,
+    isSelected: Boolean,
+    isRunning: Boolean,
+    isDream: Boolean,
+    characterLabel: String,
+    onClick: () -> Unit,
+    onNewDream: (() -> Unit)? = null,
+    onPin: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var showMenu by remember(conv.id) { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            Color.Transparent
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = { showMenu = true },
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = when {
+                    conv.isPinned -> HugeIcons.Pin
+                    isDream -> HugeIcons.Moon02
+                    else -> HugeIcons.Message01
+                },
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = if (isSelected) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                Text(
+                    text = conv.title.ifBlank { stringResource(R.string.chat_page_new_chat) },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (characterLabel.isNotBlank()) {
+                    Text(
+                        text = if (isDream) "做梦对象：$characterLabel" else "关联角色：$characterLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (isRunning) {
+                ContainedLoadingIndicator(modifier = Modifier.size(18.dp))
+            }
+            if (isDream && onNewDream != null) {
+                Tooltip(tooltip = { Text("新开做梦对话") }) {
+                    IconButton(
+                        onClick = onNewDream,
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.MessageAdd01,
+                            contentDescription = "新开做梦对话",
+                            modifier = Modifier.size(16.dp),
+                            tint = if (isSelected) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                }
+            }
+            Box {
+                IconButton(
+                    onClick = { showMenu = true },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(
+                        imageVector = HugeIcons.MoreVertical,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (conv.isPinned) "取消置顶" else "置顶") },
+                        leadingIcon = {
+                            Icon(if (conv.isPinned) HugeIcons.PinOff else HugeIcons.Pin, null)
+                        },
+                        onClick = {
+                            showMenu = false
+                            onPin()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("重命名") },
+                        leadingIcon = { Icon(HugeIcons.PencilEdit01, null) },
+                        onClick = {
+                            showMenu = false
+                            onRename()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.delete)) },
+                        leadingIcon = { Icon(HugeIcons.Delete01, null) },
+                        onClick = {
+                            showMenu = false
+                            onDelete()
+                        },
+                    )
                 }
             }
         }
@@ -1645,14 +1844,22 @@ private fun WorkspaceDrawerConversationList(
     current: Conversation,
     conversations: List<Conversation>,
     conversationJobs: Set<Uuid>,
+    assistants: List<Assistant>,
+    dreamConversationCharacters: Map<Uuid, String>,
+    dreamConversationAssistants: Map<Uuid, Assistant>,
     header: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
     onClick: (Conversation) -> Unit,
+    onNewDreamChat: (Assistant) -> Unit,
     onNewChat: () -> Unit,
     onPin: (Conversation) -> Unit,
     onRename: (Conversation) -> Unit,
     onDelete: (Conversation) -> Unit,
 ) {
+    val (dreamConversations, regularConversations) = remember(conversations, dreamConversationCharacters) {
+        conversations.partition { isDreamConversation(it, dreamConversationCharacters) }
+    }
+
     LazyColumn(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -1690,102 +1897,62 @@ private fun WorkspaceDrawerConversationList(
                 }
             }
         } else {
-            items(conversations, key = { it.id.toString() }) { conv ->
-                val isSelected = conv.id == current.id
-                val isRunning = conv.id in conversationJobs
-                var showMenu by remember(conv.id) { mutableStateOf(false) }
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    } else {
-                        Color.Transparent
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .combinedClickable(
-                            onClick = { onClick(conv) },
-                            onLongClick = { showMenu = true },
-                        ),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (conv.isPinned) HugeIcons.Pin else HugeIcons.Message01,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = if (isSelected) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                        Text(
-                            text = conv.title.ifBlank { stringResource(R.string.chat_page_new_chat) },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (isRunning) {
-                            ContainedLoadingIndicator(modifier = Modifier.size(18.dp))
-                        }
-                        Box {
-                            IconButton(
-                                onClick = { showMenu = true },
-                                modifier = Modifier.size(28.dp),
-                            ) {
-                                Icon(
-                                    imageVector = HugeIcons.MoreVertical,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showMenu,
-                                onDismissRequest = { showMenu = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text(if (conv.isPinned) "取消置顶" else "置顶") },
-                                    leadingIcon = {
-                                        Icon(if (conv.isPinned) HugeIcons.PinOff else HugeIcons.Pin, null)
-                                    },
-                                    onClick = {
-                                        showMenu = false
-                                        onPin(conv)
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("重命名") },
-                                    leadingIcon = { Icon(HugeIcons.PencilEdit01, null) },
-                                    onClick = {
-                                        showMenu = false
-                                        onRename(conv)
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.delete)) },
-                                    leadingIcon = { Icon(HugeIcons.Delete01, null) },
-                                    onClick = {
-                                        showMenu = false
-                                        onDelete(conv)
-                                    },
-                                )
-                            }
-                        }
+            if (dreamConversations.isNotEmpty()) {
+                item(key = "ws_section_dream") {
+                    WorkspaceDrawerSectionHeader(
+                        icon = HugeIcons.Moon02,
+                        title = "自动/手动做梦记录",
+                        count = dreamConversations.size,
+                    )
+                }
+                items(dreamConversations, key = { it.id.toString() }) { conv ->
+                    val dreamAssistant = remember(conv, assistants, dreamConversationAssistants) {
+                        resolveDreamAssistant(conv, assistants, dreamConversationAssistants)
                     }
+                    WorkspaceDrawerConversationRow(
+                        conv = conv,
+                        isSelected = conv.id == current.id,
+                        isRunning = conv.id in conversationJobs,
+                        isDream = true,
+                        characterLabel = resolveConversationCharacterLabel(
+                            conv = conv,
+                            assistants = assistants,
+                            dreamConversationCharacters = dreamConversationCharacters,
+                            isDream = true,
+                        ),
+                        onClick = { onClick(conv) },
+                        onNewDream = dreamAssistant?.let { assistant -> { onNewDreamChat(assistant) } },
+                        onPin = { onPin(conv) },
+                        onRename = { onRename(conv) },
+                        onDelete = { onDelete(conv) },
+                    )
+                }
+            }
+            if (regularConversations.isNotEmpty()) {
+                item(key = "ws_section_regular") {
+                    WorkspaceDrawerSectionHeader(
+                        icon = HugeIcons.Message01,
+                        title = "工坊对话",
+                        count = regularConversations.size,
+                    )
+                }
+                items(regularConversations, key = { it.id.toString() }) { conv ->
+                    WorkspaceDrawerConversationRow(
+                        conv = conv,
+                        isSelected = conv.id == current.id,
+                        isRunning = conv.id in conversationJobs,
+                        isDream = false,
+                        characterLabel = resolveConversationCharacterLabel(
+                            conv = conv,
+                            assistants = assistants,
+                            dreamConversationCharacters = dreamConversationCharacters,
+                            isDream = false,
+                        ),
+                        onClick = { onClick(conv) },
+                        onPin = { onPin(conv) },
+                        onRename = { onRename(conv) },
+                        onDelete = { onDelete(conv) },
+                    )
                 }
             }
         }
@@ -1796,6 +1963,8 @@ private fun WorkspaceDrawerConversationList(
 private fun WorkshopPicker(
     workspaces: List<WorkspaceEntity>,
     currentWorkspace: WorkspaceEntity?,
+    characterSummary: String,
+    allAssistants: List<Assistant>,
     onSelectWorkspace: (WorkspaceEntity) -> Unit,
     onCreateWorkspace: () -> Unit,
     onManageAll: () -> Unit,
@@ -1816,12 +1985,25 @@ private fun WorkshopPicker(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = currentWorkspace?.name ?: stringResource(R.string.home_page_tab_workshop),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Column(
                     modifier = Modifier.weight(1f),
-                )
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = currentWorkspace?.name ?: stringResource(R.string.home_page_tab_workshop),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (characterSummary.isNotBlank()) {
+                        Text(
+                            text = characterSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 if (trailingAction != null) {
                     Spacer(Modifier.width(6.dp))
                     trailingAction()
@@ -1834,13 +2016,15 @@ private fun WorkshopPicker(
                         color = MaterialTheme.colorScheme.secondaryContainer,
                         modifier = Modifier.size(34.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = HugeIcons.FolderOpen,
-                                contentDescription = "打开工坊文件与详情",
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
+                        Tooltip(tooltip = { Text("管理项目") }) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = HugeIcons.Settings03,
+                                    contentDescription = "管理项目",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
                         }
                     }
                 }
@@ -1892,7 +2076,7 @@ private fun WorkshopPicker(
                             onManageAll()
                         }
                     ) {
-                        Text("管理")
+                        Text("全部")
                     }
                 }
                 LazyColumn(
@@ -1900,6 +2084,12 @@ private fun WorkshopPicker(
                 ) {
                     items(workspaces, key = { it.id }) { ws ->
                         val selected = ws.id == currentWorkspace?.id
+                        val boundCount = allAssistants.count { it.workspaceId?.toString() == ws.id }
+                        val roleLabel = when {
+                            boundCount > 0 -> "已关联 $boundCount 个角色"
+                            allAssistants.isNotEmpty() -> "互通全部角色"
+                            else -> "暂无角色"
+                        }
                         Surface(
                             onClick = {
                                 showPicker = false
@@ -1932,7 +2122,11 @@ private fun WorkshopPicker(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = if (ws.isSsh()) "SSH 远程项目" else if (ws.shellStatus == WorkspaceShellStatus.READY.name) "本地项目 · 环境就绪" else "本地项目",
+                                        text = buildString {
+                                            append(if (ws.isSsh()) "SSH 远程项目" else if (ws.shellStatus == WorkspaceShellStatus.READY.name) "本地项目 · 环境就绪" else "本地项目")
+                                            append(" · ")
+                                            append(roleLabel)
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

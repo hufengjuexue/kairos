@@ -2,6 +2,8 @@ package me.rerere.rikkahub.data.ai.tools
 
 import android.content.Context
 import android.util.Log
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
 import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
@@ -10,10 +12,12 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
+import me.rerere.rikkahub.data.ai.workspace.RpSnapshotManager
 import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.dao.MemoryConsolidationDAO
+import me.rerere.rikkahub.data.db.entity.MemoryConsolidationEntity
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -23,6 +27,7 @@ import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.service.BackgroundShellManager
+import me.rerere.rikkahub.web.WebServerManager
 import me.rerere.workspace.WorkspaceShellStatus
 import java.io.File
 import kotlin.uuid.Uuid
@@ -56,6 +61,8 @@ class ChatToolFactory(
     private val memoryConsolidationDAO: MemoryConsolidationDAO,
     private val memoryConsolidationScheduler: MemoryConsolidationScheduler,
     private val settingsStore: SettingsStore,
+    private val rpSnapshotManager: RpSnapshotManager,
+    private val webServerManager: Lazy<WebServerManager>,
 ) {
     suspend fun createTools(
         settings: Settings,
@@ -69,7 +76,12 @@ class ChatToolFactory(
         val effectiveWorkspaceId = workspaceId ?: assistant.workspaceId?.toString()
         val mountWorkspaceTools = isWorkspaceChat || assistant.enableWorkspaceToolsInChat
         val workspaceTools = if (mountWorkspaceTools) {
-            createWorkspaceToolsIfReady(effectiveWorkspaceId, workspaceCwd, conversationId)
+            createWorkspaceToolsIfReady(
+                workspaceId = effectiveWorkspaceId,
+                cwd = workspaceCwd,
+                conversationId = conversationId,
+                enableRpBridge = isWorkspaceChat,
+            )
         } else {
             emptyList()
         }
@@ -85,6 +97,7 @@ class ChatToolFactory(
                         memoryGraphRepository = memoryGraphRepository,
                         conversationRepository = conversationRepository,
                         consolidationDAO = memoryConsolidationDAO,
+                        snapshotManager = rpSnapshotManager,
                         sourceConversationId = conversationId.toString(),
                         onDreamMarkedDone = { memId, convIds ->
                             memoryConsolidationScheduler.markExternallyDone(memId, convIds)
@@ -92,7 +105,18 @@ class ChatToolFactory(
                     )
                 )
             } else if (assistant.enableMemory) {
-                addAll(buildMemoryTools(memoryRepository, assistant.memoryId))
+                addAll(
+                    buildMemoryTools(
+                        repository = memoryRepository,
+                        assistantId = assistant.memoryId,
+                        onMemoryMutated = {
+                            advanceCursorAfterForegroundMemoryWrite(
+                                assistantMemoryId = assistant.memoryId,
+                                conversationId = conversationId,
+                            )
+                        },
+                    )
+                )
                 addAll(
                     buildMemoryGraphTools(
                         repository = memoryGraphRepository,
@@ -189,6 +213,7 @@ class ChatToolFactory(
         workspaceId: String?,
         cwd: String?,
         conversationId: Uuid,
+        enableRpBridge: Boolean,
     ): List<Tool> {
         if (workspaceId.isNullOrBlank()) return emptyList()
         val workspace = workspaceRepository.getById(workspaceId) ?: return emptyList()
@@ -199,6 +224,50 @@ class ChatToolFactory(
             )
             return emptyList()
         }
-        return createWorkspaceTools(workspaceId, workspaceRepository, cwd, conversationId, backgroundShellManager)
+        return createWorkspaceTools(
+            workspaceId = workspaceId,
+            workspaceRepository = workspaceRepository,
+            cwd = cwd,
+            conversationId = conversationId,
+            backgroundShellManager = backgroundShellManager,
+            beforeShellExecute = {
+                val latestSettings = settingsStore.awaitLoaded()
+                runCatching { workspaceRpDataExporter.sync(workspaceId, latestSettings) }
+            },
+            rpBridgeEnvProvider = if (enableRpBridge) {
+                {
+                    webServerManager.value.ensureLocalRpBridge()?.let { endpoint ->
+                        mapOf(
+                            "KAIROS_RP_API" to "${endpoint.baseUrl.trimEnd('/')}/api/rp",
+                            "KAIROS_RP_TOKEN" to endpoint.token,
+                        )
+                    }.orEmpty()
+                }
+            } else {
+                null
+            },
+        )
+    }
+
+    private suspend fun advanceCursorAfterForegroundMemoryWrite(
+        assistantMemoryId: String,
+        conversationId: Uuid,
+    ) {
+        val conv = conversationRepository.getConversationById(conversationId) ?: return
+        val latestMsgTime = conv.dialogueMessages()
+            .maxOfOrNull { it.createdAt.toInstant(TimeZone.currentSystemDefault()).toEpochMilliseconds() }
+            ?: 0L
+        val cutoff = maxOf(conv.updateAt.toEpochMilli(), latestMsgTime)
+        if (cutoff > 0L) {
+            val existingAt = runCatching {
+                memoryConsolidationDAO.getConsolidatedAt(conversationId.toString())
+            }.getOrNull() ?: 0L
+            if (cutoff >= existingAt) {
+                runCatching {
+                    memoryConsolidationDAO.upsert(MemoryConsolidationEntity(conversationId.toString(), cutoff))
+                }
+            }
+        }
+        memoryConsolidationScheduler.markExternallyDone(assistantMemoryId, setOf(conversationId))
     }
 }

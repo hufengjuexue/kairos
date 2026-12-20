@@ -94,7 +94,6 @@ import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.Internet
 import me.rerere.hugeicons.stroke.Key01
 import me.rerere.hugeicons.stroke.Layers01
-import me.rerere.hugeicons.stroke.Link01
 import me.rerere.hugeicons.stroke.LookTop
 import me.rerere.hugeicons.stroke.McpServer
 import me.rerere.hugeicons.stroke.Notification01
@@ -277,7 +276,7 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
             }
     }
 
-    // 在 @Composable 作用域内统一预计算全部 5 个分组与 24 个一级设置项，供常规列表与搜索过滤复用
+    // 在 @Composable 作用域内统一预计算全部 5 个分组与 23 个一级设置项，供常规列表与搜索过滤复用
     val primaryContainer = MaterialTheme.colorScheme.primaryContainer
     val onPrimaryContainer = MaterialTheme.colorScheme.onPrimaryContainer
     val tertiaryContainer = MaterialTheme.colorScheme.tertiaryContainer
@@ -477,14 +476,9 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
     val workshopSectionTitle = stringResource(R.string.kairos_i18n_home_section_workshop)
     val enabledMcpCount = settings.mcpServers.count { it.commonOptions.enable }
     val workshopSummary = if (sharedLinuxReady) {
-        stringResource(R.string.kairos_i18n_home_workshop_summary_ready, workspaces.size)
+        "${workspaces.size} 个项目 · 内置 Linux 底座已就绪"
     } else {
-        stringResource(R.string.kairos_i18n_home_workshop_summary_pending, workspaces.size)
-    }
-    val bridgeSummary = if (settings.chronosSetting.autoSyncRpDataOnWorkshopTurn) {
-        stringResource(R.string.kairos_i18n_home_bridge_summary_on)
-    } else {
-        stringResource(R.string.kairos_i18n_home_bridge_summary_off)
+        "${workspaces.size} 个项目 · Linux 底座待初始化"
     }
     val mcpSummary = stringResource(
         R.string.kairos_i18n_home_mcp_summary,
@@ -508,7 +502,7 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
             containerColor = tertiaryContainer,
             contentColor = onTertiaryContainer,
             sectionTitle = workshopSectionTitle,
-            title = stringResource(R.string.kairos_i18n_home_workshop_title),
+            title = "工坊项目与运行环境",
             summary = workshopSummary,
             keywords = stringResource(R.string.kairos_opt_p2_kw_workshop),
         ),
@@ -519,18 +513,8 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
             contentColor = onTertiaryContainer,
             sectionTitle = workshopSectionTitle,
             title = stringResource(R.string.kairos_i18n_home_skills_title),
-            summary = stringResource(R.string.kairos_i18n_home_skills_desc),
+            summary = "管理内置与自定义 Agent 技能包",
             keywords = stringResource(R.string.kairos_opt_p2_kw_skills),
-        ),
-        SettingEntryData(
-            screen = Screen.SettingChronosBridge,
-            icon = HugeIcons.Link01,
-            containerColor = tertiaryContainer,
-            contentColor = onTertiaryContainer,
-            sectionTitle = workshopSectionTitle,
-            title = stringResource(R.string.kairos_i18n_home_bridge_title),
-            summary = bridgeSummary,
-            keywords = stringResource(R.string.kairos_opt_p2_kw_bridge),
         ),
         SettingEntryData(
             screen = Screen.SettingMcp,

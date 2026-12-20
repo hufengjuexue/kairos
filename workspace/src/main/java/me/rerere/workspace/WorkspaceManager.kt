@@ -83,16 +83,40 @@ class WorkspaceManager(
 
     /**
      * 实际生效的 Rootfs 目录：
-     * 1. 若该工作区已有独立 Rootfs（例如旧版本已安装的独立系统），优先沿用，保持无损兼容；
-     * 2. 否则默认使用全 App 共享底座，新建项目零空间开销、零等待即就绪；
-     * 3. 两者均未就绪时回落到工作区自身目录。
+     * 1. 若该工作区已有独立 Rootfs 且包含 Python 工具链，优先沿用，保持无损兼容；
+     * 2. 否则若全 App 共享底座包含 Python 工具链，优先使用共享底座，防止残留的旧裸 Ubuntu 空壳遮蔽内置工具链；
+     * 3. 否则退回任意可用的独立或共享底座；
+     * 4. 两者均未就绪时回落到工作区自身目录。
      */
     fun linuxDir(root: String): File {
         val own = ownLinuxDir(root)
-        if (isUsableRootfs(own)) return own
         val shared = sharedLinuxDir()
-        if (isUsableRootfs(shared)) return shared
+        val ownUsable = isUsableRootfs(own)
+        val sharedUsable = isUsableRootfs(shared)
+        if (ownUsable && hasPythonToolchain(own)) return own
+        if (sharedUsable && hasPythonToolchain(shared)) return shared
+        if (ownUsable) return own
+        if (sharedUsable) return shared
         return own
+    }
+
+    /** 检查目录内是否具备 Python 3 工具链（兼容 PRoot 符号链接） */
+    fun hasPythonToolchain(dir: File): Boolean = Companion.hasPythonToolchain(dir)
+
+    /** 判断该工作区的旧独立裸底座是否已被内置完整共享底座遮蔽，可安全清理以释放空间 */
+    fun isOwnRootfsLegacyShadowed(root: String): Boolean {
+        val own = ownLinuxDir(root)
+        val shared = sharedLinuxDir()
+        return isUsableRootfs(own) &&
+            !hasPythonToolchain(own) &&
+            isUsableRootfs(shared) &&
+            hasPythonToolchain(shared)
+    }
+
+    /** 删除工作区独立 Rootfs 目录（用于一键清理被共享底座取代的旧空壳） */
+    fun removeOwnRootfs(root: String): Boolean {
+        val own = ownLinuxDir(root)
+        return if (own.exists()) own.deleteRecursively() else false
     }
 
     fun tempDir(root: String): File = File(workspaceDir(root), TEMP_DIR)
@@ -388,6 +412,13 @@ class WorkspaceManager(
         /** Rootfs 是否可用, 以 /bin/sh 存在为准 */
         fun isUsableRootfs(linuxDir: File): Boolean =
             linuxDir.isDirectory && linuxDir.hasRootfsEntry("bin/sh")
+
+        /** Rootfs 是否包含 Python 3 工具链（兼容 PRoot 内绝对路径软链） */
+        fun hasPythonToolchain(dir: File): Boolean =
+            dir.isDirectory && (
+                dir.hasRootfsEntry("usr/bin/python3") ||
+                    dir.hasRootfsEntry("usr/local/bin/python3")
+                )
 
         /** Rootfs 内使用的 shell: 优先 bash, 没有时 (如 Alpine minirootfs) 回退到 /bin/sh */
         fun rootfsShell(linuxDir: File): String =

@@ -22,18 +22,20 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import me.rerere.rikkahub.data.ai.DreamThreadRef
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.MemoryConsolidationStatus
+import me.rerere.rikkahub.data.ai.WorkshopDreamCoordinator
 import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.Folder
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
-import me.rerere.rikkahub.data.repository.WorkspaceDefaults
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.service.ChatService
@@ -48,6 +50,7 @@ class ChatDrawerVM(
     private val rpDataExporter: WorkspaceRpDataExporter,
     private val chatService: ChatService,
     private val memoryConsolidationScheduler: MemoryConsolidationScheduler,
+    private val workshopDreamCoordinator: WorkshopDreamCoordinator,
     private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -235,6 +238,15 @@ class ChatDrawerVM(
         return ws.id
     }
 
+    /** 为指定角色强制新开一条工坊做梦对话（旧对话完整保留归档）。 */
+    suspend fun startNewDreamThread(assistant: Assistant): DreamThreadRef {
+        memoryConsolidationScheduler.cancelPendingTimer(assistant.memoryId)
+        return workshopDreamCoordinator.prepareManualDreamThread(
+            assistant = assistant,
+            forceNew = true,
+        )
+    }
+
     fun createWorkspace(name: String, onCreated: (WorkspaceEntity) -> Unit = {}) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
@@ -280,53 +292,6 @@ class ChatDrawerVM(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-        }
-    }
-
-    private val _syncingRpData = MutableStateFlow(false)
-    val syncingRpData: StateFlow<Boolean> = _syncingRpData.asStateFlow()
-
-    fun syncCurrentWorkspaceRpData(onResult: (String) -> Unit) {
-        if (_syncingRpData.value) return
-        viewModelScope.launch {
-            _syncingRpData.value = true
-            try {
-                val wsId = ensureTargetWorkspaceId()
-                val settings = settingsStore.awaitLoaded()
-                val summary = rpDataExporter.sync(wsId, settings)
-                val totalConvs = summary.characters.sumOf { it.conversationCount }
-                val totalMems = summary.characters.sumOf { it.memoryFileCount }
-                val msg = summary.skippedReason
-                    ?: "已同步 ${summary.characters.size} 个角色数据（$totalConvs 份对话 / $totalMems 份记忆）"
-                onResult(msg)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                onResult("同步失败：${e.message ?: "未知错误"}")
-            } finally {
-                _syncingRpData.value = false
-            }
-        }
-    }
-
-    fun ensureAgentsFile(workspaceId: String, onReady: () -> Unit) {
-        viewModelScope.launch {
-            try {
-                val existing = try {
-                    workspaceRepo.readText(workspaceId, "AGENTS.md")
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-                if (existing == null) {
-                    workspaceRepo.writeText(workspaceId, "AGENTS.md", WorkspaceDefaults.DEFAULT_AGENTS_MD, overwrite = false)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
-            onReady()
         }
     }
 }

@@ -26,6 +26,7 @@ import kotlin.uuid.Uuid
 
 private const val SHELL_TIMEOUT_MAX_SECONDS = 600L
 private const val MAX_READ_FILE_BYTES = 8L * 1024 * 1024
+private val SHELL_ENV_KEY_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
 
 val WorkspaceToolDefaultApprovals: Map<String, Boolean> = mapOf(
     "workspace_read_file" to false,
@@ -47,6 +48,8 @@ suspend fun createWorkspaceTools(
     cwd: String? = null,
     conversationId: Uuid? = null,
     backgroundShellManager: BackgroundShellManager? = null,
+    beforeShellExecute: (suspend (String) -> Unit)? = null,
+    rpBridgeEnvProvider: (suspend () -> Map<String, String>)? = null,
 ): List<Tool> {
     if (workspaceId.isNullOrBlank()) return emptyList()
     val layout = workspaceRepository.layout(workspaceId) ?: return emptyList()
@@ -66,7 +69,18 @@ suspend fun createWorkspaceTools(
             add(createWriteFileTool(workspaceId, layout, ::needsApproval, workspaceRepository))
             add(createEditFileTool(workspaceId, layout, ::needsApproval, workspaceRepository))
         }
-        add(createShellTool(workspaceId, layout, ::needsApproval, workspaceRepository, shellCwd, background))
+        add(
+            createShellTool(
+                workspaceId = workspaceId,
+                layout = layout,
+                needsApproval = ::needsApproval,
+                workspaceRepository = workspaceRepository,
+                defaultCwd = shellCwd,
+                background = background,
+                beforeShellExecute = beforeShellExecute,
+                rpBridgeEnvProvider = rpBridgeEnvProvider,
+            )
+        )
         if (background != null) {
             add(createShellOutputTool(background))
             add(createShellKillTool(background))
@@ -234,6 +248,8 @@ private fun createShellTool(
     workspaceRepository: WorkspaceRepository,
     defaultCwd: String? = null,
     background: BackgroundShell? = null,
+    beforeShellExecute: (suspend (String) -> Unit)? = null,
+    rpBridgeEnvProvider: (suspend () -> Map<String, String>)? = null,
 ) = Tool(
     name = "workspace_shell",
     description = buildString {
@@ -307,6 +323,9 @@ private fun createShellTool(
     execute = {
         val params = it.jsonObject
         val command = params.string("command") ?: error("command is required")
+        if (beforeShellExecute != null && command.contains(".kairos/rp")) {
+            runCatching { beforeShellExecute(command) }
+        }
         val cwd = layout.relativeToWorkspace(params.string("cwd") ?: defaultCwd.orEmpty())
         val runInBackground = params.string("run_in_background")?.toBooleanStrictOrNull() ?: false
         val output = if (runInBackground && background != null) {
@@ -316,11 +335,25 @@ private fun createShellTool(
                 ?.coerceIn(1L, SHELL_TIMEOUT_MAX_SECONDS)
                 ?.times(1_000L)
                 ?: WorkspaceManager.DEFAULT_COMMAND_TIMEOUT_MS
-            val result = workspaceRepository.executeCommand(workspaceId, command, cwd, timeoutMillis)
+            val bridgeEnv = rpBridgeEnvProvider?.let { provider ->
+                runCatching { provider() }.getOrNull()
+            }.orEmpty().filter { (k, v) -> SHELL_ENV_KEY_REGEX.matches(k) && v.isNotBlank() }
+            val effectiveCommand = if (bridgeEnv.isNotEmpty()) {
+                val exports = bridgeEnv.entries.joinToString(" ") { (k, v) ->
+                    "$k=${shellSingleQuote(v)}"
+                }
+                "export $exports; $command"
+            } else {
+                command
+            }
+            val secretToken = bridgeEnv["KAIROS_RP_TOKEN"]?.takeIf { it.length >= 8 }
+            val result = workspaceRepository.executeCommand(workspaceId, effectiveCommand, cwd, timeoutMillis)
+            val safeStdout = if (secretToken != null) result.stdout.replace(secretToken, "[REDACTED]") else result.stdout
+            val safeStderr = if (secretToken != null) result.stderr.replace(secretToken, "[REDACTED]") else result.stderr
             buildJsonObject {
                 put("exitCode", result.exitCode)
-                put("stdout", result.stdout)
-                put("stderr", result.stderr)
+                put("stdout", safeStdout)
+                put("stderr", safeStderr)
                 put("timedOut", result.timedOut)
                 if (result.truncated) put("truncated", true)
             }
@@ -403,6 +436,9 @@ private fun BackgroundShellTask.toJson(extra: JsonObjectBuilder.() -> Unit = {})
     put("logPath", logPath)
     extra()
 }
+
+private fun shellSingleQuote(value: String): String =
+    "'" + value.replace("'", "'\"'\"'") + "'"
 
 private fun kotlinx.serialization.json.JsonObject.string(name: String): String? =
     this[name]?.jsonPrimitive?.contentOrNull

@@ -68,6 +68,7 @@ val viewModelModule = module {
             skillManager = get(),
             workspaceRepository = get(),
             workshopDreamCoordinator = get(),
+            rpSnapshotManager = get(),
         )
     }
     viewModel<MemoryFileVM> {
@@ -112,6 +113,7 @@ val viewModelModule = module {
             rpDataExporter = get(),
             terminalSessionManager = get(),
             backgroundShellManager = get(),
+            rpSnapshotManager = get(),
         )
     }
     viewModel<WorkspaceSshEditorVM> {

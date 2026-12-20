@@ -813,7 +813,7 @@ class ChatService(
         }
     }
 
-    /** 确保白盒做梦工坊对话已初始化，并在新对话尚无标题时预置清晰标题。 */
+    /** 确保白盒做梦工坊对话已初始化，并在新对话尚无标题时预置清晰标题并落库。 */
     suspend fun ensureWorkshopDreamConversation(
         conversationId: Uuid,
         workspaceId: String,
@@ -827,13 +827,58 @@ class ChatService(
         ) { session ->
             if (session.state.value.title.isBlank() && initialTitle.isNotBlank()) {
                 session.update { it.copy(title = initialTitle) }
+                session.flush()
             }
         }
     }
 
     /**
-     * 在 Kairos Agent 工坊的可见对话线程中发起一轮白盒做梦整理并挂起等待本轮汇报结束。
-     * - 若该对话正在生成、等待工具审批或收件箱处于带积压的暂停态，直接抛出异常避免永久挂死或打断用户聊天；
+     * 将极速冻结快照做梦的结果作为两条清晰的白盒记录（简明触发说明 USER + 变更明细与模型汇报 ASSISTANT）
+     * 直接追加持久化到该角色绑定的可见工坊对话中。
+     * - 绝不检查/抛出 `memory_dream_workshop_busy`；
+     * - 若用户恰好正在该工坊对话内生成回复，等待其本步结束后静默追加，绝不打断也不弹窗报错。
+     */
+    suspend fun recordWorkshopDreamResult(
+        conversationId: Uuid,
+        workspaceId: String,
+        assistantId: Uuid,
+        initialTitle: String,
+        triggerSummary: String,
+        reportText: String,
+    ) {
+        withLoadedSession(
+            conversationId = conversationId,
+            newConversationAssistantId = assistantId,
+            newConversationWorkspaceId = workspaceId,
+        ) { session ->
+            while (true) {
+                val activeJob = synchronized(session) { session.getJob() } ?: break
+                activeJob.join()
+            }
+            val userMessage = UIMessage(
+                role = MessageRole.USER,
+                parts = listOf(UIMessagePart.Text(triggerSummary)),
+            )
+            val assistantMessage = UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(UIMessagePart.Text(reportText)),
+            )
+            session.update { current ->
+                current.copy(
+                    title = if (current.title.isBlank() && initialTitle.isNotBlank()) initialTitle else current.title,
+                    messageNodes = current.messageNodes +
+                        userMessage.toMessageNode() +
+                        assistantMessage.toMessageNode(),
+                    updateAt = java.time.Instant.now(),
+                )
+            }
+            session.flush()
+        }
+    }
+
+    /**
+     * 兼容旧路径：在 Kairos Agent 工坊的可见对话线程中发起一轮对话并挂起等待本轮汇报结束。
+     * - 彻底移除 `memory_dream_workshop_busy` 弹窗报错：若当前正在生成，静默等待完成后排队执行，绝不打断用户聊天；
      * - 取消挂起时优先撤回尚未派发的消息，仅在已出队执行中时才终止生成，绝不误杀用户其他回合。
      */
     suspend fun runWorkshopDreamTurn(
@@ -851,16 +896,18 @@ class ChatService(
         )
         val reply = CompletableDeferred<String?>()
         val session = sessionManager.getOrCreate(conversationId)
+        // 若用户恰好正在该工坊对话内生成回复，静默等待本步结束再排队，绝不抛出"暂不插队"
+        while (true) {
+            val activeJob = synchronized(session) { session.getJob() } ?: break
+            activeJob.join()
+        }
         val queuedId = synchronized(session) {
             val inboxState = session.inbox.state.value
-            val busyReason = when {
-                session.getJob() != null -> context.getString(R.string.memory_dream_workshop_busy)
-                session.state.value.isAwaitingToolApproval -> context.getString(R.string.memory_dream_awaiting_approval)
-                inboxState.paused && inboxState.messages.isNotEmpty() -> context.getString(R.string.memory_dream_workshop_busy)
-                else -> null
+            if (session.state.value.isAwaitingToolApproval) {
+                return@synchronized null
             }
-            if (busyReason != null) {
-                throw IllegalStateException(busyReason)
+            if (inboxState.paused && inboxState.messages.isNotEmpty()) {
+                return@synchronized null
             }
             if (inboxState.messages.isEmpty()) session.inbox.resume()
             session.inbox.enqueue(

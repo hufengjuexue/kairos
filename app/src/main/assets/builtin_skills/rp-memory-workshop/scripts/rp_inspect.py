@@ -15,7 +15,7 @@ RP_ROOT = Path("/workspace/.kairos/rp")
 def load_manifest():
     manifest_path = RP_ROOT / "manifest.json"
     if not manifest_path.exists():
-        print(f"[错误] 未找到镜像清单 {manifest_path}，请先调用 rp_sync_data 工具同步数据。", file=sys.stderr)
+        print(f"[错误] 未找到镜像清单 {manifest_path}，请优先使用直连数据库的 rp_* 原生工具，或稍后重试。", file=sys.stderr)
         sys.exit(1)
     return json.loads(manifest_path.read_text(encoding="utf-8"))
 

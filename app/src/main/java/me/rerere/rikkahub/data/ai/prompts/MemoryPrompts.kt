@@ -139,9 +139,15 @@ private val MEMORY_CONSOLIDATION_WORKFLOW = """
     - A message ending in "..." was cut off. Call conversation_read when the missing part matters.
     - conversation_search looks through the user's earlier conversations. Use it to check whether a taste or hobby came up before (see Calibration), not to mine old conversations for more facts.
 
-    Calibrate output to the actual density of the turns: casual or repetitive turns should produce zero records, while high-density RP scenes or pre-compression batches should capture all durable canon facts and relationship transitions without an arbitrary count cap. If nothing is worth recording, finish without calling any tool.
-    Better to miss one uncertain fact than to record one inference.
-    When done, output a one-line summary (what you wrote to memory and/or graph, or "none") and nothing else.
+    - Be concise, accurate, and deduplicate strictly: never write duplicate or paraphrased versions of facts already present in memory or `<current_graph>`, and merge redundant entries cleanly when editing.
+    - Keep subject/object direction 100% accurate: double-check `<participants>` and dialogue speakers before writing any memory line or graph edge so you never swap who acted, promised, felt, or holds a trait/item (`from —[relation]→ to` must preserve exact subject → object direction).
+    - Treat the provided snapshot (`<core>`, `<state>`, `<memory_listing>`, `<current_graph>`, and `<new_turns>`) as your primary frozen input and finish efficiently in a few focused tool steps. Only call `conversation_read` / `conversation_search` when a truncated `"..."` passage truly requires verification.
+    - Calibrate output to the actual density of the turns: casual or repetitive turns should produce zero records, while high-density RP scenes or pre-compression batches should capture all durable canon facts and relationship transitions without an arbitrary count cap. If nothing is worth recording, finish without calling any tool.
+    - Better to miss one uncertain fact than to record one inference.
+    - When done, output a clear, concise Chinese change report (plain language, suitable to show directly in the workshop dream log so the user can review or ask to revise/undo):
+      - Briefly state what key events/themes you reviewed (do NOT mention raw UUIDs or message/floor numbers like `#671`).
+      - List each added/updated/deleted memory file and graph relation change (with exact entity direction and brief reason).
+      - If nothing needed saving, state concisely: “本次检视后无新增需要长期保存的记忆或关系变化。”
 """.trimIndent()
 
 // 用户手动触发时才做：全库重写没有新证据支撑，也没有历史版本可以回退
@@ -171,7 +177,7 @@ internal fun buildMemoryConsolidationPrompt(
     val cleanPlaybook = skillPlaybook?.trim().orEmpty()
     if (cleanPlaybook.isNotEmpty()) {
         appendLine("<memory_skill_playbook>")
-        appendLine("Follow this active memory organization skill strictly as your primary methodology for extraction, RP anti-overfitting, hot/cold routing, human+AI readability, and temporal relation graph sync (adapt only the final output to a brief one-line summary since this runs in the background):")
+        appendLine("Follow this active memory organization skill strictly as your primary methodology for extraction, RP anti-overfitting, hot/cold routing, human+AI readability, and temporal relation graph sync (keep the final output as a clear, concise Chinese change report without raw UUIDs or floor numbers):")
         appendLine()
         appendLine(cleanPlaybook)
         appendLine("</memory_skill_playbook>")
