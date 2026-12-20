@@ -1,17 +1,17 @@
 {
-  "version": "2.3.0",
-  "versionCode": 229,
-  "publishedAt": "2026-12-20T08:40:00Z",
-  "changelog": "Kairos v2.3.0（工坊 Agent 重构、7 大原生直连工具、PRoot 本机真库通道与极速做梦版）：\n\n1. 【精简 7 大全权限 RP 原生直连工具】将碎片化 RP 工具合并为 `rp_character`、`rp_conversation`、`rp_memory`、`rp_graph`、`rp_lorebook`、`rp_persona`、`rp_snapshot` 7 个高内聚直连工具（`action` 分派，写入前自动快照留档），彻底移除多余的“同步 RP 数据到工坊”与设置内重复桥接入口。\n2. 【打通 PRoot ⇄ Kairos 真库活通道 + 3 个实战脚本】执行 `workspace_shell` 时自动按需拉起仅监听 `127.0.0.1` 的本机内部接口并静默注入 `KAIROS_RP_API` / `KAIROS_RP_TOKEN`（输出自动脱敏）；`scripts/kairos_rp.py` 升级为纯标准库直连客户端，内置 `rp_timeline_audit.py`（全量时间线与约定审计）、`rp_memory_dedup.py`（记忆与图谱体检去重）、`rp_import_lore.py`（外部 Markdown / 酒馆角色卡与世界书清洗入库）；同步在「Web 服务器」开放局域网纯文本 RP API 与一次性令牌。\n3. 【极速冻结快照做梦与一键撤销闭环】做梦触发瞬间冻结当前批次对话直接直连整理，大幅提速并杜绝楼层黑话；前台继续聊天零阻塞、不报“工坊正忙”、不往正在整理的批次里塞新消息；整理前强制自动建快照，角色记忆页新增「一键撤销上次做梦」，工坊抽屉「自动做梦记录」支持默认续写单条线程 + 右侧一键「新开做梦对话」。\n4. 【工坊前端清晰分层与开箱实战示例】工坊详情页首屏只留人直接操作的「绑定角色（含快捷快照回滚）」「Agent 预设（4 套示例）」「4 张开箱实战示例卡（点击自动切预设并拉起工坊开跑）」；AI 规则、文件、PRoot 运行环境与完整快照管理收口至底部折叠透明白盒区。\n5. 【底层问题修复】修复旧版无 `python3` 的独立 Linux 镜像遮蔽 APK 内置共享 Ubuntu 工具链的问题（支持一键清理迁移）；修复部分 Google 协议中转返回全 0 `usageMetadata` 时误显示 `0 / 1M · 0%` 的问题。",
+  "version": "2.3.1",
+  "versionCode": 230,
+  "publishedAt": "2026-12-20T09:21:00Z",
+  "changelog": "Kairos v2.3.1（热修）：\n\n1. 修复工坊抽屉底栏右侧「管理项目」设置齿轮图标因 `Tooltip` 嵌套顺序导致的左上角偏位与裁切问题，并优化项目名与按钮间距。\n2. 完整包含 v2.3.0 全部升级：7 大原生直连 RP 工具、PRoot ⇄ Kairos 本机真库通道与 3 个开箱实战脚本、极速冻结快照做梦与一键撤销、分层工坊详情页与 4 张开箱实战示例卡、局域网纯文本 RP API。",
   "downloads": [
     {
-      "name": "kairos-2.3.0-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.0/kairos-2.3.0-arm64-v8a.apk",
+      "name": "kairos-2.3.1-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.1/kairos-2.3.1-arm64-v8a.apk",
       "size": "约 60 MB"
     },
     {
-      "name": "kairos-2.3.0-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.0/kairos-2.3.0-universal.apk",
+      "name": "kairos-2.3.1-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.1/kairos-2.3.1-universal.apk",
       "size": "约 63 MB"
     }
   ]

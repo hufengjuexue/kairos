@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -2005,19 +2006,22 @@ private fun WorkshopPicker(
                     }
                 }
                 if (trailingAction != null) {
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
                     trailingAction()
                 }
                 if (currentWorkspace != null) {
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        onClick = { onClickDetail(currentWorkspace) },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        Tooltip(tooltip = { Text("管理项目") }) {
-                            Box(contentAlignment = Alignment.Center) {
+                    Spacer(Modifier.width(6.dp))
+                    Tooltip(tooltip = { Text("管理项目") }) {
+                        Surface(
+                            onClick = { onClickDetail(currentWorkspace) },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Icon(
                                     imageVector = HugeIcons.Settings03,
                                     contentDescription = "管理项目",
