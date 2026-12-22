@@ -54,7 +54,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 强制 HTTP/1.1 的开关，给 HTTP/2 兼容性不好的代理环境用。
- * 放在 SharedPreferences 里：OkHttpClient 在启动时构建，协议只能在构建时同步决定，改动后需重启应用生效。
+ * 放在 SharedPreferences 里：OkHttpClient 在启动时就会构建，那时 Settings 可能还没读完，协议只能在构建时同步决定，改了要重启才生效。
  */
 const val FORCE_HTTP1_PREFERENCE = "network_force_http1"
 

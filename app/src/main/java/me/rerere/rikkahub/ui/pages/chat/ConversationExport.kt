@@ -70,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -114,6 +115,9 @@ import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.ui.toast.rememberToasterState
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
+import me.rerere.rikkahub.ui.theme.ChatFontProvider
+import me.rerere.rikkahub.ui.theme.LocalChatFontFamily
+import me.rerere.rikkahub.ui.theme.rememberChatFontFamily
 import me.rerere.rikkahub.utils.getActivity
 import me.rerere.rikkahub.utils.JsonInstantPretty
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
@@ -598,12 +602,15 @@ private fun ExportedChatImage(
                     }
 
                     // Messages
-                    messages.forEachIndexed { index, message ->
-                        ExportedChatMessage(
-                            message = message,
-                            options = options,
-                            prevMessage = messages.getOrNull(index - 1)
-                        )
+                    // 字体只解析一次，所有消息共用
+                    ChatFontProvider(LocalSettings.current.displaySetting) {
+                        messages.forEachIndexed { index, message ->
+                            ExportedChatMessage(
+                                message = message,
+                                options = options,
+                                prevMessage = messages.getOrNull(index - 1)
+                            )
+                        }
                     }
 
                     // Watermark
@@ -647,6 +654,15 @@ private fun ExportedChatMessage(
         else -> "AI"
     }
     val groupedParts = remember(parts) { parts.groupMessageParts() }
+    // 跟聊天页一样用聊天字体和字号缩放
+    val chatFontFamily = LocalChatFontFamily.current ?: rememberChatFontFamily(settings.displaySetting)
+    val fontSizeRatio = settings.displaySetting.fontSizeRatio
+    val bodyMedium = MaterialTheme.typography.bodyMedium
+    val textStyle = bodyMedium.copy(
+        fontSize = bodyMedium.fontSize * fontSizeRatio,
+        lineHeight = bodyMedium.lineHeight * fontSizeRatio,
+        fontFamily = chatFontFamily,
+    )
     val messageContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
@@ -667,7 +683,9 @@ private fun ExportedChatMessage(
                                     is ThinkingStep.ReasoningStep -> {
                                         ExportedReasoningStep(
                                             reasoning = step.reasoning,
-                                            expanded = options.expandReasoning
+                                            expanded = options.expandReasoning,
+                                            fontFamily = chatFontFamily,
+                                            fontSizeRatio = fontSizeRatio,
                                         )
                                     }
 
@@ -699,10 +717,8 @@ private fun ExportedChatMessage(
                                 if (part.text.isNotBlank()) {
                                     val displaySetting = settings.displaySetting
                                     val lineHeightRatio = displaySetting.lineHeightRatio.coerceIn(0.9f, 1.8f)
-                                    val bodyMedium = MaterialTheme.typography.bodyMedium
-                                    val exportedTextStyle = bodyMedium.copy(
-                                        fontSize = bodyMedium.fontSize * displaySetting.fontSizeRatio,
-                                        lineHeight = bodyMedium.lineHeight * displaySetting.fontSizeRatio * lineHeightRatio,
+                                    val exportedTextStyle = textStyle.copy(
+                                        lineHeight = bodyMedium.lineHeight * fontSizeRatio * lineHeightRatio,
                                     )
                                     ProvideTextStyle(exportedTextStyle) {
                                         if (message.role == MessageRole.USER) {
@@ -787,8 +803,17 @@ private fun ExportedChatMessage(
 @Composable
 private fun ChainOfThoughtScope.ExportedReasoningStep(
     reasoning: UIMessagePart.Reasoning,
-    expanded: Boolean
+    expanded: Boolean,
+    fontFamily: FontFamily,
+    fontSizeRatio: Float,
 ) {
+    val lineHeightRatio = LocalSettings.current.displaySetting.lineHeightRatio.coerceIn(0.9f, 1.8f)
+    val bodySmall = MaterialTheme.typography.bodySmall
+    val reasoningTextStyle = bodySmall.copy(
+        fontSize = bodySmall.fontSize * fontSizeRatio,
+        lineHeight = bodySmall.lineHeight * fontSizeRatio * lineHeightRatio,
+        fontFamily = fontFamily,
+    )
     val duration = reasoning.finishedAt?.let { endTime ->
         endTime - reasoning.createdAt
     } ?: (kotlin.time.Clock.System.now() - reasoning.createdAt)
@@ -824,15 +849,9 @@ private fun ChainOfThoughtScope.ExportedReasoningStep(
         },
         contentVisible = expanded,
         content = {
-            val displaySetting = LocalSettings.current.displaySetting
-            val lineHeightRatio = displaySetting.lineHeightRatio.coerceIn(0.9f, 1.8f)
-            val bodySmall = MaterialTheme.typography.bodySmall
             MarkdownBlock(
                 content = reasoning.reasoning,
-                style = bodySmall.copy(
-                    fontSize = bodySmall.fontSize * displaySetting.fontSizeRatio,
-                    lineHeight = bodySmall.lineHeight * displaySetting.fontSizeRatio * lineHeightRatio,
-                ),
+                style = reasoningTextStyle,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
