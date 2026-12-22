@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
@@ -21,6 +22,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -57,15 +61,55 @@ import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
 import java.io.File
 
+internal fun canUseStorageMounts(): Boolean =
+    !BuildConfig.IS_PLAY_STORE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
+internal fun hasAllFilesAccessPermission(): Boolean =
+    canUseStorageMounts() && Environment.isExternalStorageManager()
+
+@Composable
+internal fun WorkspaceStorageMountDialog(
+    workspace: WorkspaceEntity?,
+    onMountsChange: (List<WorkspaceStorageMount>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (!canUseStorageMounts()) return
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("手机本地文件夹挂载") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                WorkspaceStorageMountCard(
+                    workspace = workspace,
+                    onMountsChange = onMountsChange,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("完成")
+            }
+        },
+    )
+}
+
 @Composable
 internal fun WorkspaceStorageMountCard(
     workspace: WorkspaceEntity?,
     onMountsChange: (List<WorkspaceStorageMount>) -> Unit,
 ) {
     // 依赖只在 github 渠道声明的 MANAGE_EXTERNAL_STORAGE, Android 11 以下没有这个权限
-    if (BuildConfig.IS_PLAY_STORE || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+    if (!canUseStorageMounts()) return
     val context = LocalContext.current
     val mounts = workspace?.storageMountList().orEmpty()
+    val defaultKairosPath = remember { "${sharedStorageRoot()}/Kairos" }
+    val hasDefaultKairosMount = mounts.any { it.path == defaultKairosPath }
     // 从系统设置授权回来时刷新
     var hasPermission by remember { mutableStateOf(Environment.isExternalStorageManager()) }
     LifecycleResumeEffect(Unit) {
@@ -80,7 +124,7 @@ internal fun WorkspaceStorageMountCard(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(stringResource(R.string.workspace_detail_storage_title))
                 Text(
-                    text = stringResource(R.string.workspace_detail_storage_desc),
+                    text = "挂载后，AI 可直接读写你手机里的对应文件夹，不用每次手动导入导出。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -94,6 +138,28 @@ internal fun WorkspaceStorageMountCard(
                 headlineContent = { Text(stringResource(R.string.workspace_detail_storage_permission_missing)) },
                 supportingContent = {
                     Text(stringResource(R.string.workspace_detail_storage_permission_missing_desc))
+                },
+            )
+        } else if (!hasDefaultKairosMount) {
+            item(
+                onClick = if (workspace != null) {
+                    {
+                        val dir = File(defaultKairosPath)
+                        val created = runCatching { dir.exists() || dir.mkdirs() }.getOrDefault(false)
+                        if (created && dir.isDirectory) {
+                            onMountsChange(mounts + WorkspaceStorageMount(path = defaultKairosPath, writable = false))
+                            Toast.makeText(context, "已创建并挂载 内部存储/Kairos", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "无法创建文件夹，请检查所有文件访问权限", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else {
+                    null
+                },
+                leadingContent = { CardGroupIcon(HugeIcons.FolderAdd) },
+                headlineContent = { Text("一键创建并挂载 Kairos 文件夹") },
+                supportingContent = {
+                    Text("自动在手机根目录新建 Kairos 文件夹并挂进工作区（默认写入前需审批）")
                 },
             )
         }

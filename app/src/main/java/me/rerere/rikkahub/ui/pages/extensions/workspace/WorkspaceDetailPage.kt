@@ -213,6 +213,7 @@ fun WorkspaceDetailPage(id: String) {
     var snapshotDialogShowAll by remember { mutableStateOf(false) }
     var confirmRestoreTarget by remember { mutableStateOf<RpSnapshotSummary?>(null) }
     var showAdvancedEnvDialog by remember { mutableStateOf(false) }
+    var showStorageMountsDialog by remember { mutableStateOf(false) }
     var showInstallDialog by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var previewImageUri by remember { mutableStateOf<String?>(null) }
@@ -385,6 +386,7 @@ fun WorkspaceDetailPage(id: String) {
                         onOpenTerminal = { navController.navigate(Screen.WorkspaceTerminal(id)) },
                         onMigrateToSharedRootfs = { vm.migrateToSharedRootfs(context) },
                         onOpenAdvancedEnv = { showAdvancedEnvDialog = true },
+                        onOpenStorageMounts = { showStorageMountsDialog = true },
                         onEditSsh = { navController.navigate(Screen.WorkspaceSshEditor(id)) },
                     )
 
@@ -614,8 +616,15 @@ fun WorkspaceDetailPage(id: String) {
             },
             onToolApprovalChange = vm::setToolApproval,
             onShellCompatibilityModeChange = vm::setShellCompatibilityMode,
-            onStorageMountsChange = vm::setStorageMounts,
             onDismiss = { showAdvancedEnvDialog = false },
+        )
+    }
+
+    if (showStorageMountsDialog) {
+        WorkspaceStorageMountDialog(
+            workspace = state.workspace,
+            onMountsChange = vm::setStorageMounts,
+            onDismiss = { showStorageMountsDialog = false },
         )
     }
 
@@ -947,7 +956,6 @@ private fun AdvancedWorkspaceEnvDialog(
     onInstallRootfs: () -> Unit,
     onToolApprovalChange: (String, Boolean) -> Unit,
     onShellCompatibilityModeChange: (Boolean) -> Unit,
-    onStorageMountsChange: (List<WorkspaceStorageMount>) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val shellStatus = workspace?.shellStatus
@@ -957,14 +965,14 @@ private fun AdvancedWorkspaceEnvDialog(
     val installButtonText = when {
         migratingRootfs -> "正在迁移至共享底座…"
         installing -> stringResource(R.string.workspace_detail_installing)
-        rootfsReady && usesSharedRootfs -> "更新共享 Linux 底座"
+        rootfsReady && usesSharedRootfs -> "重装 / 自定义更换底座"
         rootfsReady -> stringResource(R.string.workspace_detail_reinstall_rootfs)
         else -> stringResource(R.string.workspace_detail_install_rootfs)
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("高级环境与工具边界") },
+        title = { Text("工具审批与高级环境") },
         text = {
             Column(
                 modifier = Modifier
@@ -981,6 +989,7 @@ private fun AdvancedWorkspaceEnvDialog(
                                 Text(
                                     when {
                                         hasOwnRootfs -> "当前仍存在旧版独立 Linux 底座，建议优先在上一层迁移至共享底座。"
+                                        usesSharedRootfs -> "内置共享 Ubuntu 底座随 App 更新自动维护，平时无需手动操作；仅在需要自定义下载其他 Rootfs 包时点击下方按钮。"
                                         else -> stringResource(R.string.workspace_detail_enable_shell_desc)
                                     }
                                 )
@@ -1007,10 +1016,6 @@ private fun AdvancedWorkspaceEnvDialog(
                             headlineContent = { Text(stringResource(R.string.workspace_detail_compatibility_mode)) },
                         )
                     }
-                    WorkspaceStorageMountCard(
-                        workspace = workspace,
-                        onMountsChange = onStorageMountsChange,
-                    )
                 }
                 WorkspaceToolApprovalCard(
                     workspace = workspace,
@@ -1152,6 +1157,7 @@ private fun WorkspaceBasicPage(
     onOpenTerminal: () -> Unit,
     onMigrateToSharedRootfs: () -> Unit,
     onOpenAdvancedEnv: () -> Unit,
+    onOpenStorageMounts: () -> Unit,
     onEditSsh: () -> Unit,
 ) {
     val hasLocalFiles = workspace?.capabilities()?.localFiles ?: true
@@ -1176,12 +1182,64 @@ private fun WorkspaceBasicPage(
     }
     val quickExamples = remember { WorkspaceDefaults.quickExamples }
     var advancedExpanded by rememberSaveable(workspace?.id) { mutableStateOf(false) }
+    val showStorageMountEntry = hasRootfs && canUseStorageMounts()
+    val storageMounts = workspace?.storageMountList().orEmpty()
+    var hasAllFilesAccess by remember { mutableStateOf(hasAllFilesAccessPermission()) }
+    LifecycleResumeEffect(Unit) {
+        hasAllFilesAccess = hasAllFilesAccessPermission()
+        onPauseOrDispose { }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // 顶部醒目提醒：检测到旧版独立 Linux 底座时，一进页面直接告知，避免藏在底部折叠区
+        if (hasRootfs && hasOwnRootfs) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = HugeIcons.Alert02,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = "检测到旧版独立 Linux 底座$pythonTag",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                        Text(
+                            text = "新版已改为所有项目共用一套内置共享 Ubuntu 底座。清理旧独立副本可释放手机存储空间，不会删除你的角色卡、对话、记忆或工作区文件。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.9f),
+                        )
+                        FilledTonalButton(
+                            onClick = onMigrateToSharedRootfs,
+                            enabled = workspace != null && !installing,
+                        ) {
+                            Text(if (migratingRootfs) "正在清理并切回共享底座…" else "一键清理旧版独立底座")
+                        }
+                    }
+                }
+            }
+        }
+
         // 区块 1：绑定的角色（给人看的，打开就懂）
         item {
             CardGroup(
@@ -1443,7 +1501,7 @@ private fun WorkspaceBasicPage(
                                         onClick = onMigrateToSharedRootfs,
                                         enabled = workspace != null && !installing,
                                     ) {
-                                        Text(if (migratingRootfs) "清理迁移中…" else "一键清理旧版残缺底座")
+                                        Text(if (migratingRootfs) "清理迁移中…" else "一键清理旧版独立底座")
                                     }
                                 }
                                 OutlinedButton(onClick = onOpenWebServerSettings) {
@@ -1465,12 +1523,48 @@ private fun WorkspaceBasicPage(
                                         Text("编辑 SSH 连接")
                                     }
                                 }
-                                TextButton(onClick = onOpenAdvancedEnv) {
-                                    Text("更多环境与审批")
-                                }
                             }
                             installProgress?.let { RootfsProgress(it) }
                         }
+
+                        // 2.5 手机本地文件夹挂载（独立可点行，不再藏进底部小字弹窗）
+                        if (showStorageMountEntry) {
+                            val storageSummary = when {
+                                !hasAllFilesAccess -> "未授权「所有文件访问权限」 · 点此开启并一键创建 Kairos 文件夹"
+                                storageMounts.isEmpty() -> "未挂载目录 · 点此一键创建 Kairos 文件夹或选择手机目录"
+                                else -> "已挂载 ${storageMounts.size} 个目录 · AI 可直接读写，免手动导入导出"
+                            }
+                            item(
+                                onClick = onOpenStorageMounts,
+                                headlineContent = { Text("手机本地文件夹挂载") },
+                                supportingContent = { Text(storageSummary) },
+                                leadingContent = { CardGroupIcon(HugeIcons.FolderOpen) },
+                                trailingContent = {
+                                    Icon(
+                                        HugeIcons.ArrowRight01,
+                                        contentDescription = "管理手机本地文件夹挂载",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                            )
+                        }
+
+                        // 2.6 工具审批与高级环境（独立可点行）
+                        item(
+                            onClick = onOpenAdvancedEnv,
+                            headlineContent = { Text("工具审批与高级环境") },
+                            supportingContent = { Text("管理工具免审批策略、PRoot 兼容模式与底座维护") },
+                            leadingContent = { CardGroupIcon(HugeIcons.Wrench01) },
+                            trailingContent = {
+                                Icon(
+                                    HugeIcons.ArrowRight01,
+                                    contentDescription = "打开工具审批与高级环境",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                        )
 
                         // 3. 历史快照管理
                         item(
