@@ -33,7 +33,7 @@ class S3Sync(
         val file = prepareBackupFile(config)
         try {
             val client = getS3Client(config)
-            val key = "rikkahub_backups/${file.name}"
+            val key = "${config.backupPrefix()}${file.name}"
 
             client.putObject(
                 key = key,
@@ -50,13 +50,14 @@ class S3Sync(
 
     suspend fun listBackupFiles(config: S3Config): List<S3BackupItem> = withContext(Dispatchers.IO) {
         val client = getS3Client(config)
+        val prefix = config.backupPrefix()
         val result = client.listObjects(
-            prefix = "rikkahub_backups/",
+            prefix = prefix,
             maxKeys = 1000
         ).getOrThrow()
 
         result.objects
-            .filter { it.key.startsWith("rikkahub_backups/backup_") && it.key.endsWith(".zip") }
+            .filter { it.key.startsWith("${prefix}backup_") && it.key.endsWith(".zip") }
             .map { obj ->
                 S3BackupItem(
                     key = obj.key,
