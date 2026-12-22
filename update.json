@@ -1,17 +1,17 @@
 {
-  "version": "2.3.1",
-  "versionCode": 230,
-  "publishedAt": "2026-12-20T09:21:00Z",
-  "changelog": "Kairos v2.3.1（热修）：\n\n1. 修复工坊抽屉底栏右侧「管理项目」设置齿轮图标因 `Tooltip` 嵌套顺序导致的左上角偏位与裁切问题，并优化项目名与按钮间距。\n2. 完整包含 v2.3.0 全部升级：7 大原生直连 RP 工具、PRoot ⇄ Kairos 本机真库通道与 3 个开箱实战脚本、极速冻结快照做梦与一键撤销、分层工坊详情页与 4 张开箱实战示例卡、局域网纯文本 RP API。",
+  "version": "2.3.2",
+  "versionCode": 231,
+  "publishedAt": "2026-12-22T06:00:00Z",
+  "changelog": "Kairos v2.3.2（同步主上游 RikkaHub 3.4.1 底盘加固）：\n\n1. 数据库防误删：报损坏时不再删除库文件，FTS 搜索索引损坏改为仅重建索引。\n2. PRoot 与工作区升级：`libproot` 升至 `5.1.107.105`，修复 `/tmp` 粘滞位（1777）；工作区文件页支持新建文件夹与多选导入/导出。\n3. 悬浮窗重构：用自研 `OverlayWindow` 替换 `FloatingX`，修复 Android 10 不显示及 RTL 拖动反向。\n4. 网络与导出增强：OpenRouter 余额核实超时 429 自动重试（保留 Kairos 空回复重试与号池健康度上报）；导出长图跟随聊天字体/字号并保留 Kairos 行距比例；S3 备份支持自定义路径；安全模式提示复制报错；Codex 客户端版本升至 `0.177.4`。\n5. 彻底剔除上游赞助商与商业推广提供商（砂糖酒馆、MIYU's AI），保持 Kairos 纯净原生体验。",
   "downloads": [
     {
-      "name": "kairos-2.3.1-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.1/kairos-2.3.1-arm64-v8a.apk",
+      "name": "kairos-2.3.2-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.2/kairos-2.3.2-arm64-v8a.apk",
       "size": "约 60 MB"
     },
     {
-      "name": "kairos-2.3.1-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.1/kairos-2.3.1-universal.apk",
+      "name": "kairos-2.3.2-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.2/kairos-2.3.2-universal.apk",
       "size": "约 63 MB"
     }
   ]
