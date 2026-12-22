@@ -8,14 +8,21 @@
 
 ### Chronos 沉浸剧场 × Kairos 白盒 Agent 工坊 · 安卓原生 AI 角色扮演客户端
 
-**纯原生 Compose 手感 · 双弧相位切屏 · 内置共享 Ubuntu 底座 · Embedding 2 / Decision 2 尾召回 · 时序记忆图谱 · 全链路抗截断**
+**纯原生 Compose 手感 · 双弧相位切屏 · 内置共享 Ubuntu 底座**<br>
+**Embedding 2 / Decision 2 尾召回 · 时序记忆图谱 · 全链路抗截断**
 
 [**简体中文**](README.md) | [**English**](README_EN.md)
 
-[![Release](https://img.shields.io/github/v/release/hufengjuexue/kairos?label=Release&color=brightgreen)](https://github.com/hufengjuexue/kairos/releases)
-[![Downloads](https://img.shields.io/github/downloads/hufengjuexue/kairos/total?label=Downloads&color=blue)](https://github.com/hufengjuexue/kairos/releases)
-[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://github.com/hufengjuexue/kairos/releases)
-[![License](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/hufengjuexue/kairos?style=flat-square&label=Release&color=brightgreen)](https://github.com/hufengjuexue/kairos/releases)
+[![Downloads](https://img.shields.io/github/downloads/hufengjuexue/kairos/total?style=flat-square&label=Downloads&color=blue)](https://github.com/hufengjuexue/kairos/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/hufengjuexue/kairos/build.yml?style=flat-square&branch=main&label=Build)](https://github.com/hufengjuexue/kairos/actions/workflows/build.yml)
+[![Last Commit](https://img.shields.io/github/last-commit/hufengjuexue/kairos/main?style=flat-square&label=Last%20Commit&color=blueviolet)](https://github.com/hufengjuexue/kairos/commits/main)
+[![Stars](https://img.shields.io/github/stars/hufengjuexue/kairos?style=flat-square&label=Stars&color=yellow)](https://github.com/hufengjuexue/kairos/stargazers)<br>
+[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/hufengjuexue/kairos/releases)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.x-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+[![Compose](https://img.shields.io/badge/Jetpack%20Compose-M3%20Expressive-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)](https://developer.android.com/compose)
+[![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04%20ARM64-E95420?style=flat-square&logo=ubuntu&logoColor=white)](https://ubuntu.com/)
+[![License](https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square)](LICENSE)
 
 </div>
 
