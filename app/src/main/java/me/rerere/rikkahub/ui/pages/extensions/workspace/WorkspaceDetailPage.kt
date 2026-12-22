@@ -965,7 +965,7 @@ private fun AdvancedWorkspaceEnvDialog(
     val installButtonText = when {
         migratingRootfs -> "正在迁移至共享底座…"
         installing -> stringResource(R.string.workspace_detail_installing)
-        rootfsReady && usesSharedRootfs -> "更新共享 Linux 底座"
+        rootfsReady && usesSharedRootfs -> "重装 / 自定义更换底座"
         rootfsReady -> stringResource(R.string.workspace_detail_reinstall_rootfs)
         else -> stringResource(R.string.workspace_detail_install_rootfs)
     }
@@ -989,6 +989,7 @@ private fun AdvancedWorkspaceEnvDialog(
                                 Text(
                                     when {
                                         hasOwnRootfs -> "当前仍存在旧版独立 Linux 底座，建议优先在上一层迁移至共享底座。"
+                                        usesSharedRootfs -> "内置共享 Ubuntu 底座随 App 更新自动维护，平时无需手动操作；仅在需要自定义下载其他 Rootfs 包时点击下方按钮。"
                                         else -> stringResource(R.string.workspace_detail_enable_shell_desc)
                                     }
                                 )
