@@ -67,6 +67,7 @@
 - **Stage 2（Decision 2 分层精排）**：粗排候选扩容至 **48 条** + **6000 字**近期语境窗口，内置 **记忆档案 / 关系图谱 / 早年对话分层保底配额** 与 **RP 专属 4 档校准 Rubric**；`ModelType.DECISION`（Google `gemini-decision-2`）或用户显式指定的轻量 `CHAT` 模型裁决过滤误召回，保留精排结果按 `(path, order)` 注入。
 - **Roll 必重召回 + 同轮冻结 + 冷却自愈**：重新生成（Roll）或编辑重发立即清空冻结态重新召回，同轮多步工具调用期间冻结召回保前缀缓存；Embedding / Decision 故障带冷却窗口并支持在清理 VEC1 缓存时通过 `MemoryVectorTailTransformer.resetFailureCooldowns()` 立即清零冷却。
 - **时序记忆关系图谱（Room v34 → v37）与可控 Auto-Dream**：`valid_from` / `valid_to` / `is_current` 严格隔离现行与历史关系并保活 `VOW` 约定；`SettingMemoryPage` 统一承载向量开关/模型/阈值/扫描深度、上下文压缩、跨角色 Auto-Dream 批量控制（仅作用于已开启记忆的角色）与 VEC1 缓存管理。
+- **白盒做梦铁律（禁止后台黑盒批处理 / 伪直播）**：手动与自动做梦统一走 `WorkshopDreamCoordinator` → `ChatService.runWorkshopDreamTurn` **真正的 Kairos Agent 工坊自然对话链路**（依托 7 大原生直连 DB 的 `rp_*` 工具，零 PRoot/Python 翻楼层开销），用户在对话框内实时看到每一步思考与工具调用，随时可停止打断、中途插话引导与完成后继续返工。**严禁改回 `MemoryConsolidator` 后台黑盒批处理再把日志镜像进聊天框的伪直播路径**。
 
 ### 3. 全链路抗截断、空回复自动重试与 Google 号池
 - **空回复自动重试与明牌报错**：0 字空回复（含仅吐思考链无正文）自动换 Key 静默重拉（`chronosSetting.emptyResponseMaxRetries` 支持 `0~3` 次配置，并通过 `chat_generation_empty_response_retrying` 展示状态）；连试仍空时展示带上游 `finishReason` 的醒目红色报错条与一键重试。
@@ -78,7 +79,7 @@
 - **顶部运行态总览卡（`KairosControlOverviewCard`）**：一眼总览主模型、`3 引擎管线`（与 `SettingModelPage` 统一 `findEnabledModelById` + `vectorStorageEnabled` 严口径）、`Google 号池`、`Linux 底座`（订阅 `sharedRootfsReady` + `LifecycleResumeEffect` 自动刷新）与 `用量统计`，三个状态药丸各自可独立点击直达对应配置页。
 - **五大正交分组（消灭套娃与孤儿页）**：
   1. **Chronos · 沉浸剧场**：角色、玩家人设、世界书与模式注入、记忆与世界演进（单一真相源）、演绎与叙事规范（轻基调 + 行内时间线 + 空回重试）、沉浸阅读与排版（实时零滞后多段预览 + 12 项消息操作栏定制）、主动消息；
-  2. **Kairos · Agent 工坊**：工坊与运行环境、技能 (Skills)、Chronos 数据桥接（自动回读 `manifest.json`、区分 SSH 远程工作区）、MCP 工具协议、搜索服务；
+  2. **Kairos · Agent 工坊**：工坊与运行环境、技能 (Skills)、MCP 工具协议、搜索服务（旧版独立的 `SettingChronosBridgePage` 废页已删除，后台仍由 `WorkspaceRpDataExporter` 按需自动刷新）；
   3. **引擎与多模态**：AI 提供商与号池、默认模型与提示词（专职主/辅助模型与提示词，记忆向量直达 `SettingMemoryPage`）、语音服务、媒体生成与素材；
   4. **外观与交互**：外观与主题（内嵌预设色盘 + 自定义主题管理不因动态取色锁死）、交互与快捷短语、通知与后台保活；
   5. **连接、数据与系统**：网络与代理、Web 服务器、数据与存储（返回自动刷新附件与 VEC1 统计）、请求日志、关于 Kairos。

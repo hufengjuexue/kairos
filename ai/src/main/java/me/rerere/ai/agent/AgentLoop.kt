@@ -1,6 +1,9 @@
 package me.rerere.ai.agent
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.datetime.TimeZone
@@ -43,6 +46,25 @@ private const val MIN_CHECKPOINT_TEXT_CHARS = 40
 // 模型返回 0 字空正文（含只吐思考链无正文）时自动静默重拉的间隔
 private const val EMPTY_RESPONSE_RETRY_DELAY_MS = 350L
 
+// 连续重复调用完全相同的工具与参数达到阈值时，先提醒纠错，仍不改则熔断防空烧额度
+private const val LOOP_WARN_STREAK = 2
+private const val LOOP_ABORT_STREAK = 4
+
+// 明确无副作用、可安全并发执行的只读工具名（混合含写/审批/shell 工具时仍严格串行）
+private val PARALLEL_SAFE_READ_ONLY_TOOLS = setOf(
+    "workspace_read_file",
+    "memory_list",
+    "memory_read",
+    "recall_relations",
+    "use_skill",
+    "search_web",
+    "scrape_web",
+    "recent_chats",
+    "conversation_search",
+    "conversation_read",
+    "get_time_info",
+)
+
 private class StreamChunkHandlingException(override val cause: Throwable) : RuntimeException(cause)
 
 internal class AgentLoop(
@@ -70,6 +92,8 @@ internal class AgentLoop(
         var steps = 0
         var autoContinuations = 0
         var lastStepPrevTextLen = 0
+        var lastToolSignature: List<Pair<String, String>>? = null
+        var identicalToolStreak = 0
         while (true) {
             val current = message
             var toolsExecuted = false
@@ -77,8 +101,25 @@ internal class AgentLoop(
             if (current != null && current.getTools().any { !it.isExecuted }) {
                 val pending = requestApprovals(current)
                 if (pending.isNotEmpty()) return finish(AgentFinishReason.AwaitingApproval(pending))
+                val batchSignature = current.getTools()
+                    .filter { !it.isExecuted && it.approvalState == ToolApprovalState.Auto }
+                    .map { it.toolName to it.input.trim() }
+                if (batchSignature.isNotEmpty() && batchSignature == lastToolSignature) {
+                    identicalToolStreak++
+                } else {
+                    lastToolSignature = batchSignature.takeIf { it.isNotEmpty() }
+                    identicalToolStreak = if (batchSignature.isNotEmpty()) 1 else 0
+                }
                 executeTools()
                 toolsExecuted = true
+                if (identicalToolStreak >= LOOP_ABORT_STREAK) {
+                    val abortNotice = "Stopped automatically after repeating the exact same tool call(s) $identicalToolStreak times in a row to prevent wasting tokens."
+                    update(checkNotNull(message).let { it.copy(parts = it.parts + UIMessagePart.Notice(title = "Loop Guard", text = abortNotice)) })
+                    return finish(AgentFinishReason.StepLimitReached)
+                } else if (identicalToolStreak >= LOOP_WARN_STREAK) {
+                    val warnNotice = "You repeated the exact same tool call(s) with identical arguments. Do NOT repeat them again — change your arguments, choose a different tool, or report the result to the user."
+                    update(checkNotNull(message).let { it.copy(parts = it.parts + UIMessagePart.Notice(title = "Loop Guard", text = warnNotice)) })
+                }
             } else if (current != null && steps > 0) {
                 val currentTextLen = current.toText().length
                 val canAutoContinue = request.autoContinueOnTruncation &&
@@ -454,9 +495,28 @@ internal class AgentLoop(
         return delta to requestTime
     }
 
-    // 按调用顺序逐个执行，每执行完一个就更新一次，中途取消时已经执行的结果不会丢
+    // 同批全为无副作用只读工具且自动放行时并发执行以缩短多工具延迟；其余严格串行保安全与顺序。
     private suspend fun executeTools() {
         val tools = checkNotNull(message).getTools().filter { !it.isExecuted }
+        val canParallelize = tools.size >= 2 && tools.all { tool ->
+            tool.approvalState == ToolApprovalState.Auto && tool.toolName in PARALLEL_SAFE_READ_ONLY_TOOLS
+        }
+        if (canParallelize) {
+            val start = Clock.System.now()
+            tools.forEach { tool ->
+                updateTool(tool.toolCallId) { it.copy(startedAt = start, finishedAt = null) }
+            }
+            val results = coroutineScope {
+                tools.map { tool ->
+                    async { tool.toolCallId to execute(tool) }
+                }.awaitAll()
+            }
+            val finishedAt = Clock.System.now()
+            results.forEach { (toolCallId, output) ->
+                updateTool(toolCallId) { it.copy(output = output, finishedAt = finishedAt) }
+            }
+            return
+        }
         for (tool in tools) {
             // 只给真正运行的工具计时；开始时先写一次，界面才能在执行中实时显示耗时
             val runs = tool.approvalState == ToolApprovalState.Auto || tool.approvalState == ToolApprovalState.Approved
@@ -499,7 +559,12 @@ internal class AgentLoop(
         // 取消必须向上传播，否则停止生成会被误报为工具执行错误
         throw e
     } catch (e: Throwable) {
-        errorOutput("[${e.javaClass.name}] ${e.message}\n${e.stackTraceToString()}")
+        val briefStack = e.stackTrace
+            .filter { it.className.startsWith("me.rerere.") }
+            .take(2)
+            .joinToString(" <- ") { "${it.fileName ?: it.className.substringAfterLast('.')}:${it.lineNumber}" }
+        val location = if (briefStack.isNotEmpty()) " ($briefStack)" else ""
+        errorOutput("[${e.javaClass.simpleName}] ${e.message ?: "unexpected error"}$location")
     }
 
     private fun findTool(name: String) = request.tools.find { it.name == name }

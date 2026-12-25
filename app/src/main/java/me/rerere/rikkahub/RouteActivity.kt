@@ -132,7 +132,6 @@ import me.rerere.rikkahub.ui.pages.home.HomePage
 import me.rerere.rikkahub.ui.pages.home.homePaneDirective
 import me.rerere.rikkahub.ui.pages.home.ProfilePage
 import me.rerere.rikkahub.ui.pages.setting.SettingAboutPage
-import me.rerere.rikkahub.ui.pages.setting.SettingChronosBridgePage
 import me.rerere.rikkahub.ui.pages.setting.SettingDataStoragePage
 import me.rerere.rikkahub.ui.pages.setting.SettingMemoryPage
 import me.rerere.rikkahub.ui.pages.setting.SettingNarrativePage
@@ -703,10 +702,6 @@ class RouteActivity : ComponentActivity() {
                                 SettingNarrativePage()
                             }
 
-                            entry<Screen.SettingChronosBridge> {
-                                SettingChronosBridgePage()
-                            }
-
                             entry<Screen.SettingDataStorage> {
                                 SettingDataStoragePage()
                             }
@@ -1037,9 +1032,6 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object SettingNarrative : Screen
-
-    @Serializable
-    data object SettingChronosBridge : Screen
 
     @Serializable
     data object SettingDataStorage : Screen

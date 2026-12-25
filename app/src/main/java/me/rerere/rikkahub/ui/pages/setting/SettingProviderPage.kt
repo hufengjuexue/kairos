@@ -162,7 +162,7 @@ fun SettingProviderPage(vm: SettingVM = koinViewModel()) {
                     IconButton(onClick = { showGuideDialog = true }) {
                         Icon(
                             imageVector = HugeIcons.Idea01,
-                            contentDescription = "三阶上手教程",
+                            contentDescription = stringResource(R.string.kairos_i18n_fix_provider_guide_desc),
                         )
                     }
                     ImportProviderButton {
@@ -613,7 +613,7 @@ private fun ProviderItem(
                     }
                     if (provider.name == "AiHubMix") {
                         Tag(type = TagType.INFO) {
-                            Text("10% 优惠")
+                            Text(stringResource(R.string.kairos_i18n_fix_provider_aihubmix_discount))
                         }
                     }
                 }

@@ -335,9 +335,20 @@ private fun createShellTool(
                 ?.coerceIn(1L, SHELL_TIMEOUT_MAX_SECONDS)
                 ?.times(1_000L)
                 ?: WorkspaceManager.DEFAULT_COMMAND_TIMEOUT_MS
-            val bridgeEnv = rpBridgeEnvProvider?.let { provider ->
-                runCatching { provider() }.getOrNull()
-            }.orEmpty().filter { (k, v) -> SHELL_ENV_KEY_REGEX.matches(k) && v.isNotBlank() }
+            val needsRpBridge = rpBridgeEnvProvider != null && (
+                command.contains("KAIROS_RP") ||
+                    command.contains("kairos_rp") ||
+                    command.contains("rp_timeline_audit") ||
+                    command.contains("rp_memory_dedup") ||
+                    command.contains("rp_import_lore") ||
+                    command.contains(".kairos/rp")
+                )
+            val bridgeEnv = if (needsRpBridge) {
+                runCatching { rpBridgeEnvProvider.invoke() }.getOrNull()
+                    .orEmpty().filter { (k, v) -> SHELL_ENV_KEY_REGEX.matches(k) && v.isNotBlank() }
+            } else {
+                emptyMap()
+            }
             val effectiveCommand = if (bridgeEnv.isNotEmpty()) {
                 val exports = bridgeEnv.entries.joinToString(" ") { (k, v) ->
                     "$k=${shellSingleQuote(v)}"

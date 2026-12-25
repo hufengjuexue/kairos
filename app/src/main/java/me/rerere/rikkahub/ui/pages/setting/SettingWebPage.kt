@@ -380,11 +380,11 @@ fun SettingWebPage() {
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp),
-                        title = { Text("电脑直连纯文本 RP 接口") },
+                        title = { Text(stringResource(R.string.kairos_i18n_fix_web_rp_title)) },
                     ) {
                         item(
                             onClick = { copyUrl(rpBaseUrl) },
-                            headlineContent = { Text("接口地址") },
+                            headlineContent = { Text(stringResource(R.string.kairos_i18n_fix_web_rp_url)) },
                             supportingContent = { Text(rpBaseUrl) },
                             trailingContent = {
                                 IconButton(onClick = { copyUrl(rpBaseUrl) }) {
@@ -397,7 +397,7 @@ fun SettingWebPage() {
                         )
                         item(
                             onClick = { copyUrl(rpToken) },
-                            headlineContent = { Text("一次性访问 Token") },
+                            headlineContent = { Text(stringResource(R.string.kairos_i18n_fix_web_rp_token)) },
                             supportingContent = { Text(rpToken) },
                             trailingContent = {
                                 IconButton(onClick = { copyUrl(rpToken) }) {
@@ -411,14 +411,14 @@ fun SettingWebPage() {
                         item(
                             headlineContent = {
                                 Text(
-                                    text = "使用说明",
+                                    text = stringResource(R.string.kairos_i18n_fix_web_rp_usage_title),
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                             },
                             supportingContent = {
                                 Text(
-                                    text = "仅传输纯文本 JSON（不含图片/附件）。请求携带 X-Kairos-Token 头或 ?token= 参数即可直连；每次启动重新生成，关闭服务器即失效。",
+                                    text = stringResource(R.string.kairos_i18n_fix_web_rp_usage_desc),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )

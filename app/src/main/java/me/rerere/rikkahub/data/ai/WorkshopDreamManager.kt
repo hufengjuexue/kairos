@@ -22,6 +22,35 @@ import kotlin.uuid.Uuid
 
 private const val DREAM_THREAD_PREFS = "kairos_dream_threads"
 
+/**
+ * 活跃做梦对话的冻结水位线登记表：
+ * `memoryId -> (rpConversationId -> frozenCutoffEpochMs)`。
+ * 让工坊真 Agent 对话收尾调用 `rp_conversation(action="mark_dream_done")` 时自动钳位到触发瞬间的截止时间，
+ * 既不在聊天框里塞 13 位时间戳数字，也确保做梦期间用户新聊的轮次绝不被误吞。
+ */
+internal object DreamCutoffRegistry {
+    private val lock = Any()
+    private val active = mutableMapOf<String, Map<Uuid, Long>>()
+
+    fun register(memoryId: String, cutoffs: Map<Uuid, Long>) {
+        synchronized(lock) {
+            active[memoryId] = cutoffs.toMap()
+        }
+    }
+
+    fun get(memoryId: String): Map<Uuid, Long>? = synchronized(lock) {
+        active[memoryId]
+    }
+
+    fun clear(memoryId: String, expected: Map<Uuid, Long>) {
+        synchronized(lock) {
+            if (active[memoryId] === expected || active[memoryId] == expected) {
+                active.remove(memoryId)
+            }
+        }
+    }
+}
+
 /** 某个角色/记忆库在 Kairos Agent 工坊里绑定的活跃做梦对话线程。 */
 data class DreamThreadRef(
     val conversationId: Uuid,
@@ -203,10 +232,11 @@ internal fun buildWorkshopDreamReportMarkdown(
 }.trim()
 
 /**
- * 极速冻结快照 + 白盒工坊落盘做梦协调器：
- * - 彻底废除把慢速技能指令塞进通用工坊聊天框跑 PRoot/Python/翻楼层的旧路径；
- * - 直接复用专职记忆整理模型（[MemoryConsolidationWorker]）一次性直喂「冻结增量原文 + 现有记忆 + 现有图谱」；
- * - 完成后将清晰中文变更汇报与工具调用明细静默写入该角色绑定的可见工坊对话，用户不满意直接回复即可由全权 Agent 返工/撤回。
+ * 白盒工坊真实对话做梦协调器：
+ * - 手动与自动做梦统一走真正的 Kairos Agent 工坊自然对话（[ChatService.runWorkshopDreamTurn]），
+ *   绝不走后台黑盒批处理（也不搞只把批处理日志镜像进聊天框的伪直播）；
+ * - 依赖工坊原生直连数据库的 7 大 `rp_*` 工具（零 PRoot/Python 翻楼层开销），
+ *   用户在对话框里实时看到 Agent 的每一步思考与工具调用，随时可点停止打断、中途插话引导、完成后继续返工。
  */
 class WorkshopDreamCoordinator(
     private val settingsStore: SettingsStore,
@@ -266,10 +296,10 @@ class WorkshopDreamCoordinator(
     }
 
     /**
-     * 手动发起极速白盒做梦：
-     * - 绝不再给通用工坊聊天框塞“请按技能自己去翻 UUID/楼层”的慢指令；
+     * 手动发起白盒做梦：
+     * - 直接在角色绑定的可见工坊对话里向真正的 Kairos Agent 发送自然指令（[runDreamInWorkshop] → `runWorkshopDreamTurn`）；
      * - 若当前已在做梦，直接返回正在承载本次做梦的对话框坐标，绝不报错或弹“暂不插队”；
-     * - 否则立即初始化目标可见对话框并在调度器后台协程拉起极速冻结快照通道，立即返回坐标供界面跳转。
+     * - 否则立即初始化目标可见对话框并在调度器后台协程拉起真实 Agent 对话，立即返回坐标供界面跳转。
      */
     suspend fun startManualDreamInWorkshop(
         assistant: Assistant,
@@ -321,13 +351,6 @@ class WorkshopDreamCoordinator(
                 workspaceId = null,
                 error = "未找到启用记忆的角色 ($memoryId)",
             )
-        val worker = consolidationWorker
-            ?: return WorkshopDreamRunResult(
-                conversationId = null,
-                workspaceId = null,
-                error = "未注入 MemoryConsolidationWorker，无法执行极速冻结快照做梦",
-            )
-
         val charName = assistant.name.ifBlank { displayName }
         val dreamTitle = buildWorkshopDreamTitle(charName)
         val ref = resolveOrCreateThread(assistant, forceNew = false)
@@ -338,13 +361,12 @@ class WorkshopDreamCoordinator(
             initialTitle = dreamTitle,
         )
         onThreadReady(ref.conversationId, ref.workspaceId)
-        onProgress("正在冻结增量对话快照…")
+        onProgress("正在检查待整理对话…")
 
-        // 触发瞬间快照每条待整理对话的截止水位线，确保做梦期间用户新聊的轮次绝不混入、游标绝不误吞
         val candidateIds = if (pendingConversationIds.isNotEmpty()) {
             pendingConversationIds
         } else if (manual) {
-            worker.findPending(memoryId).map { it.conversationId }.toSet()
+            consolidationWorker?.findPending(memoryId)?.map { it.conversationId }?.toSet().orEmpty()
         } else {
             emptySet()
         }
@@ -358,50 +380,54 @@ class WorkshopDreamCoordinator(
         }
 
         val targetIds = if (cutoffByConvId.isNotEmpty()) cutoffByConvId.keys else candidateIds
-        // 做梦改前自动落盘轻量快照，失败绝不阻断整理主流程
+        val beforeCutoffs = targetIds.associateWith { id ->
+            runCatching { consolidationDAO.getConsolidatedAt(id.toString()) ?: 0L }.getOrDefault(0L)
+        }
+        // 做梦改前自动落盘轻量快照，失败绝不阻断真实 Agent 对话主流程
         val rollbackSnapshotId = runCatching {
             rpSnapshotManager?.createSnapshot(
                 assistantId = assistant.id,
                 reason = if (manual) "manual_dream" else "auto_dream",
             )?.id
         }.getOrNull()
-        val run = worker.consolidate(
-            memoryId = memoryId,
-            conversationIds = targetIds,
-            fullReview = manual,
-            cutoffByConvId = cutoffByConvId,
-            onProgress = onProgress,
-        ) ?: return WorkshopDreamRunResult(
-            conversationId = ref.conversationId,
-            workspaceId = ref.workspaceId,
-            summaryPreview = "本次无新增需长期保存的内容",
-        )
-        val runWithSnapshot = if (!run.rollbackSnapshotId.isNullOrBlank()) {
-            run
-        } else {
-            run.copy(rollbackSnapshotId = rollbackSnapshotId)
-        }
 
-        val triggerSummary = buildWorkshopDreamTriggerSummary(
+        val prompt = buildWorkshopDreamPrompt(
             assistantName = charName,
-            manual = manual,
-            inspectedConversations = runWithSnapshot.inspectedConversations,
+            assistantId = assistant.id,
             pendingTurns = pendingTurns,
             pendingChars = pendingChars,
+            pendingConversationIds = targetIds,
+            automatic = !manual,
         )
-        val reportText = buildWorkshopDreamReportMarkdown(runWithSnapshot)
+        onProgress("正在工坊对话框中实时执行…")
 
-        // 白盒落盘：静默追加到可见工坊对话（若用户正在该对话生成回复则等待该步完成，绝不弹窗报"暂不插队"）
-        lazyChatService.value.recordWorkshopDreamResult(
+        // 真正走 Kairos Agent 自然对话链路：实时思考、调用原生 rp_* 工具、可随时停止/插话/返工
+        // 同步登记冻结水位线，防止 Agent 结束调用 mark_dream_done 时误吞做梦期间新聊的轮次
+        val frozenSnapshot = cutoffByConvId.toMap()
+        DreamCutoffRegistry.register(memoryId, frozenSnapshot)
+        val rawReplyText = try {
+            lazyChatService.value.runWorkshopDreamTurn(
+                conversationId = ref.conversationId,
+                workspaceId = ref.workspaceId,
+                assistantId = assistant.id,
+                initialTitle = dreamTitle,
+                prompt = prompt,
+            )
+        } finally {
+            DreamCutoffRegistry.clear(memoryId, frozenSnapshot)
+        }
+        val replyText = rawReplyText ?: return WorkshopDreamRunResult(
             conversationId = ref.conversationId,
             workspaceId = ref.workspaceId,
-            assistantId = assistant.id,
-            initialTitle = dreamTitle,
-            triggerSummary = triggerSummary,
-            reportText = reportText,
+            summaryPreview = "当前工坊对话正等待工具审批或已暂停队列，请先处理后再试",
+            rollbackSnapshotId = rollbackSnapshotId,
         )
 
-        val preview = (runWithSnapshot.assistantReport ?: reportText).lineSequence()
+        val advancedConversations = targetIds.filterTo(LinkedHashSet()) { id ->
+            val after = runCatching { consolidationDAO.getConsolidatedAt(id.toString()) ?: 0L }.getOrDefault(0L)
+            after > (beforeCutoffs[id] ?: 0L)
+        }
+        val preview = replyText.lineSequence()
             .firstOrNull { it.isNotBlank() }
             ?.trim()
             ?.take(160)
@@ -409,20 +435,11 @@ class WorkshopDreamCoordinator(
         return WorkshopDreamRunResult(
             conversationId = ref.conversationId,
             workspaceId = ref.workspaceId,
-            advancedConversations = runWithSnapshot.advancedConversations,
+            advancedConversations = advancedConversations,
             summaryPreview = preview,
-            error = runWithSnapshot.error,
-            fullReview = runWithSnapshot.fullReview,
-            changedPaths = runWithSnapshot.changedPaths,
-            deletedPaths = runWithSnapshot.deletedPaths,
-            titles = runWithSnapshot.titles,
-            addedNodes = runWithSnapshot.addedNodes,
-            addedEdges = runWithSnapshot.addedEdges,
-            supersededEdges = runWithSnapshot.supersededEdges,
-            inspectedConversations = runWithSnapshot.inspectedConversations,
-            assistantReport = runWithSnapshot.assistantReport,
-            toolTraceSummary = runWithSnapshot.toolTraceSummary,
-            rollbackSnapshotId = runWithSnapshot.rollbackSnapshotId,
+            fullReview = manual,
+            assistantReport = replyText.takeIf { it.isNotBlank() },
+            rollbackSnapshotId = rollbackSnapshotId,
         )
     }
 

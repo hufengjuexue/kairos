@@ -938,13 +938,6 @@ private fun MemoryConsolidationSection(
                                     )
                                 )
                             }
-                            add(
-                                ItemAction(
-                                    text = stringResource(R.string.assistant_page_memory_dream_background_silent),
-                                    icon = HugeIcons.Sparkles,
-                                    onClick = onBackgroundOrganize,
-                                )
-                            )
                         }
                         ItemActionMenu(actions = menuActions)
                     }

@@ -89,10 +89,10 @@ import org.koin.androidx.compose.koinViewModel
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.rememberReorderableLazyListState
 
-private enum class TtsReadScope(val label: String) {
-    ALL("全部内容"),
-    QUOTED_ONLY("仅引号对话"),
-    OUTSIDE_BRACKETS("跳过括号动作"),
+private enum class TtsReadScope(@param:StringRes val labelRes: Int) {
+    ALL(R.string.kairos_i18n_fix_speech_scope_all),
+    QUOTED_ONLY(R.string.kairos_i18n_fix_speech_scope_quoted),
+    OUTSIDE_BRACKETS(R.string.kairos_i18n_fix_speech_scope_outside_brackets),
 }
 
 private enum class SpeechTab(
@@ -310,8 +310,8 @@ private fun TTSProviderList(
                     else -> TtsReadScope.ALL
                 }
                 formItem(
-                    headlineContent = { Text("TTS 朗读范围") },
-                    supportingContent = { Text("控制语音朗读时是否只读引号对话或跳过括号动作") },
+                    headlineContent = { Text(stringResource(R.string.kairos_i18n_fix_speech_scope_title)) },
+                    supportingContent = { Text(stringResource(R.string.kairos_i18n_fix_speech_scope_desc)) },
                 ) {
                     ConnectedChoiceButtons(
                         options = TtsReadScope.entries,
@@ -336,7 +336,7 @@ private fun TTSProviderList(
                         modifier = Modifier.fillMaxWidth(),
                     ) { scope, selected ->
                         ConnectedChoiceLabel(
-                            text = scope.label,
+                            text = stringResource(scope.labelRes),
                             selected = selected,
                         )
                     }
@@ -544,7 +544,7 @@ private val TTSProviderSetting.typeName: String
         is TTSProviderSetting.Step -> "Step"
         is TTSProviderSetting.ElevenLabs -> "ElevenLabs"
         is TTSProviderSetting.FishAudio -> "Fish Audio"
-        is TTSProviderSetting.Volcengine -> "火山引擎"
+        is TTSProviderSetting.Volcengine -> stringResource(R.string.kairos_i18n_fix_speech_provider_volcengine)
         is TTSProviderSetting.DeepSeek -> "DeepSeek"
     }
 

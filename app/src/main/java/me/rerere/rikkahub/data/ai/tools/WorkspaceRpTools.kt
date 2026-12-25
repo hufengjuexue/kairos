@@ -19,6 +19,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.core.Tool
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.ai.DreamCutoffRegistry
 import me.rerere.rikkahub.data.ai.pendingMemoryTurns
 import me.rerere.rikkahub.data.ai.workspace.RpSnapshotManager
 import me.rerere.rikkahub.data.ai.workspace.RpSnapshotSummary
@@ -579,10 +580,17 @@ fun createWorkspaceRpTools(
                         } else {
                             conversationRepository.getAllConversationsOfAssistantFull(target.id)
                         }
+                        val frozenCutoffs = DreamCutoffRegistry.get(target.memoryId)
                         var markedCount = 0
                         var skippedUnfinishedCount = 0
                         val markedIds = HashSet<Uuid>()
                         targets.forEach { conv ->
+                            val frozenCap = frozenCutoffs?.get(conv.id)
+                            // 若当前处于冻结水位线的活跃做梦中，且该对话是在做梦开始后才新建的，跳过不误吞
+                            if (frozenCutoffs != null && frozenCap == null) {
+                                skippedUnfinishedCount++
+                                return@forEach
+                            }
                             val existingAt = runCatching { consolidationDAO.getConsolidatedAt(conv.id.toString()) }.getOrNull() ?: 0L
                             val pending = pendingMemoryTurns(
                                 messages = conv.dialogueMessages(),
@@ -590,14 +598,21 @@ fun createWorkspaceRpTools(
                                 consolidatedAt = existingAt,
                                 maxTurns = Int.MAX_VALUE,
                             )
-                            val cutoff = pending.consolidatedThrough
+                            val rawCutoff = pending.consolidatedThrough
+                            val cutoff = when {
+                                rawCutoff != null && frozenCap != null -> minOf(rawCutoff, frozenCap)
+                                else -> rawCutoff
+                            }
                             if (cutoff != null && cutoff > existingAt) {
                                 val ok = runCatching {
                                     consolidationDAO.upsert(MemoryConsolidationEntity(conv.id.toString(), cutoff))
                                 }.isSuccess
                                 if (ok) {
                                     markedCount++
-                                    markedIds += conv.id
+                                    // 只有真实推进到当下全部完成轮次（没有截留做梦期间新聊内容）时，才清空内存待整理计数
+                                    if (frozenCap == null || rawCutoff == null || rawCutoff <= frozenCap) {
+                                        markedIds += conv.id
+                                    }
                                 }
                             } else if (cutoff == null) {
                                 val hasUnfinishedTail = conv.updateAt.toEpochMilli() > existingAt && pending.turns.isEmpty()
@@ -609,7 +624,9 @@ fun createWorkspaceRpTools(
                                 }
                             } else {
                                 markedCount++
-                                markedIds += conv.id
+                                if (frozenCap == null || rawCutoff == null || rawCutoff <= frozenCap) {
+                                    markedIds += conv.id
+                                }
                             }
                         }
                         if (markedIds.isNotEmpty()) {

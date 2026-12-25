@@ -5,8 +5,11 @@ import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.concurrent.ConcurrentHashMap
 import me.rerere.ai.agent.AgentHooks
 import me.rerere.ai.agent.AgentRequest
 import me.rerere.ai.agent.RetryPolicy
@@ -61,6 +64,7 @@ import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 private const val TAG = "ChatRequestFactory"
+private const val BACKGROUND_RP_SYNC_INTERVAL_MS = 15_000L
 
 /**
  * 一轮对话的请求上下文，按会话固定的配置解析一次。
@@ -81,7 +85,6 @@ class ChatTurnContext(
     val isWorkspaceChat: Boolean = false,
     val workspaceId: String? = null,
     val workspacePreset: String? = null,
-    val rpSyncWarning: String? = null,
 )
 
 /** 把会话变成发给模型的请求：系统提示词、上下文裁剪、输入输出转换都在这里 */
@@ -95,6 +98,9 @@ class ChatRequestFactory(
     workspaceRepository: WorkspaceRepository,
     private val workspaceRpDataExporter: WorkspaceRpDataExporter,
 ) {
+    private val backgroundSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lastBackgroundSyncAt = ConcurrentHashMap<String, Long>()
+
     private val inputTransformers: List<InputMessageTransformer> = listOf(
         TimeReminderTransformer,
         PersonaInjectionTransformer,
@@ -117,16 +123,22 @@ class ChatRequestFactory(
     suspend fun createContext(settings: Settings, conversation: Conversation): ChatTurnContext {
         val isWorkspaceChat = conversation.isWorkspaceChat
         val workspaceId = conversation.workspaceId
-        var rpSyncWarning: String? = null
         if (isWorkspaceChat && !workspaceId.isNullOrBlank() && settings.chronosSetting.autoSyncRpDataOnWorkshopTurn) {
-            // 每轮开始前毫秒级增量刷新只读 RP 数据镜像，保证 python3/rg 看到的是最新对话与记忆
-            try {
-                workspaceRpDataExporter.sync(workspaceId, settings)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                Log.w(TAG, "createContext: RP data mirror sync skipped/failed", e)
-                rpSyncWarning = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
+            // 原生 rp_* 工具直连 Room DB 零镜像依赖；镜像刷新改为后台共享作用域非阻塞触发并节流，避免拖慢工坊每轮首包响应。
+            // 若 shell 命令实际访问 `.kairos/rp/`，WorkspaceTools.beforeShellExecute 仍会按需同步刷新兜底。
+            val nowMs = System.nanoTime() / 1_000_000
+            val lastMs = lastBackgroundSyncAt[workspaceId] ?: Long.MIN_VALUE
+            if (lastMs == Long.MIN_VALUE || nowMs - lastMs >= BACKGROUND_RP_SYNC_INTERVAL_MS) {
+                lastBackgroundSyncAt[workspaceId] = nowMs
+                backgroundSyncScope.launch {
+                    try {
+                        workspaceRpDataExporter.sync(workspaceId, settings)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "createContext: background RP data mirror sync skipped/failed", e)
+                    }
+                }
             }
         }
         // 模型、思考级别、搜索、工具等以会话上固定的配置为准
@@ -159,7 +171,6 @@ class ChatRequestFactory(
             isWorkspaceChat = isWorkspaceChat,
             workspaceId = workspaceId,
             workspacePreset = conversation.config?.workspacePreset,
-            rpSyncWarning = rpSyncWarning,
         )
     }
 
@@ -306,16 +317,6 @@ class ChatRequestFactory(
                         if (isNotEmpty()) appendLine()
                         append(directive)
                     }
-                }
-
-                // 工坊自动镜像同步失败提示（不阻塞对话；原生 rp_* 工具直连数据库不受影响）
-                if (turn.isWorkspaceChat && !turn.rpSyncWarning.isNullOrBlank()) {
-                    if (isNotEmpty()) appendLine()
-                    append(
-                        "[Note] Background RP mirror refresh skipped/failed (${turn.rpSyncWarning}). " +
-                            "Native `rp_*` tools always read/write the live database directly without needing a mirror; " +
-                            "shell commands referencing `.kairos/rp/` will retry refreshing the mirror automatically."
-                    )
                 }
 
                 // 记忆
