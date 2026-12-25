@@ -721,7 +721,7 @@ private fun McpToolCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "启用",
+                        text = stringResource(R.string.kairos_i18n_fix_mcp_tool_enable),
                         style = MaterialTheme.typography.labelSmall,
                     )
                     Switch(

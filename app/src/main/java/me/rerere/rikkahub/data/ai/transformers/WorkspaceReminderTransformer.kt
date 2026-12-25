@@ -30,6 +30,12 @@ class WorkspaceReminderTransformer(
     private val workspaceRepository: WorkspaceRepository,
 ) : InputMessageTransformer {
     private val remoteEnvironments = RemoteEnvironmentCache()
+    private val localPromptCache = ConcurrentHashMap<String, CachedLocalPrompt>()
+
+    private class CachedLocalPrompt(
+        val content: String,
+        val loadedAt: Long,
+    )
 
     override suspend fun transform(
         ctx: TransformerContext,
@@ -75,12 +81,21 @@ class WorkspaceReminderTransformer(
             }
             buildSshWorkspacePrompt(workspace, layout, environment.shell, environment.distro, ctx.workspaceCwd)
         } else {
-            buildWorkspacePrompt(
-                workspace = workspace,
-                shell = workspaceRepository.shell(workspaceId),
-                distro = readDistroName(workspaceId),
-                cwd = ctx.workspaceCwd,
-            ) + buildAgentsPrompt(workspaceId, ctx.workspaceCwd)
+            val cacheKey = "$workspaceId|${ctx.workspaceCwd.orEmpty()}"
+            val nowMs = System.nanoTime() / 1_000_000
+            val cached = localPromptCache[cacheKey]
+            if (cached != null && nowMs - cached.loadedAt < LOCAL_ENV_CACHE_TTL_MS) {
+                cached.content
+            } else {
+                val built = buildWorkspacePrompt(
+                    workspace = workspace,
+                    shell = workspaceRepository.shell(workspaceId),
+                    distro = readDistroName(workspaceId),
+                    cwd = ctx.workspaceCwd,
+                ) + buildAgentsPrompt(workspaceId, ctx.workspaceCwd)
+                localPromptCache[cacheKey] = CachedLocalPrompt(built, nowMs)
+                built
+            }
         }
         val combined = buildString {
             if (rpWorkshopPrompt.isNotBlank()) {
@@ -189,6 +204,7 @@ class WorkspaceReminderTransformer(
     private companion object {
         const val MAX_AGENTS_BYTES = 64L * 1024
         const val MAX_OS_RELEASE_BYTES = 16L * 1024
+        const val LOCAL_ENV_CACHE_TTL_MS = 15_000L
         val OS_RELEASE_PATHS = listOf("/etc/os-release", "/usr/lib/os-release")
     }
 }

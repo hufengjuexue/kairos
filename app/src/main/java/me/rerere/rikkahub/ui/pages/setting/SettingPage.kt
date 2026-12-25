@@ -476,9 +476,9 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
     val workshopSectionTitle = stringResource(R.string.kairos_i18n_home_section_workshop)
     val enabledMcpCount = settings.mcpServers.count { it.commonOptions.enable }
     val workshopSummary = if (sharedLinuxReady) {
-        "${workspaces.size} 个项目 · 内置 Linux 底座已就绪"
+        stringResource(R.string.kairos_i18n_home_workshop_summary_ready, workspaces.size)
     } else {
-        "${workspaces.size} 个项目 · Linux 底座待初始化"
+        stringResource(R.string.kairos_i18n_home_workshop_summary_pending, workspaces.size)
     }
     val mcpSummary = stringResource(
         R.string.kairos_i18n_home_mcp_summary,
@@ -502,7 +502,7 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
             containerColor = tertiaryContainer,
             contentColor = onTertiaryContainer,
             sectionTitle = workshopSectionTitle,
-            title = "工坊项目与运行环境",
+            title = stringResource(R.string.kairos_i18n_home_workshop_title),
             summary = workshopSummary,
             keywords = stringResource(R.string.kairos_opt_p2_kw_workshop),
         ),
@@ -513,7 +513,7 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
             contentColor = onTertiaryContainer,
             sectionTitle = workshopSectionTitle,
             title = stringResource(R.string.kairos_i18n_home_skills_title),
-            summary = "管理内置与自定义 Agent 技能包",
+            summary = stringResource(R.string.kairos_i18n_home_skills_desc),
             keywords = stringResource(R.string.kairos_opt_p2_kw_skills),
         ),
         SettingEntryData(

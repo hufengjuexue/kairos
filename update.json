@@ -1,17 +1,17 @@
 {
-  "version": "2.3.3",
-  "versionCode": 232,
-  "publishedAt": "2026-12-22T06:55:00Z",
-  "changelog": "Kairos v2.3.3（工作区交互直觉化优化）：\n\n1. 旧版独立 Linux 底座提醒前置：项目详情页顶部直接提示迁移至共享 Ubuntu 底座以释放手机空间（不删除角色卡、对话、记忆与工作区文件），并去掉误导性的“残缺”措辞。\n2. 拆出独立可点选项行：移除隐藏在底部小字弹窗里的「更多环境与审批」，改为与「历史快照管理」同款的「手机本地文件夹挂载」与「工具审批与高级环境」两行独立入口，实时显示权限与挂载状态。\n3. 一键创建并挂载 Kairos 文件夹：授权「所有文件访问权限」后，可一键在手机根目录创建 `内部存储/Kairos` 并挂进 PRoot（默认写入前需审批）。\n4. 澄清底座按钮文案：将容易误会为自动升级的「更新共享 Linux 底座」改为「重装 / 自定义更换底座」，并说明内置共享底座随 App 更新自动维护。",
+  "version": "2.3.4",
+  "versionCode": 233,
+  "publishedAt": "2026-12-25T09:46:00Z",
+  "changelog": "Kairos v2.3.4（白盒做梦回归真对话 × Agent 核心优化）：\n\n1. 做梦整理回归真正的工坊 Agent 自然对话：手动与自动做梦统一通过直连数据库的原生 `rp_*` 工具在工坊对话框内实时执行，每一步思考与工具调用实时可见，随时可点停止打断、中途插话引导、完成后继续回复返工；不再走后台黑盒批处理。\n2. 冻结水位线防吞消息：做梦期间继续在前台与角色聊天或新建对话时，后台自动锁死触发瞬间的水位线，结束标记已整理时绝不误吞新聊内容。\n3. Agent 核心运行优化：增加连续重复工具调用提醒与自动熔断（原生 Notice 提示、不污染工具输出）；工具异常回显精简堆栈节省 token；无副作用只读工具同批安全并发执行；无本地 Rootfs 时大工具输出自动头尾安全截断。\n4. 降延迟与保缓存：工坊每轮对话不再同步阻塞等待 RP 镜像刷新，改为共享作用域后台节流刷新；PRoot 桥接环境变量仅在相关命令时按需注入；本地工作区环境信息与 `AGENTS.md` 增加 15 秒轻量缓存。\n5. 清理死代码与统一多语言：移除已失效的隐藏「Chronos 数据桥接」废页面、名不副实的「后台静默整理」菜单项与死词条，并将设置模块全部剩余写死中文统一抽为中英文资源。",
   "downloads": [
     {
-      "name": "kairos-2.3.3-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.3/kairos-2.3.3-arm64-v8a.apk",
+      "name": "kairos-2.3.4-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.4/kairos-2.3.4-arm64-v8a.apk",
       "size": "约 60 MB"
     },
     {
-      "name": "kairos-2.3.3-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.3/kairos-2.3.3-universal.apk",
+      "name": "kairos-2.3.4-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.4/kairos-2.3.4-universal.apk",
       "size": "约 63 MB"
     }
   ]

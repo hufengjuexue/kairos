@@ -35,6 +35,8 @@ import kotlin.uuid.Uuid
 private const val TAG = "ChatToolFactory"
 private const val MAX_TOOL_OUTPUT_CHARS = 32 * 1024
 private const val TOOL_OUTPUT_PREVIEW_CHARS = 4 * 1024
+private const val FALLBACK_TRUNCATE_HEAD_CHARS = 24 * 1024
+private const val FALLBACK_TRUNCATE_TAIL_CHARS = 6 * 1024
 
 // 搜索结果的体积由用户设置的结果数决定，且结果列表 UI 与引用跳转都依赖完整的 JSON 结构，不参与截断
 private val TOOLS_WITHOUT_OUTPUT_TRUNCATION = setOf("search_web")
@@ -171,27 +173,41 @@ class ChatToolFactory(
                 )
             }
         }
-        // 过长的输出存成文件让模型用 shell 按需读取；没有 shell 时模型读不到文件，只能原样返回。
-        // 文件放在本机, 只有本地 Rootfs 挂载了 /tool_outputs, 远程工作区同样读不到
+        // 过长的输出存成文件让模型用 shell 按需读取；没有本地 Rootfs 时做头尾安全截断，防止单次巨型输出顶爆上下文。
         val canReadToolOutputs = workspaceTools.isNotEmpty() &&
             effectiveWorkspaceId?.let { workspaceRepository.getById(it) }?.capabilities()?.rootfs == true
-        return if (canReadToolOutputs) tools.map(::withOutputTruncation) else tools
+        return tools.map { withOutputTruncation(it, saveToFile = canReadToolOutputs) }
     }
 
-    private fun withOutputTruncation(tool: Tool): Tool {
+    private fun withOutputTruncation(tool: Tool, saveToFile: Boolean): Tool {
         if (tool.name in TOOLS_WITHOUT_OUTPUT_TRUNCATION) return tool
         val execute = tool.execute
-        return tool.copy(execute = { truncateOutput(execute(it)) })
+        return tool.copy(execute = { truncateOutput(execute(it), saveToFile = saveToFile) })
     }
 
-    private fun truncateOutput(output: List<UIMessagePart>): List<UIMessagePart> {
+    private fun truncateOutput(output: List<UIMessagePart>, saveToFile: Boolean): List<UIMessagePart> {
         val textParts = output.filterIsInstance<UIMessagePart.Text>()
         val totalChars = textParts.sumOf { it.text.length }
         if (totalChars <= MAX_TOOL_OUTPUT_CHARS) return output
 
+        val fullText = textParts.joinToString("\n") { it.text }
+        if (!saveToFile) {
+            val omitted = totalChars - FALLBACK_TRUNCATE_HEAD_CHARS - FALLBACK_TRUNCATE_TAIL_CHARS
+            Log.i(TAG, "truncateOutput: inline head/tail truncation for $totalChars chars (omitted $omitted)")
+            return listOf(
+                UIMessagePart.Text(
+                    buildString {
+                        append(fullText.take(FALLBACK_TRUNCATE_HEAD_CHARS))
+                        appendLine()
+                        appendLine("[... Output truncated: $omitted of $totalChars characters omitted to protect context window ...]")
+                        append(fullText.takeLast(FALLBACK_TRUNCATE_TAIL_CHARS))
+                    }
+                )
+            ) + output.filter { it !is UIMessagePart.Text }
+        }
+
         val fileName = "${Uuid.random()}.txt"
         Log.i(TAG, "truncateOutput: saving $totalChars chars to $fileName")
-        val fullText = textParts.joinToString("\n") { it.text }
         val outputDir = File(context.filesDir, FileFolders.TOOL_OUTPUTS).apply { mkdirs() }
         File(outputDir, fileName).writeText(fullText)
 
