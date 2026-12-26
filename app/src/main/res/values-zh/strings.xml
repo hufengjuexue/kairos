@@ -2553,4 +2553,17 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
     <string name="kairos_i18n_fix_mcp_tool_enable">启用</string>
     <string name="kairos_i18n_fix_provider_guide_desc">三阶上手教程</string>
     <string name="kairos_i18n_fix_provider_aihubmix_discount">10% 优惠</string>
+    <string name="chat_message_tap_to_continue_keep_tools">点击续写（保留已执行工具）</string>
+    <string name="assistant_page_memory_dream_reset_turns">纠正轮数</string>
+    <string name="assistant_page_memory_dream_reset_turns_menu">纠正待整理轮数</string>
+    <string name="assistant_page_memory_dream_reset_dialog_title">纠正待整理轮数</string>
+    <string name="assistant_page_memory_dream_reset_dialog_desc">仅调整待整理计数与记录游标，不会改动任何记忆文件或关系图谱。</string>
+    <string name="assistant_page_memory_dream_reset_input_label">目标待整理轮数</string>
+    <string name="assistant_page_memory_dream_reset_hint_zero">将当前全部待整理对话标为已整理并清零计数；之后新聊的对话会正常重新计数。</string>
+    <string name="assistant_page_memory_dream_reset_hint_n">将最近一段有内容的对话设为待整理 %1$d 轮，其余标为已整理。</string>
+    <string name="assistant_page_memory_dream_reset_preset_zero">0（全部已整理）</string>
+    <string name="assistant_page_memory_dream_reset_preset_n">最近 %1$d 轮</string>
+    <string name="assistant_page_memory_dream_reset_done_zero">已全部标为已整理（待整理轮数已清零）</string>
+    <string name="assistant_page_memory_dream_reset_done_n">已将「%1$s」设为待整理 %2$d 轮</string>
+    <string name="assistant_page_memory_dream_reset_failed">纠正失败：%1$s</string>
 </resources>

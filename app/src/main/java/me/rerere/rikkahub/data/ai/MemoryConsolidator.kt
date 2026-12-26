@@ -154,6 +154,83 @@ class MemoryConsolidator(
         }
     }
 
+    override suspend fun resetPendingTurns(
+        memoryId: String,
+        targetTurns: Int,
+        knownConversationIds: Set<Uuid>,
+    ): PendingResetResult? = withContext(Dispatchers.IO) {
+        val settings = settingsStore.awaitLoaded()
+        val assistants = settings.assistants.filter { it.enableMemory && it.memoryId == memoryId }
+        if (assistants.isEmpty()) return@withContext null
+        val assistantIds = assistants.map { it.id }.toSet()
+        val recentIds = consolidationDao.getRecentConversationIds(
+            assistantIds = assistantIds.map { it.toString() },
+            limit = MAX_SCANNED_CONVERSATIONS,
+        ).mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
+        val allCandidateIds = (recentIds + knownConversationIds).distinct()
+        val conversations = allCandidateIds
+            .mapNotNull { conversationRepo.getConversationById(it) }
+            .filter { it.assistantId in assistantIds && !it.isWorkspaceChat }
+            .sortedByDescending { it.updateAt }
+
+        suspend fun markConversationDone(conv: Conversation) {
+            val existingAt = consolidationDao.getConsolidatedAt(conv.id.toString()) ?: 0L
+            val pending = pendingMemoryTurns(
+                messages = conv.dialogueMessages(),
+                updatedAt = conv.updateAt.toEpochMilli(),
+                consolidatedAt = 0L,
+                maxTurns = Int.MAX_VALUE,
+            )
+            val targetCutoff = pending.consolidatedThrough ?: return
+            if (targetCutoff > existingAt) {
+                advance(conv.id, targetCutoff)
+            }
+        }
+
+        val normalizedTarget = targetTurns.coerceAtLeast(0)
+        if (normalizedTarget <= 0) {
+            conversations.forEach { markConversationDone(it) }
+            return@withContext PendingResetResult(targetTurns = 0, actualPendingTurns = 0)
+        }
+
+        // 只回拨 7 天活跃窗口内最新一段含有已完成有文字轮次的对话（与 findPending 同口径，避免 Toast 与界面计数不一致）；
+        // 其余候选对话推进至最新已完成位置，确保总计数准确
+        val windowStart = System.currentTimeMillis() - PENDING_WINDOW_MS
+        var targetConv: Conversation? = null
+        var targetCursor: Long? = null
+        for (conv in conversations) {
+            if (conv.updateAt.toEpochMilli() < windowStart) continue
+            val cursor = cursorForLastPendingTurns(conv.dialogueMessages(), normalizedTarget)
+            if (cursor != null) {
+                targetConv = conv
+                targetCursor = cursor
+                break
+            }
+        }
+        if (targetConv == null || targetCursor == null) {
+            conversations.forEach { markConversationDone(it) }
+            return@withContext PendingResetResult(targetTurns = 0, actualPendingTurns = 0)
+        }
+        conversations.forEach { conv ->
+            if (conv.id != targetConv.id) {
+                markConversationDone(conv)
+            }
+        }
+        advance(targetConv.id, targetCursor)
+        val actualPending = pendingMemoryTurns(
+            messages = targetConv.dialogueMessages(),
+            updatedAt = targetConv.updateAt.toEpochMilli(),
+            consolidatedAt = targetCursor,
+            maxTurns = Int.MAX_VALUE,
+        ).totalTurns
+        val cleanTitle = targetConv.title.replace(Regex("[\\r\\n]+"), " ").trim().ifEmpty { "未命名对话" }
+        PendingResetResult(
+            targetTurns = normalizedTarget,
+            targetConversationTitle = cleanTitle,
+            actualPendingTurns = actualPending,
+        )
+    }
+
     override suspend fun consolidate(
         memoryId: String,
         conversationIds: Set<Uuid>,
@@ -794,6 +871,20 @@ internal fun initialMemoryProgress(
     val first = memoryTurnsOf(messages).filter { it.hasUserText }.takeLast(MAX_TURNS_PER_CONVERSATION).firstOrNull()
         ?: return 0
     return first.userMessage.createdAt.toInstant(timeZone).toEpochMilliseconds() - 1
+}
+
+/**
+ * 手动纠正待整理轮数时计算游标位置：回拨到倒数第 [targetTurns] 个已完成有文字轮次的 `createdAt - 1`。
+ * 若没有已完成的文字轮次则返回 null。
+ */
+internal fun cursorForLastPendingTurns(
+    messages: List<UIMessage>,
+    targetTurns: Int,
+    timeZone: TimeZone = TimeZone.currentSystemDefault(),
+): Long? {
+    val completed = memoryTurnsOf(messages).filter { it.hasUserText && it.isFinished }
+    val first = completed.takeLast(targetTurns.coerceAtLeast(1)).firstOrNull() ?: return null
+    return (first.userMessage.createdAt.toInstant(timeZone).toEpochMilliseconds() - 1).coerceAtLeast(0L)
 }
 
 /**

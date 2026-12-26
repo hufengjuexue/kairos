@@ -191,6 +191,17 @@ interface MemoryConsolidationWorker {
     suspend fun markConsolidated(conversation: Conversation)
 
     /**
+     * 手动纠正待整理轮数：
+     * - [targetTurns] <= 0：将该记忆库全部候选对话的游标推进到最新已完成轮次（清零）；
+     * - [targetTurns] > 0：仅保留最近一段有内容的对话回拨到最近 [targetTurns] 个已完成轮次前，其余标为已整理。
+     */
+    suspend fun resetPendingTurns(
+        memoryId: String,
+        targetTurns: Int,
+        knownConversationIds: Set<Uuid> = emptySet(),
+    ): PendingResetResult? = null
+
+    /**
      * 整理 [conversationIds] 里新增的轮次，[fullReview] 时再把整个记忆库清理一遍。
      * 没有可做的事时返回 null，失败时抛出。
      */
@@ -225,6 +236,13 @@ interface MemoryConsolidationWorker {
     /** 将关系图谱恢复到同步前快照 */
     suspend fun restoreGraphSnapshot(memoryId: String, snapshot: MemoryGraphSnapshot) {}
 }
+
+/** 手动纠正待整理轮数的真实落盘结果 */
+data class PendingResetResult(
+    val targetTurns: Int,
+    val targetConversationTitle: String? = null,
+    val actualPendingTurns: Int = 0,
+)
 
 /** 整理期间让进程不被系统冻结或回收；拿不到时返回的句柄什么都不做，整理照常进行 */
 fun interface MemoryDreamKeepAlive {
@@ -470,6 +488,40 @@ class MemoryConsolidationScheduler(
                 pendingChars = remaining.values.sumOf { item -> item.chars },
             )
         }
+    }
+
+    /**
+     * 手动纠正指定记忆库的待整理轮数（真实更新 Room 游标表并立即刷新内存计数）：
+     * - [targetTurns] <= 0：全部标为已整理并清零（不修改任何记忆文件或图谱）；
+     * - [targetTurns] > 0：将最近一段对话的游标回拨至最近 [targetTurns] 个已完成轮次前，其余标为已整理。
+     */
+    suspend fun resetPendingTurns(memoryId: String, targetTurns: Int): PendingResetResult? {
+        if (isRunning(memoryId)) {
+            throw IllegalStateException("正在做梦整理中，请先停止后再纠正轮数")
+        }
+        val normalizedTarget = targetTurns.coerceAtLeast(0)
+        cancelTimer(memoryId)
+        val knownIds = synchronized(lock) { pending[memoryId].orEmpty().keys.toSet() }
+        val result = worker.resetPendingTurns(memoryId, normalizedTarget, knownIds) ?: return null
+        synchronized(lock) {
+            failed -= memoryId
+            pending[memoryId] = emptyMap()
+        }
+        if (normalizedTarget > 0) {
+            mergePending(memoryId, worker.findPending(memoryId))
+            updateStatus(memoryId) {
+                it.copy(lastRun = it.lastRun?.takeIf { last -> last.error == null })
+            }
+        } else {
+            updateStatus(memoryId) {
+                it.copy(
+                    pendingTurns = 0,
+                    pendingChars = 0,
+                    lastRun = it.lastRun?.takeIf { last -> last.error == null },
+                )
+            }
+        }
+        return result
     }
 
     private fun isCurrentRun(memoryId: String, token: Long): Boolean =

@@ -10,6 +10,7 @@ import me.rerere.hugeicons.stroke.Brain02
 import me.rerere.hugeicons.stroke.ChartScatter
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Settings03
+import me.rerere.hugeicons.stroke.SlidersHorizontal
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -258,6 +259,33 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
                         onOrganizeInNewThread = { launchDreamInWorkshop(true) },
                         onBackgroundOrganizeMemory = { vm.organizeMemory() },
                         onCancelOrganizeMemory = { vm.cancelOrganizeMemory() },
+                        onResetPendingTurns = { targetTurns ->
+                            scope.launch {
+                                vm.resetPendingDreamTurns(targetTurns)
+                                    .onSuccess { res ->
+                                        val message = if (res.actualPendingTurns <= 0) {
+                                            context.getString(R.string.assistant_page_memory_dream_reset_done_zero)
+                                        } else {
+                                            context.getString(
+                                                R.string.assistant_page_memory_dream_reset_done_n,
+                                                res.targetConversationTitle.orEmpty(),
+                                                res.actualPendingTurns,
+                                            )
+                                        }
+                                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { error ->
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(
+                                                R.string.assistant_page_memory_dream_reset_failed,
+                                                error.message ?: "",
+                                            ),
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
+                            }
+                        },
                         restoringDreamSnapshot = restoringDreamSnapshot,
                         onRestoreDreamSnapshot = restoreDreamSnapshot,
                         onOpenMemory = { path -> navController.navigate(Screen.MemoryFile(vm.memoryId, path)) },
@@ -660,6 +688,7 @@ private fun MemoryFilesTab(
     onOrganizeInNewThread: () -> Unit,
     onBackgroundOrganizeMemory: () -> Unit,
     onCancelOrganizeMemory: () -> Unit,
+    onResetPendingTurns: (Int) -> Unit,
     restoringDreamSnapshot: Boolean,
     onRestoreDreamSnapshot: (String) -> Unit,
     onOpenMemory: (path: String) -> Unit,
@@ -688,6 +717,7 @@ private fun MemoryFilesTab(
                     onOrganizeInNewThread = onOrganizeInNewThread,
                     onBackgroundOrganize = onBackgroundOrganizeMemory,
                     onCancel = onCancelOrganizeMemory,
+                    onResetPendingTurns = onResetPendingTurns,
                     restoringSnapshot = restoringDreamSnapshot,
                     onRestoreSnapshot = onRestoreDreamSnapshot,
                 )
@@ -729,6 +759,7 @@ private fun MemoryFilesTab(
                 onOrganizeInNewThread = onOrganizeInNewThread,
                 onBackgroundOrganize = onBackgroundOrganizeMemory,
                 onCancel = onCancelOrganizeMemory,
+                onResetPendingTurns = onResetPendingTurns,
                 restoringSnapshot = restoringDreamSnapshot,
                 onRestoreSnapshot = onRestoreDreamSnapshot,
             )
@@ -817,12 +848,15 @@ private fun MemoryConsolidationSection(
     onOrganizeInNewThread: () -> Unit,
     onBackgroundOrganize: () -> Unit,
     onCancel: () -> Unit,
+    onResetPendingTurns: (Int) -> Unit,
     restoringSnapshot: Boolean,
     onRestoreSnapshot: (String) -> Unit,
 ) {
     val lastRun = status.lastRun
     val rollbackSnapshotId = (status.lastDreamSnapshotId ?: lastRun?.rollbackSnapshotId)?.takeIf { it.isNotBlank() }
     var showRollbackConfirm by remember(rollbackSnapshotId) { mutableStateOf(false) }
+    var showResetPendingDialog by remember { mutableStateOf(false) }
+    var resetPendingInput by remember { mutableStateOf("0") }
     val hasActiveWorkshopThread = status.activeDreamConversationId != null && !status.activeDreamWorkspaceId.isNullOrBlank()
     CardGroup {
         item(
@@ -856,6 +890,26 @@ private fun MemoryConsolidationSection(
                                     text = stringResource(R.string.assistant_page_memory_dream_new_thread),
                                     style = MaterialTheme.typography.labelMedium,
                                 )
+                            }
+                            if (status.pendingTurns > 0) {
+                                TextButton(
+                                    onClick = {
+                                        resetPendingInput = "0"
+                                        showResetPendingDialog = true
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = HugeIcons.SlidersHorizontal,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = stringResource(R.string.assistant_page_memory_dream_reset_turns),
+                                        style = MaterialTheme.typography.labelMedium,
+                                    )
+                                }
                             }
                             if (rollbackSnapshotId != null) {
                                 TextButton(
@@ -928,6 +982,16 @@ private fun MemoryConsolidationSection(
                                     onClick = onOrganizeInNewThread,
                                 )
                             )
+                            add(
+                                ItemAction(
+                                    text = stringResource(R.string.assistant_page_memory_dream_reset_turns_menu),
+                                    icon = HugeIcons.SlidersHorizontal,
+                                    onClick = {
+                                        resetPendingInput = "0"
+                                        showResetPendingDialog = true
+                                    },
+                                )
+                            )
                             if (rollbackSnapshotId != null && !restoringSnapshot) {
                                 add(
                                     ItemAction(
@@ -962,6 +1026,81 @@ private fun MemoryConsolidationSection(
             )
         },
     )
+
+    if (showResetPendingDialog) {
+        val parsedTurns = resetPendingInput.toIntOrNull()?.takeIf { it >= 0 }
+        val presets = listOf(0, 10, 20, 50)
+        AlertDialog(
+            onDismissRequest = { showResetPendingDialog = false },
+            title = { Text(stringResource(R.string.assistant_page_memory_dream_reset_dialog_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = stringResource(R.string.assistant_page_memory_dream_reset_dialog_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextField(
+                        value = resetPendingInput,
+                        onValueChange = { resetPendingInput = it.filter(Char::isDigit).take(4) },
+                        label = { Text(stringResource(R.string.assistant_page_memory_dream_reset_input_label)) },
+                        supportingText = {
+                            Text(
+                                if (parsedTurns == 0) {
+                                    stringResource(R.string.assistant_page_memory_dream_reset_hint_zero)
+                                } else {
+                                    stringResource(
+                                        R.string.assistant_page_memory_dream_reset_hint_n,
+                                        parsedTurns ?: 0,
+                                    )
+                                }
+                            )
+                        },
+                        isError = parsedTurns == null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    )
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        presets.forEach { preset ->
+                            FilterChip(
+                                selected = parsedTurns == preset,
+                                onClick = { resetPendingInput = preset.toString() },
+                                label = {
+                                    Text(
+                                        if (preset == 0) {
+                                            stringResource(R.string.assistant_page_memory_dream_reset_preset_zero)
+                                        } else {
+                                            stringResource(R.string.assistant_page_memory_dream_reset_preset_n, preset)
+                                        }
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = parsedTurns != null,
+                    onClick = {
+                        parsedTurns?.let(onResetPendingTurns)
+                        showResetPendingDialog = false
+                    },
+                ) {
+                    Text(stringResource(R.string.confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetPendingDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
 }
 
 @Composable

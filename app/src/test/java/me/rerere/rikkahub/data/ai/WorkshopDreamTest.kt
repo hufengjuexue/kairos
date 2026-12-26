@@ -740,4 +740,111 @@ class WorkshopDreamTest {
         runCurrent()
         assertEquals("snap-before-noop", scheduler.statusOf("mem-keep-snap").first().lastDreamSnapshotId)
     }
+
+    @Test
+    fun `cursorForLastPendingTurns rewinds to exact completed turns and skips unfinished tail`() {
+        val zone = TimeZone.UTC
+        fun at(minute: Int) = LocalDateTime(2026, 12, 26, 10, minute)
+        fun userMsg(minute: Int, text: String) =
+            UIMessage(role = MessageRole.USER, parts = listOf(UIMessagePart.Text(text)), createdAt = at(minute))
+        fun assistantMsg(minute: Int, text: String) =
+            UIMessage(role = MessageRole.ASSISTANT, parts = listOf(UIMessagePart.Text(text)), createdAt = at(minute))
+
+        val messages = buildList {
+            for (i in 0 until 10) {
+                add(userMsg(i * 2, "u$i"))
+                add(assistantMsg(i * 2 + 1, "a$i"))
+            }
+            // 未完成尾轮：必须被跳过，不能计入已完成的 3 轮内
+            add(userMsg(30, "u-pending"))
+        }
+
+        val cursor3 = cursorForLastPendingTurns(messages, targetTurns = 3, timeZone = zone)
+        assertNotNull(cursor3)
+        val pending3 = pendingMemoryTurns(
+            messages = messages,
+            updatedAt = at(31).toInstant(zone).toEpochMilliseconds(),
+            consolidatedAt = cursor3!!,
+            timeZone = zone,
+            maxTurns = Int.MAX_VALUE,
+        )
+        assertEquals(3, pending3.totalTurns)
+        assertEquals(listOf("u7", "u8", "u9"), pending3.turns.map { it.userMessage.toText() })
+
+        // 目标轮数超过已有轮数时，全部已完成文字轮次都会回到待整理池
+        val cursorAll = cursorForLastPendingTurns(messages, targetTurns = 50, timeZone = zone)
+        assertNotNull(cursorAll)
+        val pendingAll = pendingMemoryTurns(
+            messages = messages,
+            updatedAt = at(31).toInstant(zone).toEpochMilliseconds(),
+            consolidatedAt = cursorAll!!,
+            timeZone = zone,
+            maxTurns = Int.MAX_VALUE,
+        )
+        assertEquals(10, pendingAll.totalTurns)
+    }
+
+    @Test
+    fun `scheduler resetPendingTurns clears to zero clears stale error and reloads target turns`() = runTest {
+        val convId = Uuid.random()
+        var dbPending = 100
+        val worker = object : MemoryConsolidationWorker {
+            override suspend fun pendingOf(conversation: Conversation) = PendingMemoryConversation(
+                conversationId = conversation.id,
+                memoryId = "mem-reset",
+                turns = dbPending,
+                automatic = false,
+                displayName = "角色R",
+            )
+
+            override suspend fun memoryIdsWithUpdates(): List<String> = emptyList()
+            override suspend fun findPending(memoryId: String): List<PendingMemoryConversation> =
+                if (dbPending > 0) {
+                    listOf(
+                        PendingMemoryConversation(
+                            conversationId = convId,
+                            memoryId = memoryId,
+                            turns = dbPending,
+                            automatic = false,
+                            displayName = "角色R",
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
+
+            override suspend fun markConsolidated(conversation: Conversation) = Unit
+            override suspend fun resetPendingTurns(
+                memoryId: String,
+                targetTurns: Int,
+                knownConversationIds: Set<Uuid>,
+            ): PendingResetResult {
+                dbPending = targetTurns
+                return PendingResetResult(
+                    targetTurns = targetTurns,
+                    targetConversationTitle = if (targetTurns > 0) "主线对话" else null,
+                    actualPendingTurns = targetTurns,
+                )
+            }
+
+            override suspend fun consolidate(
+                memoryId: String,
+                conversationIds: Set<Uuid>,
+                fullReview: Boolean,
+            ): MemoryConsolidationRun? = null
+        }
+
+        val scheduler = MemoryConsolidationScheduler(scope = backgroundScope, worker = worker)
+        scheduler.onTurnFinished(Conversation.ofId(id = convId, assistantId = Uuid.random()))
+        runCurrent()
+        assertEquals(100, scheduler.statusOf("mem-reset").first().pendingTurns)
+
+        val zeroRes = scheduler.resetPendingTurns("mem-reset", 0)
+        assertEquals(0, zeroRes?.actualPendingTurns)
+        assertEquals(0, scheduler.statusOf("mem-reset").first().pendingTurns)
+
+        val rewindRes = scheduler.resetPendingTurns("mem-reset", 20)
+        assertEquals(20, rewindRes?.actualPendingTurns)
+        assertEquals(20, scheduler.statusOf("mem-reset").first().pendingTurns)
+    }
 }

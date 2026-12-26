@@ -2551,4 +2551,17 @@
     <string name="kairos_i18n_fix_mcp_tool_enable">Enable</string>
     <string name="kairos_i18n_fix_provider_guide_desc">3-Step Quick Guide</string>
     <string name="kairos_i18n_fix_provider_aihubmix_discount">10% off</string>
+    <string name="chat_message_tap_to_continue_keep_tools">Tap to continue (keeps tool results)</string>
+    <string name="assistant_page_memory_dream_reset_turns">Adjust turns</string>
+    <string name="assistant_page_memory_dream_reset_turns_menu">Adjust pending turns</string>
+    <string name="assistant_page_memory_dream_reset_dialog_title">Adjust pending turns</string>
+    <string name="assistant_page_memory_dream_reset_dialog_desc">Only updates the consolidation cursor and counter. Memory files and the relationship graph are never modified.</string>
+    <string name="assistant_page_memory_dream_reset_input_label">Pending turns</string>
+    <string name="assistant_page_memory_dream_reset_hint_zero">Marks all pending conversations as organized and resets the counter to 0. New messages will count normally.</string>
+    <string name="assistant_page_memory_dream_reset_hint_n">Sets the most recent conversation back to %1$d pending turns and marks older ones as organized.</string>
+    <string name="assistant_page_memory_dream_reset_preset_zero">0 (All done)</string>
+    <string name="assistant_page_memory_dream_reset_preset_n">%1$d turns</string>
+    <string name="assistant_page_memory_dream_reset_done_zero">All pending turns marked as organized (reset to 0)</string>
+    <string name="assistant_page_memory_dream_reset_done_n">Set \"%1$s\" to %2$d pending turns</string>
+    <string name="assistant_page_memory_dream_reset_failed">Failed to adjust turns: %1$s</string>
 </resources>
