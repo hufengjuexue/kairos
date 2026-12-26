@@ -1180,6 +1180,17 @@ private fun RegexInjectionEditDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                 )
 
+                FormItem(
+                    label = { Text(stringResource(R.string.prompt_page_scan_user_only)) },
+                    description = { Text(stringResource(R.string.prompt_page_scan_user_only_desc)) },
+                    tail = {
+                        Switch(
+                            checked = entry.scanUserOnly,
+                            onCheckedChange = { onEdit(entry.copy(scanUserOnly = it)) }
+                        )
+                    }
+                )
+
                 AnimatedVisibility(visible = entry.position.usesStandaloneMessage()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(

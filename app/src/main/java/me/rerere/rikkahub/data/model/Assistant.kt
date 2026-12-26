@@ -223,6 +223,7 @@ sealed class PromptInjection {
         val caseSensitive: Boolean = false, // 大小写敏感
         val matchWholeWords: Boolean = false, // 整词匹配
         val scanDepth: Int = 4, // 扫描最近N条消息
+        val scanUserOnly: Boolean = true, // 仅扫描用户消息，防止 AI 自身回复误触发世界书
         val constantActive: Boolean = false, // 常驻激活（无需匹配）
         val probability: Int = 100, // 触发概率 0..100
         val useProbability: Boolean = false, // 是否启用概率过滤
@@ -354,14 +355,17 @@ fun PromptInjection.RegexInjection.isTriggered(
  *
  * @param messages 消息列表
  * @param scanDepth 扫描深度（最近N条消息）
+ * @param userOnly 为 true 时仅保留最近窗口内的用户消息，避免 AI 自身回复误触发
  * @return 拼接的文本内容
  */
 fun extractContextForMatching(
     messages: List<UIMessage>,
-    scanDepth: Int
+    scanDepth: Int,
+    userOnly: Boolean = false,
 ): String {
     return messages
         .takeLast(scanDepth)
+        .let { slice -> if (userOnly) slice.filter { it.role == MessageRole.USER } else slice }
         .joinToString("\n") { it.toText() }
 }
 
