@@ -219,6 +219,7 @@ private fun PersonaEditorDialog(
                     options = PersonaInjectionPosition.entries,
                     selectedOption = position,
                     onOptionSelected = { position = it },
+                    optionToString = { pos -> personaPositionLabel(pos) },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (position == PersonaInjectionPosition.AT_DEPTH) {
@@ -235,6 +236,7 @@ private fun PersonaEditorDialog(
                             options = listOf(MessageRole.SYSTEM, MessageRole.USER, MessageRole.ASSISTANT),
                             selectedOption = role,
                             onOptionSelected = { role = it },
+                            optionToString = { r -> personaRoleLabel(r) },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -273,4 +275,21 @@ private fun PersonaEditorDialog(
             }
         },
     )
+}
+
+@Composable
+private fun personaPositionLabel(position: PersonaInjectionPosition): String = when (position) {
+    PersonaInjectionPosition.IN_PROMPT -> stringResource(R.string.persona_position_in_prompt)
+    PersonaInjectionPosition.TOP_OF_CHAT -> stringResource(R.string.prompt_page_position_top_of_chat)
+    PersonaInjectionPosition.BOTTOM_OF_CHAT -> stringResource(R.string.prompt_page_position_bottom_of_chat)
+    PersonaInjectionPosition.AT_DEPTH -> stringResource(R.string.persona_position_at_depth)
+    PersonaInjectionPosition.NONE -> stringResource(R.string.persona_position_none)
+}
+
+@Composable
+private fun personaRoleLabel(role: MessageRole): String = when (role) {
+    MessageRole.SYSTEM -> stringResource(R.string.persona_role_system)
+    MessageRole.USER -> stringResource(R.string.prompt_page_role_user)
+    MessageRole.ASSISTANT -> stringResource(R.string.persona_role_assistant)
+    else -> role.name
 }

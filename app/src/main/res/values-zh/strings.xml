@@ -1909,12 +1909,12 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
   <string name="assistant_page_top_k_default">默认不限制</string>
   <string name="assistant_page_disable_reasoning">强制关闭思考</string>
   <string name="assistant_page_disable_reasoning_desc">向 DeepSeek / Gemini / Claude / 兼容网关发送关闭思考参数或空 think 预填</string>
-  <string name="assistant_page_anti_empty_response">防空回复（消息内系统指令）</string>
-  <string name="assistant_page_anti_empty_response_desc">将 system prompt 转入聊天消息中发送，提升 Gemini 与中转站过审/防空回率</string>
+  <string name="assistant_page_anti_empty_response">消息内系统指令（旧中转兼容 · 不建议开）</string>
+  <string name="assistant_page_anti_empty_response_desc">仅在旧中转站不支持或误拦 system 字段导致必空回时备用。开启后会将 system prompt 降级为普通 user 消息并硬插一条假回复 "Understood."，会削弱人设优先级、污染语境并破坏原生系统指令效果；正常使用请保持关闭</string>
   <string name="assistant_page_proxy_fix">中转站兼容修复</string>
   <string name="assistant_page_proxy_fix_desc">自动剥离流式残留的 "response:" 前缀与嵌套 Gemini 包装结构</string>
-  <string name="assistant_page_transient_prune">自动折叠旧瞬态内容</string>
-  <string name="assistant_page_transient_prune_desc">仅保留最近 2 轮搜索结果与旧文档正文，释放长对话上下文并稳住前缀缓存</string>
+  <string name="assistant_page_transient_prune">折叠旧图片与搜索结果（省流备用）</string>
+  <string name="assistant_page_transient_prune_desc">发请求时将 2 轮前的图片/音视频附件与网页搜索/抓取结果替换为占位文字（不删本地记录）。仅适合高频搜网页或连续发大量图时开启；普通聊天建议关闭，避免 3 轮后看不到旧图并在第 3 轮处打断前缀缓存</string>
   <string name="enable">启用</string>
   <string name="save">保存</string>
   <string name="assistant_page_alternate_greetings">备选开场白</string>
@@ -2566,4 +2566,18 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
     <string name="assistant_page_memory_dream_reset_done_zero">已全部标为已整理（待整理轮数已清零）</string>
     <string name="assistant_page_memory_dream_reset_done_n">已将「%1$s」设为待整理 %2$d 轮</string>
     <string name="assistant_page_memory_dream_reset_failed">纠正失败：%1$s</string>
+    <string name="assistant_page_memory_deleted_snackbar">已删除「%1$s」（已留快照）</string>
+    <string name="assistant_page_memory_deleted_snackbar_plain">已删除「%1$s」</string>
+    <string name="assistant_page_memory_deleted_undo">撤销</string>
+    <string name="assistant_page_memory_restored_toast">已恢复「%1$s」</string>
+    <string name="assistant_page_memory_restore_failed_toast">恢复失败：%1$s</string>
+    <string name="assistant_page_memory_dream_badge_progress">待整理 %1$d / %2$d 轮</string>
+    <string name="assistant_page_memory_dream_badge_pending">待整理 %1$d 轮</string>
+    <string name="assistant_page_memory_dream_new_thread_short">新开对话</string>
+    <string name="assistant_page_memory_dream_rollback_short">撤销上次</string>
+    <string name="persona_position_in_prompt">系统提示词内（推荐）</string>
+    <string name="persona_position_at_depth">指定深度（倒数第 N 条）</string>
+    <string name="persona_position_none">不注入（仅保存）</string>
+    <string name="persona_role_system">系统</string>
+    <string name="persona_role_assistant">助手</string>
 </resources>

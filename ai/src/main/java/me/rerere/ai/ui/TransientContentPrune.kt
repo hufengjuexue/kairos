@@ -5,7 +5,6 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.MessageRole
-import kotlin.uuid.Uuid
 
 private val PRUNE_JSON = Json { ignoreUnknownKeys = true }
 
@@ -36,22 +35,22 @@ fun List<UIMessage>.pruneOldTransientContent(keepUserTurns: Int = DEFAULT_PRUNE_
 }
 
 private const val PRUNE_NOTICE =
-    "[历史瞬态内容已省略以节省上下文：%s。原始内容未删除，需要回顾时请调用 read_history_message 传入消息 ID %s]"
+    "[历史%s已省略以节省上下文（原始记录仍保留在本地，若需核对细节请告知用户补充）]"
 
 private fun UIMessage.pruneTransientParts(): UIMessage {
     var changed = false
     val prunedParts = parts.map { part ->
         val pruned: UIMessagePart? = when (part) {
-            is UIMessagePart.Image -> transientPlaceholder("图片附件", id)
-            is UIMessagePart.Video -> transientPlaceholder("视频附件", id)
-            is UIMessagePart.Audio -> transientPlaceholder("音频附件", id)
+            is UIMessagePart.Image -> transientPlaceholder("图片附件")
+            is UIMessagePart.Video -> transientPlaceholder("视频附件")
+            is UIMessagePart.Audio -> transientPlaceholder("音频附件")
             is UIMessagePart.ServerTool ->
                 if (isWebContentTool(part.toolName)) {
-                    transientPlaceholder("网页内容（${part.toolName}）", id)
+                    transientPlaceholder("网页内容（${part.toolName}）")
                 } else null
             is UIMessagePart.Tool ->
                 if (isWebContentTool(part.toolName)) {
-                    part.copy(output = listOf(transientPlaceholder(webToolHint(part), id)))
+                    part.copy(output = listOf(transientPlaceholder(webToolHint(part))))
                 } else null
             else -> null
         }
@@ -82,5 +81,5 @@ private fun isWebContentTool(toolName: String): Boolean = toolName.startsWith("s
     toolName.startsWith("web_search") ||
     toolName.startsWith("web_fetch")
 
-private fun transientPlaceholder(what: String, messageId: Uuid): UIMessagePart.Text =
-    UIMessagePart.Text(PRUNE_NOTICE.format(what, messageId))
+private fun transientPlaceholder(what: String): UIMessagePart.Text =
+    UIMessagePart.Text(PRUNE_NOTICE.format(what))

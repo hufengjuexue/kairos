@@ -411,7 +411,14 @@ private fun AssistantPromptContent(
                                     )
                                 )
                             },
-                            modifier = Modifier.width(180.dp)
+                            modifier = Modifier.width(180.dp),
+                            optionToString = { role ->
+                                when (role) {
+                                    MessageRole.USER -> stringResource(R.string.prompt_page_role_user)
+                                    MessageRole.ASSISTANT -> stringResource(R.string.persona_role_assistant)
+                                    else -> role.name
+                                }
+                            },
                         )
                         Spacer(modifier = Modifier.weight(1f))
                         IconButton(

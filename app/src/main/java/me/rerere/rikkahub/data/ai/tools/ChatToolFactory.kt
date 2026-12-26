@@ -25,6 +25,7 @@ import me.rerere.rikkahub.data.repository.MemoryGraphRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
+import me.rerere.rikkahub.data.skills.BuiltinSkills
 import me.rerere.rikkahub.data.skills.SkillManager
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.web.WebServerManager
@@ -139,8 +140,11 @@ class ChatToolFactory(
             addAll(workspaceTools)
             val allSkills = skillManager.listSkills()
             val skillNames = if (isWorkspaceChat) {
-                // 工坊对话默认全量可用所有内置与用户技能，无需重复勾选
-                allSkills.mapTo(LinkedHashSet()) { it.name }
+                // 工坊对话默认可用除前台记忆技能外的所有技能：current-conversation-memory 引用的是前台专属的
+                // memory_* / graph_* 工具（工坊仅挂载 rp_memory / rp_graph），避免模型误载后调错工具名报错
+                allSkills.mapNotNullTo(LinkedHashSet()) { skill ->
+                    skill.name.takeUnless { it == BuiltinSkills.DEFAULT_MEMORY_SKILL_NAME }
+                }
             } else {
                 assistant.enabledSkills
             }

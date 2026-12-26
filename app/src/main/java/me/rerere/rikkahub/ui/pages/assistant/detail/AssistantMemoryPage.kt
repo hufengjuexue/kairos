@@ -11,6 +11,7 @@ import me.rerere.hugeicons.stroke.ChartScatter
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.SlidersHorizontal
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -38,6 +40,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -125,6 +132,7 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
         initialPage = initialTab.coerceIn(0, MemoryTab.entries.lastIndex)
     ) { MemoryTab.entries.size }
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     var showAddGraphDialog by remember { mutableStateOf(false) }
     var isLaunchingDream by remember { mutableStateOf(false) }
 
@@ -206,6 +214,7 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
         },
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = CustomColors.topBarColors.containerColor,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -289,7 +298,49 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
                         restoringDreamSnapshot = restoringDreamSnapshot,
                         onRestoreDreamSnapshot = restoreDreamSnapshot,
                         onOpenMemory = { path -> navController.navigate(Screen.MemoryFile(vm.memoryId, path)) },
-                        onDeleteMemory = { vm.deleteMemory(it) },
+                        onDeleteMemory = { deleted ->
+                            scope.launch {
+                                val (ok, snapshotSaved) = vm.deleteMemory(deleted)
+                                if (!ok) return@launch
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                val msg = context.getString(
+                                    if (snapshotSaved) {
+                                        R.string.assistant_page_memory_deleted_snackbar
+                                    } else {
+                                        R.string.assistant_page_memory_deleted_snackbar_plain
+                                    },
+                                    deleted.title,
+                                )
+                                val action = snackbarHostState.showSnackbar(
+                                    message = msg,
+                                    actionLabel = context.getString(R.string.assistant_page_memory_deleted_undo),
+                                    duration = SnackbarDuration.Long,
+                                )
+                                if (action == SnackbarResult.ActionPerformed) {
+                                    vm.restoreDeletedMemory(deleted)
+                                        .onSuccess {
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(
+                                                    R.string.assistant_page_memory_restored_toast,
+                                                    deleted.title,
+                                                ),
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                        .onFailure { error ->
+                                            Toast.makeText(
+                                                context,
+                                                context.getString(
+                                                    R.string.assistant_page_memory_restore_failed_toast,
+                                                    error.message ?: "",
+                                                ),
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                }
+                            }
+                        },
                         onOpenSettings = {
                             scope.launch { pagerState.animateScrollToPage(MemoryTab.SETTINGS.ordinal) }
                         },
@@ -858,156 +909,254 @@ private fun MemoryConsolidationSection(
     var showResetPendingDialog by remember { mutableStateOf(false) }
     var resetPendingInput by remember { mutableStateOf("0") }
     val hasActiveWorkshopThread = status.activeDreamConversationId != null && !status.activeDreamWorkspaceId.isNullOrBlank()
-    CardGroup {
-        item(
-            onClick = when {
-                status.running && hasActiveWorkshopThread -> onOpenThread
-                status.running -> null
-                hasDreamThread -> onOpenThread
-                else -> onOrganize
-            },
-            headlineContent = { Text(stringResource(R.string.memory_dream_title)) },
-            supportingContent = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(memoryConsolidationSummary(status, autoDreamThreshold, autoDreamCharThreshold, hasDreamThread))
-                    if (!status.running) {
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(0.dp),
-                        ) {
-                            TextButton(
-                                onClick = onOrganizeInNewThread,
-                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
+    val headerClick: (() -> Unit)? = when {
+        status.running && hasActiveWorkshopThread -> onOpenThread
+        status.running -> null
+        hasDreamThread -> onOpenThread
+        else -> onOrganize
+    }
+    val menuActions = buildList {
+        if (hasDreamThread) {
+            add(
+                ItemAction(
+                    text = stringResource(R.string.assistant_page_memory_dream_open_thread),
+                    icon = HugeIcons.Brain02,
+                    onClick = onOpenThread,
+                )
+            )
+        }
+        add(
+            ItemAction(
+                text = stringResource(R.string.assistant_page_memory_dream_new_thread),
+                icon = HugeIcons.Add01,
+                onClick = onOrganizeInNewThread,
+            )
+        )
+        add(
+            ItemAction(
+                text = stringResource(R.string.assistant_page_memory_dream_reset_turns_menu),
+                icon = HugeIcons.SlidersHorizontal,
+                onClick = {
+                    resetPendingInput = "0"
+                    showResetPendingDialog = true
+                },
+            )
+        )
+        if (rollbackSnapshotId != null && !restoringSnapshot) {
+            add(
+                ItemAction(
+                    text = "撤销上次做梦（回滚快照）",
+                    icon = HugeIcons.ArrowTurnBackward,
+                    destructive = true,
+                    onClick = { showRollbackConfirm = true },
+                )
+            )
+        }
+    }
+
+    // 全宽上下分层卡片：顶部标题+待整理胶囊+三点菜单，中部全宽说明文字，底部舒展按钮行（彻底避免挤成窄竖条）
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = CustomColors.listItemColors.containerColor,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .let { base ->
+                        if (headerClick != null) {
+                            base.clickable(onClick = headerClick)
+                        } else {
+                            base
+                        }
+                    },
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (status.running) {
+                            ContainedLoadingIndicator(modifier = Modifier.size(20.dp))
+                        }
+                        Text(
+                            text = stringResource(
+                                if (status.running) R.string.memory_dreaming else R.string.memory_dream_title
+                            ),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!status.running && status.pendingTurns > 0) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             ) {
-                                Icon(
-                                    imageVector = HugeIcons.Add01,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = stringResource(R.string.assistant_page_memory_dream_new_thread),
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            }
-                            if (status.pendingTurns > 0) {
-                                TextButton(
-                                    onClick = {
-                                        resetPendingInput = "0"
-                                        showResetPendingDialog = true
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = HugeIcons.SlidersHorizontal,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = stringResource(R.string.assistant_page_memory_dream_reset_turns),
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                }
-                            }
-                            if (rollbackSnapshotId != null) {
-                                TextButton(
-                                    enabled = !restoringSnapshot,
-                                    onClick = { showRollbackConfirm = true },
-                                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = HugeIcons.ArrowTurnBackward,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = if (restoringSnapshot) "正在还原…" else "撤销上次做梦",
-                                        style = MaterialTheme.typography.labelMedium,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            trailingContent = {
-                if (status.running) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ContainedLoadingIndicator(modifier = Modifier.size(24.dp))
-                        if (hasActiveWorkshopThread) {
-                            FilledTonalButton(onClick = onOpenThread) {
-                                Text(stringResource(R.string.assistant_page_memory_dream_view_chat))
-                            }
-                        }
-                        TextButton(onClick = onCancel) {
-                            Text(stringResource(R.string.assistant_page_memory_dream_stop))
-                        }
-                    }
-                } else {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilledTonalButton(onClick = onOrganize) {
-                            Text(
-                                stringResource(
-                                    if (lastRun?.error != null) {
-                                        R.string.assistant_page_memory_dream_retry
+                                    text = if (autoDreamThreshold != null && autoDreamThreshold > 1) {
+                                        stringResource(
+                                            R.string.assistant_page_memory_dream_badge_progress,
+                                            status.pendingTurns,
+                                            autoDreamThreshold,
+                                        )
                                     } else {
-                                        R.string.assistant_page_memory_dream_now
-                                    }
-                                )
-                            )
-                        }
-                        val menuActions = buildList {
-                            if (hasDreamThread) {
-                                add(
-                                    ItemAction(
-                                        text = stringResource(R.string.assistant_page_memory_dream_open_thread),
-                                        icon = HugeIcons.Brain02,
-                                        onClick = onOpenThread,
-                                    )
-                                )
-                            }
-                            add(
-                                ItemAction(
-                                    text = stringResource(R.string.assistant_page_memory_dream_new_thread),
-                                    icon = HugeIcons.Add01,
-                                    onClick = onOrganizeInNewThread,
-                                )
-                            )
-                            add(
-                                ItemAction(
-                                    text = stringResource(R.string.assistant_page_memory_dream_reset_turns_menu),
-                                    icon = HugeIcons.SlidersHorizontal,
-                                    onClick = {
-                                        resetPendingInput = "0"
-                                        showResetPendingDialog = true
+                                        stringResource(
+                                            R.string.assistant_page_memory_dream_badge_pending,
+                                            status.pendingTurns,
+                                        )
                                     },
-                                )
-                            )
-                            if (rollbackSnapshotId != null && !restoringSnapshot) {
-                                add(
-                                    ItemAction(
-                                        text = "撤销上次做梦（回滚快照）",
-                                        icon = HugeIcons.ArrowTurnBackward,
-                                        destructive = true,
-                                        onClick = { showRollbackConfirm = true },
-                                    )
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
+                    }
+                    if (!status.running) {
                         ItemActionMenu(actions = menuActions)
                     }
                 }
-            },
-        )
+                Text(
+                    text = memoryConsolidationSummary(
+                        status = status,
+                        autoDreamCharThreshold = autoDreamCharThreshold,
+                        hasDreamThread = hasDreamThread,
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (status.running) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hasActiveWorkshopThread) {
+                        FilledTonalButton(
+                            onClick = onOpenThread,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.assistant_page_memory_dream_view_chat),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                    TextButton(onClick = onCancel) {
+                        Text(
+                            text = stringResource(R.string.assistant_page_memory_dream_stop),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            } else {
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(
+                        onClick = onOrganize,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (lastRun?.error != null) {
+                                    R.string.assistant_page_memory_dream_retry
+                                } else {
+                                    R.string.assistant_page_memory_dream_now
+                                }
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    TextButton(
+                        onClick = onOrganizeInNewThread,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.Add01,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = stringResource(R.string.assistant_page_memory_dream_new_thread_short),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    if (status.pendingTurns > 0) {
+                        TextButton(
+                            onClick = {
+                                resetPendingInput = "0"
+                                showResetPendingDialog = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Icon(
+                                imageVector = HugeIcons.SlidersHorizontal,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.assistant_page_memory_dream_reset_turns),
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                    if (rollbackSnapshotId != null) {
+                        TextButton(
+                            enabled = !restoringSnapshot,
+                            onClick = { showRollbackConfirm = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Icon(
+                                imageVector = HugeIcons.ArrowTurnBackward,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (restoringSnapshot) {
+                                    "还原中…"
+                                } else {
+                                    stringResource(R.string.assistant_page_memory_dream_rollback_short)
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     RikkaConfirmDialog(
@@ -1106,7 +1255,6 @@ private fun MemoryConsolidationSection(
 @Composable
 private fun memoryConsolidationSummary(
     status: MemoryConsolidationStatus,
-    autoDreamThreshold: Int?,
     autoDreamCharThreshold: Int?,
     hasDreamThread: Boolean,
 ): String {
@@ -1116,16 +1264,16 @@ private fun memoryConsolidationSummary(
             ?: stringResource(R.string.memory_dreaming)
         lastRun?.error != null -> lastRun.resultText()
         else -> listOfNotNull(
-            status.pendingTurns.takeIf { it > 0 }?.let { pending ->
-                val turnPart = if (autoDreamThreshold != null && autoDreamThreshold > 1) {
-                    stringResource(R.string.assistant_page_memory_dream_pending_progress, pending, autoDreamThreshold)
-                } else {
-                    stringResource(R.string.assistant_page_memory_dream_pending, pending)
-                }
+            // 轮次已通过标题右侧小药丸显示，正文仅在配置了字数门槛且有累计字数时补充一行字数进度
+            status.pendingTurns.takeIf { it > 0 }?.let {
                 if (autoDreamCharThreshold != null && autoDreamCharThreshold > 0 && status.pendingChars > 0) {
-                    "$turnPart · ${stringResource(R.string.assistant_page_memory_dream_pending_chars_progress, status.pendingChars.formatNumber(), autoDreamCharThreshold.formatNumber())}"
+                    stringResource(
+                        R.string.assistant_page_memory_dream_pending_chars_progress,
+                        status.pendingChars.formatNumber(),
+                        autoDreamCharThreshold.formatNumber(),
+                    )
                 } else {
-                    turnPart
+                    null
                 }
             },
             lastRun?.let { "${relativeTimeOf(it.finishedAt)}: ${it.resultText()} (${durationTextOf(it.duration)})" },
