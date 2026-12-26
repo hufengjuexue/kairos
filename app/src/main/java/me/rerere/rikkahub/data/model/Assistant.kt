@@ -72,7 +72,7 @@ data class Assistant(
     val enableProxyFix: Boolean = false,
     val enableAntiEmptyResponse: Boolean = false,
     val disableReasoning: Boolean = false,
-    val enableTransientPrune: Boolean = true,
+    val enableTransientPrune: Boolean = false,
 )
 
 @Serializable

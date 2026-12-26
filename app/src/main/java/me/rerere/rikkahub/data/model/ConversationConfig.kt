@@ -143,7 +143,7 @@ fun Settings.buildWorkspaceAgentAssistant(conversation: Conversation): Assistant
         enableWorkspaceToolsInChat = true,
         enabledSkills = emptySet(),
         enableTimeReminder = false,
-        enableTransientPrune = true,
+        enableTransientPrune = false,
     )
 }
 

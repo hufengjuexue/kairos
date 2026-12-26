@@ -37,6 +37,7 @@ import me.rerere.rikkahub.data.model.Tag
 import me.rerere.rikkahub.data.repository.GraphEdgeInput
 import me.rerere.rikkahub.data.repository.MemoryGraphRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.MemoryWriteResult
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import kotlin.uuid.Uuid
 
@@ -311,9 +312,31 @@ class AssistantDetailVM(
         }
     }
 
-    fun deleteMemory(memory: MemoryFile) {
-        viewModelScope.launch {
-            memoryRepository.deleteFile(memoryIdOf(assistant.value), memory.path)
+    /** 删除记忆文件前自动留存一份快照（不覆盖做梦撤销槽），返回是否删除成功及是否已留快照。 */
+    suspend fun deleteMemory(memory: MemoryFile): Pair<Boolean, Boolean> {
+        val snapshotSaved = runCatching {
+            rpSnapshotManager.createSnapshot(assistantId, reason = "delete_memory")
+            true
+        }.onFailure { error ->
+            Log.w(TAG, "Failed to snapshot before deleting memory: ${memory.path}", error)
+        }.getOrDefault(false)
+        val result = memoryRepository.deleteFile(memoryIdOf(assistant.value), memory.path)
+        return (result is MemoryWriteResult.Success) to snapshotSaved
+    }
+
+    /** 从内存备份立即恢复刚删除的记忆文件（原路径、原内容完整写回）。 */
+    suspend fun restoreDeletedMemory(memory: MemoryFile): Result<Unit> {
+        return when (
+            val result = memoryRepository.writeFile(
+                assistantId = memoryIdOf(assistant.value),
+                path = memory.path,
+                content = memory.content,
+                ifVersion = null,
+            )
+        ) {
+            is MemoryWriteResult.Success -> Result.success(Unit)
+            is MemoryWriteResult.Rejected -> Result.failure(IllegalStateException(result.reason))
+            is MemoryWriteResult.Conflict -> Result.failure(IllegalStateException("存在版本冲突"))
         }
     }
 

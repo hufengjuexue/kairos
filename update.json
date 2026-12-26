@@ -1,17 +1,17 @@
 {
-  "version": "2.3.5",
-  "versionCode": 234,
-  "publishedAt": "2026-12-26T07:28:00Z",
-  "changelog": "Kairos v2.3.5（做梦防重跑 × 手动纠正待整理轮数）：\n\n1. 角色记忆页新增「纠正轮数」按钮与弹窗：支持一键「0（全部已整理）」清零，或快捷/自定义回拨最近 `10 / 20 / 50 / N` 轮待整理（仅调整数据库游标与计数，绝不改动任何记忆文件或关系图谱；清零保留未结束尾轮，重启不反弹）。\n2. 已执行工具的 `SAFETY` 截断改为保留工具原地续写：当工具已执行完毕、仅在最后输出汇报时被内容策略中断，红条改为「点击续写（保留已执行工具）」，不再逼用户整轮重试从 0 重调工具。\n3. 源头降低做梦汇报触发外审概率：调整工坊做梦指令，要求改完记忆与关系图谱后立刻先调用 `mark_dream_done` 推进游标，变更汇报仅输出简短客观清单并严禁复述敏感/露骨原文细节。",
+  "version": "2.4.0",
+  "versionCode": 235,
+  "publishedAt": "2026-12-26T08:12:00Z",
+  "changelog": "Kairos v2.4.0（记忆双保险撤销 × UI 与工坊边界精修）：\n\n1. 记忆 `.md` 文件删除双保险撤销：二次确认删除前自动写入 `RpSnapshotManager` 轻量快照（不覆盖「撤销上次做梦」槽位），删除后底部弹出「撤销」提示条可一键按原路径原内容写回。\n2. 重构角色记忆页「做梦」卡片布局：告别被右侧按钮挤成窄竖条的排版，改为全宽上下三层结构（标题 + 待整理轮数胶囊 + 三点菜单 / 全宽说明文字 / 单行舒展操作按钮行），运行态同步美化，首屏清爽可见更多记忆文件。\n3. 工坊与前台记忆技能物理隔离：工坊对话默认技能列表排除前台专属的 `current-conversation-memory`，避免模型误载后调用不存在的 `memory_*` / `graph_*` 工具报错。\n4. 修正误导文案与默认项：将「防空回复（消息内系统指令）」明确标示为「旧中转兼容 · 不建议开」并写清副作用；修复 `TransientContentPrune` 中不存在的假工具名 `read_history_message`，新建角色与工坊默认关闭并如实重写说明。\n5. 修复多处裸英文下拉枚举：玩家人设弹窗注入位置（`IN_PROMPT` 等）与角色（`SYSTEM / USER / ASSISTANT`）、助手提示词预设消息角色下拉框全面补齐中英文显示标签。",
   "downloads": [
     {
-      "name": "kairos-2.3.5-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.5/kairos-2.3.5-arm64-v8a.apk",
+      "name": "kairos-2.4.0-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.4.0/kairos-2.4.0-arm64-v8a.apk",
       "size": "约 60 MB"
     },
     {
-      "name": "kairos-2.3.5-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.3.5/kairos-2.3.5-universal.apk",
+      "name": "kairos-2.4.0-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.4.0/kairos-2.4.0-universal.apk",
       "size": "约 63 MB"
     }
   ]

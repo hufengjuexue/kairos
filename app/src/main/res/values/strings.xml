@@ -1910,12 +1910,12 @@
   <string name="assistant_page_top_k_default">Model default</string>
   <string name="assistant_page_disable_reasoning">Disable Thinking</string>
   <string name="assistant_page_disable_reasoning_desc">Force-disable reasoning tokens across OpenAI, Claude, Gemini, DeepSeek, and third-party proxies</string>
-  <string name="assistant_page_anti_empty_response">Anti-Empty Response</string>
-  <string name="assistant_page_anti_empty_response_desc">Move system instructions into chat messages to improve Gemini/proxy compatibility</string>
+  <string name="assistant_page_anti_empty_response">System Prompt in Chat (Legacy Proxy · Not Recommended)</string>
+  <string name="assistant_page_anti_empty_response_desc">Legacy workaround only for broken proxies that reject or always return empty on the system field. Downgrades system instructions to a user message and injects a fake "Understood." reply, weakening persona adherence and polluting context. Keep off for normal APIs and modern proxies.</string>
   <string name="assistant_page_proxy_fix">Proxy Compatibility Fix</string>
   <string name="assistant_page_proxy_fix_desc">Strip spurious "response:" prefixes and flatten nested Gemini proxy content wrappers</string>
-  <string name="assistant_page_transient_prune">Prune Old Transient Attachments</string>
-  <string name="assistant_page_transient_prune_desc">Fold search snippets and bulky file/media payloads older than 2 turns to save context and keep KV cache fast</string>
+  <string name="assistant_page_transient_prune">Fold Old Media &amp; Web Results (Optional)</string>
+  <string name="assistant_page_transient_prune_desc">Replaces image/audio/video attachments and web search/fetch results older than 2 turns with placeholders when sending requests (local history is untouched). Only recommended for heavy web search or image bursts; keep off for normal chat so older images remain visible and prefix cache stays stable.</string>
   <string name="enable">Enable</string>
   <string name="save">Save</string>
   <string name="assistant_page_alternate_greetings">Alternate Greetings</string>
@@ -2564,4 +2564,18 @@
     <string name="assistant_page_memory_dream_reset_done_zero">All pending turns marked as organized (reset to 0)</string>
     <string name="assistant_page_memory_dream_reset_done_n">Set \"%1$s\" to %2$d pending turns</string>
     <string name="assistant_page_memory_dream_reset_failed">Failed to adjust turns: %1$s</string>
+    <string name="assistant_page_memory_deleted_snackbar">Deleted "%1$s" (snapshot saved)</string>
+    <string name="assistant_page_memory_deleted_snackbar_plain">Deleted "%1$s"</string>
+    <string name="assistant_page_memory_deleted_undo">Undo</string>
+    <string name="assistant_page_memory_restored_toast">Restored "%1$s"</string>
+    <string name="assistant_page_memory_restore_failed_toast">Failed to restore: %1$s</string>
+    <string name="assistant_page_memory_dream_badge_progress">%1$d / %2$d pending</string>
+    <string name="assistant_page_memory_dream_badge_pending">%1$d pending</string>
+    <string name="assistant_page_memory_dream_new_thread_short">New chat</string>
+    <string name="assistant_page_memory_dream_rollback_short">Undo dream</string>
+    <string name="persona_position_in_prompt">In System Prompt (Recommended)</string>
+    <string name="persona_position_at_depth">At Depth (N messages from end)</string>
+    <string name="persona_position_none">Do Not Inject</string>
+    <string name="persona_role_system">System</string>
+    <string name="persona_role_assistant">Assistant</string>
 </resources>
