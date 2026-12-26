@@ -145,9 +145,8 @@ internal fun buildWorkshopDreamPrompt(
     } else {
         appendLine("1. 检查该角色近期未整理的新增对话与楼层；")
     }
-    appendLine("2. 对照现有记忆与时序关系图谱，通过 `rp_memory` 与 `rp_graph` 安全更新；")
-    appendLine("3. 整理完毕后调用 `rp_conversation(action=\"mark_dream_done\")` 推进整理游标；")
-    appendLine("4. 最后给我一份完整清晰的变更汇报（说明检视了哪些剧情、新增/修改/删除了哪些记忆与图谱关系及原因），方便我核对，若我需要调整、撤回或补充会直接在这条对话里回复你。")
+    appendLine("2. 对照现有记忆与时序关系图谱，通过 `rp_memory` 与 `rp_graph` 安全更新后，立刻调用 `rp_conversation(action=\"mark_dream_done\")` 推进整理游标（不要等到最后写汇报时才调用）；")
+    appendLine("3. 最后给我一份简短、客观、中性的变更汇报（仅列出检视了哪些对话、新增/修改/删除了哪些记忆文件与图谱关系及原因）；严禁复述对话里的敏感或露骨原文细节，以免触发输出审核截断。若我需要调整、撤回或补充会直接在这条对话里回复你。")
 }.trim()
 
 internal fun buildWorkshopDreamTitle(assistantName: String): String {

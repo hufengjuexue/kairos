@@ -18,6 +18,7 @@ import me.rerere.rikkahub.data.ai.DreamThreadRef
 import me.rerere.rikkahub.data.ai.GraphSyncStatus
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.MemoryConsolidationStatus
+import me.rerere.rikkahub.data.ai.PendingResetResult
 import me.rerere.rikkahub.data.ai.WorkshopDreamCoordinator
 import me.rerere.rikkahub.data.ai.workspace.RpSnapshotManager
 import me.rerere.rikkahub.data.ai.workspace.RpSnapshotSummary
@@ -264,6 +265,20 @@ class AssistantDetailVM(
     /** 主动取消正在进行的后台/手动做梦整理 */
     fun cancelOrganizeMemory() {
         memoryConsolidationScheduler.cancel(memoryId)
+    }
+
+    /** 手动纠正待整理轮数（真实落盘 DB 游标并刷新内存状态，绝不改动任何记忆文件或图谱） */
+    suspend fun resetPendingDreamTurns(targetTurns: Int): Result<PendingResetResult> {
+        return try {
+            val result = memoryConsolidationScheduler.resetPendingTurns(memoryId, targetTurns)
+                ?: return Result.failure(IllegalStateException("当前角色未启用记忆"))
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to reset pending dream turns to $targetTurns", e)
+            Result.failure(e)
+        }
     }
 
     /** 独立同步关系图谱（只读记忆库与近期对话，不修改任何 Markdown 记忆文件） */

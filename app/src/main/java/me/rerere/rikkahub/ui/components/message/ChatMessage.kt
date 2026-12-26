@@ -287,11 +287,13 @@ fun ChatMessage(
 
         val truncationKind = if (!loading) message.truncationKind() else MessageTruncationKind.NONE
         if (truncationKind != MessageTruncationKind.NONE) {
+            val hasExecutedTools = message.getTools().any { it.isExecuted }
             val blockContinue = truncationKind == MessageTruncationKind.EMPTY ||
-                truncationKind == MessageTruncationKind.SAFETY
+                (truncationKind == MessageTruncationKind.SAFETY && !hasExecutedTools)
             MessageTruncationBanner(
                 kind = truncationKind,
                 finishReason = message.finishReason,
+                hasExecutedTools = hasExecutedTools,
                 onContinue = if (blockContinue) null else onContinue,
                 onRetry = if (blockContinue) onRegenerate else null,
             )
@@ -436,6 +438,7 @@ private const val COLLAPSED_VISIBLE_STEPS = 2
 private fun MessageTruncationBanner(
     kind: MessageTruncationKind,
     finishReason: String?,
+    hasExecutedTools: Boolean = false,
     onContinue: (() -> Unit)?,
     onRetry: (() -> Unit)?,
 ) {
@@ -475,6 +478,8 @@ private fun MessageTruncationBanner(
     }
     val clickAction = onContinue ?: onRetry
     val actionHint = when {
+        kind == MessageTruncationKind.SAFETY && hasExecutedTools && onContinue != null ->
+            stringResource(R.string.chat_message_tap_to_continue_keep_tools)
         onContinue != null -> stringResource(R.string.chat_message_tap_to_continue)
         onRetry != null -> stringResource(R.string.chat_message_tap_to_retry)
         else -> null
