@@ -56,7 +56,10 @@ class PromptInjectionTransformerTest {
         useRegex: Boolean = false,
         caseSensitive: Boolean = false,
         scanDepth: Int = 5,
-        constantActive: Boolean = false
+        scanUserOnly: Boolean = true,
+        constantActive: Boolean = false,
+        sticky: Int = 0,
+        cooldown: Int = 0,
     ) = PromptInjection.RegexInjection(
         id = id,
         name = name,
@@ -70,7 +73,10 @@ class PromptInjectionTransformerTest {
         useRegex = useRegex,
         caseSensitive = caseSensitive,
         scanDepth = scanDepth,
-        constantActive = constantActive
+        scanUserOnly = scanUserOnly,
+        constantActive = constantActive,
+        sticky = sticky,
+        cooldown = cooldown,
     )
 
     private fun createLorebook(
@@ -1153,6 +1159,105 @@ class PromptInjectionTransformerTest {
         val injectedIndex = result.indexOfFirst { getMessageText(it).contains("Bottom injection") }
         val lastUserIndex = result.indexOfLast { it.role == MessageRole.USER && getMessageText(it) == "Thanks!" }
         assertEquals(lastUserIndex - 1, injectedIndex)
+    }
+
+    @Test
+    fun `sticky expires cleanly and enters cooldown without infinite renewal`() {
+        val lorebookId = Uuid.random()
+        val entryId = Uuid.random()
+        val entry = createRegexInjection(
+            id = entryId,
+            keywords = listOf("hypnosis"),
+            content = "Sticky scene",
+            scanDepth = 1,
+            sticky = 2,
+            cooldown = 2,
+        )
+        val lorebook = createLorebook(id = lorebookId, entries = listOf(entry))
+        val assistant = createAssistant(lorebookIds = setOf(lorebookId))
+        val stickyMap = mutableMapOf<Uuid, Int>()
+        val cooldownMap = mutableMapOf<Uuid, Int>()
+
+        fun step(userText: String): Boolean {
+            val res = transformMessages(
+                messages = listOf(UIMessage.system("Sys"), UIMessage.user(userText)),
+                assistant = assistant,
+                modeInjections = emptyList(),
+                lorebooks = listOf(lorebook),
+                activeStickyEntries = stickyMap,
+                cooldownEntries = cooldownMap,
+            )
+            return getMessageText(res[0]).contains("Sticky scene")
+        }
+
+        // Turn 1: fresh trigger -> sticky=2
+        assertTrue(step("hypnosis now"))
+        // Turn 2: sticky 2 -> 1
+        assertTrue(step("plain follow up 1"))
+        // Turn 3: sticky 1 -> expires and starts cooldown=2
+        assertTrue(step("plain follow up 2"))
+        assertTrue(stickyMap.isEmpty())
+        assertEquals(2, cooldownMap[entryId])
+        // Turn 4: expired & cooling down even with keyword -> must NOT trigger
+        assertTrue(!step("hypnosis again during cooldown"))
+        // Turn 5: still cooling down (1 remaining)
+        assertTrue(!step("hypnosis still cooling"))
+        assertTrue(cooldownMap.isEmpty())
+        // Turn 6: cooldown finished -> can trigger again
+        assertTrue(step("hypnosis after cooldown"))
+    }
+
+    @Test
+    fun `lorebook with scanUserOnly default ignores assistant message keywords`() {
+        val lorebookId = Uuid.random()
+        val entry = createRegexInjection(
+            keywords = listOf("hypnosis"),
+            content = "Scene block",
+            scanDepth = 4,
+        )
+        val lorebook = createLorebook(id = lorebookId, entries = listOf(entry))
+        val messages = listOf(
+            UIMessage.system("Sys"),
+            UIMessage.user("Normal chat"),
+            UIMessage.assistant("I mentioned hypnosis in passing"),
+            UIMessage.user("Another normal line"),
+        )
+
+        val result = transformMessages(
+            messages = messages,
+            assistant = createAssistant(lorebookIds = setOf(lorebookId)),
+            modeInjections = emptyList(),
+            lorebooks = listOf(lorebook),
+        )
+
+        assertEquals("Sys", getMessageText(result[0]))
+    }
+
+    @Test
+    fun `lorebook with scanUserOnly false matches assistant message keywords`() {
+        val lorebookId = Uuid.random()
+        val entry = createRegexInjection(
+            keywords = listOf("hypnosis"),
+            content = "Scene block",
+            scanDepth = 4,
+            scanUserOnly = false,
+        )
+        val lorebook = createLorebook(id = lorebookId, entries = listOf(entry))
+        val messages = listOf(
+            UIMessage.system("Sys"),
+            UIMessage.user("Normal chat"),
+            UIMessage.assistant("I mentioned hypnosis in passing"),
+            UIMessage.user("Another normal line"),
+        )
+
+        val result = transformMessages(
+            messages = messages,
+            assistant = createAssistant(lorebookIds = setOf(lorebookId)),
+            modeInjections = emptyList(),
+            lorebooks = listOf(lorebook),
+        )
+
+        assertTrue(getMessageText(result[0]).contains("Scene block"))
     }
     // endregion
 }

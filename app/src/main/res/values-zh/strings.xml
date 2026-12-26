@@ -2580,4 +2580,6 @@ mDNS 地址：使用 .local 主机名，同一网络中的其他设备可通过�
     <string name="persona_position_none">不注入（仅保存）</string>
     <string name="persona_role_system">系统</string>
     <string name="persona_role_assistant">助手</string>
+    <string name="prompt_page_scan_user_only">仅扫描用户消息</string>
+    <string name="prompt_page_scan_user_only_desc">开启后不会扫 AI 自己的回复，防止自嗨误触发词条</string>
 </resources>

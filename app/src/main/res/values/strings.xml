@@ -2578,4 +2578,6 @@
     <string name="persona_position_none">Do Not Inject</string>
     <string name="persona_role_system">System</string>
     <string name="persona_role_assistant">Assistant</string>
+    <string name="prompt_page_scan_user_only">Scan user messages only</string>
+    <string name="prompt_page_scan_user_only_desc">Prevents the AI from accidentally triggering this entry with its own replies</string>
 </resources>

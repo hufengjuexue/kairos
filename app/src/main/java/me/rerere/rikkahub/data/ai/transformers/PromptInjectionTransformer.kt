@@ -101,6 +101,7 @@ internal fun transformMessages(
     anchors: ConcurrentHashMap<String, String>? = null,
     onResolved: ((List<PromptInjection>) -> Unit)? = null,
 ): List<UIMessage> {
+    val wasStickyIds = activeStickyEntries.keys.toSet()
     val injections = frozenInjections ?: collectInjections(
         messages = messages,
         assistant = assistant,
@@ -112,7 +113,7 @@ internal fun transformMessages(
 
     if (injections.isEmpty()) {
         if (tickState) {
-            tickStickyAndCooldown(activeStickyEntries, cooldownEntries, emptyList())
+            tickStickyAndCooldown(activeStickyEntries, cooldownEntries, emptyList(), wasStickyIds)
         }
         onResolved?.invoke(emptyList())
         return messages
@@ -132,6 +133,7 @@ internal fun transformMessages(
             activeStickyEntries,
             cooldownEntries,
             injections.filterIsInstance<PromptInjection.RegexInjection>(),
+            wasStickyIds,
         )
     }
 
@@ -142,8 +144,10 @@ private fun tickStickyAndCooldown(
     stickyMap: MutableMap<Uuid, Int>,
     cooldownMap: MutableMap<Uuid, Int>,
     activated: List<PromptInjection.RegexInjection>,
+    wasStickyIds: Set<Uuid>,
 ) {
-    // 先递减已有冷却与粘性
+    // 先递减已有冷却与粘性；记录本轮粘性刚归零的条目，防止同轮被 activated 重新续满造成永不过期
+    val expiredStickyIds = mutableSetOf<Uuid>()
     val cdIter = cooldownMap.entries.iterator()
     while (cdIter.hasNext()) {
         val e = cdIter.next()
@@ -152,13 +156,22 @@ private fun tickStickyAndCooldown(
     val stIter = stickyMap.entries.iterator()
     while (stIter.hasNext()) {
         val e = stIter.next()
-        if (e.value <= 1) stIter.remove() else e.setValue(e.value - 1)
+        if (e.value <= 1) {
+            stIter.remove()
+            expiredStickyIds.add(e.key)
+        } else {
+            e.setValue(e.value - 1)
+        }
     }
     for (entry in activated) {
-        if (entry.sticky > 0 && !stickyMap.containsKey(entry.id)) {
-            stickyMap[entry.id] = entry.sticky
-        }
-        if (entry.cooldown > 0 && !stickyMap.containsKey(entry.id)) {
+        val isFreshActivation = entry.id !in wasStickyIds
+        if (isFreshActivation) {
+            if (entry.sticky > 0) {
+                stickyMap[entry.id] = entry.sticky
+            } else if (entry.cooldown > 0) {
+                cooldownMap[entry.id] = entry.cooldown
+            }
+        } else if (entry.id in expiredStickyIds && entry.cooldown > 0) {
             cooldownMap[entry.id] = entry.cooldown
         }
     }
@@ -200,7 +213,11 @@ internal fun collectInjections(
                     if (entry.constantActive || activeStickyEntries.containsKey(entry.id)) {
                         return@filter true
                     }
-                    val context = extractContextForMatching(nonSystemMessages, entry.scanDepth.coerceAtLeast(1))
+                    val context = extractContextForMatching(
+                        messages = nonSystemMessages,
+                        scanDepth = entry.scanDepth.coerceAtLeast(1),
+                        userOnly = entry.scanUserOnly,
+                    )
                     entry.isTriggered(context)
                 }
                 .forEach { injections.add(it) }

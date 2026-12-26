@@ -89,21 +89,43 @@ object PromptDebugCache {
         )
     }
 
-    private fun estimateTokens(messages: List<UIMessage>): Int {
-        var chars = 0
+    private data class TokenBreakdown(
+        val contentChars: Int,
+        val reasoningChars: Int,
+        val contentTokens: Int,
+        val reasoningTokens: Int,
+        val totalTokens: Int,
+    )
+
+    private fun estimateTokenBreakdown(messages: List<UIMessage>): TokenBreakdown {
+        var contentChars = 0
+        var reasoningChars = 0
+        var extraChars = 0
         messages.forEach { msg ->
             msg.parts.forEach { part ->
-                chars += when (part) {
-                    is UIMessagePart.Text -> part.text.length
-                    is UIMessagePart.Reasoning -> part.reasoning.length
-                    is UIMessagePart.Tool -> part.toolName.length + part.input.length
-                    is UIMessagePart.ToolResult -> part.content.toString().length
-                    else -> 64
+                when (part) {
+                    is UIMessagePart.Text -> contentChars += part.text.length
+                    is UIMessagePart.Reasoning -> reasoningChars += part.reasoning.length
+                    is UIMessagePart.Tool -> extraChars += part.toolName.length + part.input.length
+                    is UIMessagePart.ToolResult -> extraChars += part.content.toString().length
+                    else -> extraChars += 64
                 }
             }
         }
-        return ceil(chars * 0.35).toInt()
+        val contentTokens = ceil((contentChars + extraChars) * 0.35).toInt()
+        val reasoningTokens = ceil(reasoningChars * 0.35).toInt()
+        val totalTokens = ceil((contentChars + reasoningChars + extraChars) * 0.35).toInt()
+        return TokenBreakdown(
+            contentChars = contentChars,
+            reasoningChars = reasoningChars,
+            contentTokens = contentTokens,
+            reasoningTokens = reasoningTokens,
+            totalTokens = totalTokens,
+        )
     }
+
+    private fun estimateTokens(messages: List<UIMessage>): Int =
+        estimateTokenBreakdown(messages).totalTokens
 
     private fun escapeHtml(s: String): String =
         s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -262,14 +284,12 @@ object PromptDebugCache {
     private fun buildHtml(messages: List<UIMessage>, previous: List<UIMessage>?): String {
         val divergence = if (previous == null) messages.size else commonPrefixCount(previous, messages)
         val body = StringBuilder()
-        var totalChars = 0
         messages.forEachIndexed { index, message ->
             val (roleName, roleColor) = roleStyle(message.role)
             val textParts = message.parts.filterIsInstance<UIMessagePart.Text>()
             val reasoningParts = message.parts.filterIsInstance<UIMessagePart.Reasoning>()
             val toolParts = message.parts.filterIsInstance<UIMessagePart.Tool>()
             val content = textParts.joinToString("\n") { it.text }
-            totalChars += content.length
             val borderStyle = if (previous != null && index >= divergence) {
                 "border-left: 3px solid #dc2626;"
             } else {
@@ -296,9 +316,12 @@ object PromptDebugCache {
                 """.trimIndent()
             )
         }
+        val breakdown = estimateTokenBreakdown(messages)
         val header = """
             <div class="summary">
-              共 ${messages.size} 条消息 · 约 $totalChars 字符 · 估算 ${estimateTokens(messages)} tokens
+              共 ${messages.size} 条消息 · 正文约 ${breakdown.contentChars} 字符（估算 ${breakdown.contentTokens} tok）${
+                if (breakdown.reasoningChars > 0) " · 历史思考约 ${breakdown.reasoningChars} 字符（估算 ${breakdown.reasoningTokens} tok）" else ""
+            } · 合计估算 ${breakdown.totalTokens} tokens
             </div>
             ${buildDiagnosticBanner(messages, previous)}
         """.trimIndent()
