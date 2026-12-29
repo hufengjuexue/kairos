@@ -323,7 +323,6 @@ private fun ModelSettingsPage(
                 )
             }
         }
-
         // 02 & 03 记忆与向量检索配置直达卡（单一真相源位于 SettingMemoryPage，消除重复控件）
         item(key = "memory_vector_entry") {
             val containerColor = MaterialTheme.colorScheme.secondaryContainer
@@ -448,6 +447,16 @@ private fun ModelSettingsPage(
                                 vm.updateSettings { latest -> latest.copy(enableSuggestion = it) }
                             },
                             headlineContent = { Text(stringResource(R.string.setting_model_page_enable_suggestion)) },
+                        )
+                        switchItem(
+                            checked = settings.enableToolAutoApproval,
+                            onCheckedChange = {
+                                vm.updateSettings { latest -> latest.copy(enableToolAutoApproval = it) }
+                            },
+                            headlineContent = { Text(stringResource(R.string.setting_model_page_enable_tool_auto_approval)) },
+                            supportingContent = {
+                                Text(stringResource(R.string.setting_model_page_enable_tool_auto_approval_desc))
+                            },
                         )
                         modelItem(
                             icon = HugeIcons.Brain02,

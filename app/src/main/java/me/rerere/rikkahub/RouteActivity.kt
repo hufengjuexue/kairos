@@ -45,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
@@ -118,6 +120,7 @@ import me.rerere.rikkahub.ui.pages.extensions.skills.SkillsPage
 import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspacePage
 import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceDetailPage
 import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceFileEditorPage
+import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceSandboxEditorPage
 import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceSshEditorPage
 import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceTerminalPage
 import me.rerere.workspace.WorkspaceStorageArea
@@ -508,7 +511,18 @@ class RouteActivity : ComponentActivity() {
             }
         }
 
-        val navigator = remember(backStack) { Navigator(backStack) }
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
+        val navigator = remember(backStack, focusManager, keyboardController) {
+            Navigator(
+                backStack = backStack,
+                // 退场动画期间旧页面还在组合里，输入框不会自己失焦，键盘会留在上一页上面（#2439）
+                onBeforePop = {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                },
+            )
+        }
         SharedTransitionLayout {
             CompositionLocalProvider(
                 LocalNavController provides navigator,
@@ -533,7 +547,7 @@ class RouteActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         sceneStrategies = listOf(listDetailStrategy),
                         // 同一帧内连续两次返回时 NavDisplay 的返回状态还没更新，会多回调一次，不加判断会把栈弹空
-                        onBack = { if (backStack.size > 1) backStack.removeLastOrNull() },
+                        onBack = { navigator.popBackStack() },
                         transitionSpec = {
                             if (backStack.size == 1) fadeIn() togetherWith fadeOut()
                             else {
@@ -801,6 +815,10 @@ class RouteActivity : ComponentActivity() {
 
                             entry<Screen.WorkspaceSshEditor> { key ->
                                 WorkspaceSshEditorPage(key.id)
+                            }
+
+                            entry<Screen.WorkspaceSandboxEditor> { key ->
+                                WorkspaceSandboxEditorPage(key.id)
                             }
 
                             entry<Screen.WorkspaceFileEditor> { key ->
@@ -1108,6 +1126,10 @@ sealed interface Screen : NavKey {
     /** [id] 为 null 时新建 */
     @Serializable
     data class WorkspaceSshEditor(val id: String? = null) : Screen
+
+    /** [id] 为 null 时新建 */
+    @Serializable
+    data class WorkspaceSandboxEditor(val id: String? = null) : Screen
 
     @Serializable
     data class WorkspaceFileEditor(val id: String, val area: String, val path: String) : Screen

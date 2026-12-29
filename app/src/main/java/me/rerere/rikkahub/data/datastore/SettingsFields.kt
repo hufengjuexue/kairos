@@ -117,6 +117,7 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
         uuid(TRANSLATE_MODEL, Settings::translateModeId) { copy(translateModeId = it) },
         plain(ENABLE_SUGGESTION, Settings::enableSuggestion) { copy(enableSuggestion = it) },
         plain(ENABLE_AUTO_TITLE, Settings::enableAutoTitle) { copy(enableAutoTitle = it) },
+        plain(ENABLE_TOOL_AUTO_APPROVAL, Settings::enableToolAutoApproval) { copy(enableToolAutoApproval = it) },
         plain(TITLE_PROMPT, Settings::titlePrompt) { copy(titlePrompt = it) },
         plain(TRANSLATION_PROMPT, Settings::translatePrompt) { copy(translatePrompt = it) },
         plain(TRANSLATE_THINKING_BUDGET, Settings::translateThinkingBudget) { copy(translateThinkingBudget = it) },
@@ -132,6 +133,7 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
         // 提供商
         json(PROVIDERS, Settings::providers) { copy(providers = it) },
         json(ARCHIVED_MODELS, Settings::archivedModels) { copy(archivedModels = it) },
+        json(CHATGPT_REGISTRATIONS, Settings::chatGPTRegistrations) { copy(chatGPTRegistrations = it) },
 
         // 助手
         uuid(SELECT_ASSISTANT, Settings::assistantId) { copy(assistantId = it) },

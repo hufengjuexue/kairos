@@ -31,6 +31,7 @@ enum class UsageSource {
     TRANSLATION,
     MEMORY,
     OCR,
+    TOOL_APPROVAL,
 }
 
 /** 记录用量时附带的归属信息 */

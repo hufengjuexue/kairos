@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.di
 
+import android.content.Context
 import com.google.firebase.Firebase
 import com.google.firebase.analytics.analytics
 import com.google.firebase.crashlytics.crashlytics
@@ -11,6 +12,7 @@ import me.rerere.rikkahub.data.ai.workspace.RpSnapshotManager
 import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.event.AppEventBus
+import me.rerere.rikkahub.data.files.DocumentReader
 import me.rerere.rikkahub.phoneuse.PhoneUseManager
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.ChatFloatingTracker
@@ -109,6 +111,8 @@ val appModule = module {
         )
     }
 
+    single { DocumentReader(cacheDir = get<Context>().cacheDir) }
+
     single {
         WorkspaceRpDataExporter(
             workspaceRepository = get(),
@@ -146,6 +150,7 @@ val appModule = module {
             settingsStore = get(),
             rpSnapshotManager = get(),
             webServerManager = lazy { get() },
+            documentReader = get(),
         )
     }
 
@@ -166,6 +171,7 @@ val appModule = module {
             templateTransformer = get(),
             workspaceRepository = get(),
             workspaceRpDataExporter = get(),
+            documentReader = get(),
         )
     }
 
@@ -181,6 +187,7 @@ val appModule = module {
             memoryConsolidator = get(),
             translationHandler = get(),
             metaGenerator = get(),
+            toolApprovalReviewer = get(),
             mcpManager = get(),
             filesManager = get(),
             folderRepository = get(),

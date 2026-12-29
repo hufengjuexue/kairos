@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.mutablePreferencesOf
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.descriptors.elementNames
 import me.rerere.ai.core.ReasoningLevel
+import me.rerere.ai.provider.ChatGPTRegistration
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.ui.ModelSnapshot
 import me.rerere.asr.ASRProviderSetting
@@ -80,6 +81,7 @@ class SettingsFieldsTest {
         assertEquals(null, settings.memoryModelId)
         assertEquals(true, settings.dynamicColor)
         assertEquals(8080, settings.webServerPort)
+        assertEquals(true, settings.enableToolAutoApproval)
     }
 
     @Test
@@ -131,6 +133,7 @@ private val SAMPLE = Settings(
     workspaceModelId = id(36),
     workspaceModelReasoningLevel = ReasoningLevel.MEDIUM,
     enableAutoTitle = false,
+    enableToolAutoApproval = false,
     titlePrompt = "title",
     translateModeId = id(4),
     translatePrompt = "translate",
@@ -145,6 +148,7 @@ private val SAMPLE = Settings(
     assistantId = id(20),
     providers = listOf(ProviderSetting.OpenAI(id = id(31), name = "Provider")),
     archivedModels = mapOf(id(35).toString() to ModelSnapshot(modelId = "gpt-archived", displayName = "Archived GPT")),
+    chatGPTRegistrations = listOf(ChatGPTRegistration(clientId = "oaiapp_1", subject = "account")),
     assistants = listOf(Assistant(id = id(20), name = "Assistant")),
     assistantTags = listOf(Tag(id = id(7), name = "tag")),
     searchServices = listOf(
@@ -201,6 +205,7 @@ private val STORED_KEYS = setOf(
     "translate_model",
     "enable_suggestion",
     "enable_auto_title",
+    "enable_tool_auto_approval",
     "title_prompt",
     "translation_prompt",
     "translate_thinking_budget",
@@ -212,6 +217,7 @@ private val STORED_KEYS = setOf(
     "auto_compress_threshold",
     "providers",
     "archived_models",
+    "chatgpt_registrations",
     "select_assistant",
     "assistants",
     "assistant_tags",

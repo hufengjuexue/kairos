@@ -21,6 +21,8 @@ class TransformerContext(
     val isWorkspaceChat: Boolean = false,
     val workspaceId: String? = null,
     val workspacePreset: String? = null,
+    /** 这次请求带了读取附件的工具，长附件可以只附开头一段 */
+    val canReadDocuments: Boolean = false,
 )
 
 interface MessageTransformer {
@@ -79,6 +81,7 @@ suspend fun List<UIMessage>.transforms(
     isWorkspaceChat: Boolean = false,
     workspaceId: String? = null,
     workspacePreset: String? = null,
+    canReadDocuments: Boolean = false,
 ): List<UIMessage> {
     val ctx = TransformerContext(
         context = context,
@@ -93,6 +96,7 @@ suspend fun List<UIMessage>.transforms(
         isWorkspaceChat = isWorkspaceChat,
         workspaceId = workspaceId,
         workspacePreset = workspacePreset,
+        canReadDocuments = canReadDocuments,
     )
     return transformers.fold(this) { acc, transformer ->
         transformer.transform(ctx, acc)

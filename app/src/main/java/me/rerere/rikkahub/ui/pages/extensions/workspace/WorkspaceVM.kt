@@ -103,26 +103,46 @@ class WorkspaceVM(
         }
     }
 
-    fun delete(workspace: WorkspaceEntity) {
+    private val _deleteFailure = MutableStateFlow<WorkspaceDeleteFailure?>(null)
+    val deleteFailure = _deleteFailure.asStateFlow()
+
+    fun dismissDeleteFailure() {
+        _deleteFailure.value = null
+    }
+
+    fun delete(workspace: WorkspaceEntity, force: Boolean = false) {
         viewModelScope.launch {
             try {
-                chatService.deleteConversationsOfWorkspace(workspace.id)
+                if (!workspace.isSandbox() || force) {
+                    chatService.deleteConversationsOfWorkspace(workspace.id)
+                }
                 terminalSessionManager.closeWorkspace(workspace.root)
                 backgroundShellManager.killWorkspace(workspace.id)
-                if (repository.delete(workspace.id)) {
+                val deleted = repository.delete(workspace.id, force)
+                if (deleted) {
+                    if (workspace.isSandbox() && !force) {
+                        chatService.deleteConversationsOfWorkspace(workspace.id)
+                    }
                     showToast(app.getString(R.string.kairos_i18n_ws_toast_deleted, workspace.name))
                 } else {
                     showToast(app.getString(R.string.kairos_i18n_ws_toast_delete_not_found))
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                showToast(
-                    app.getString(
-                        R.string.kairos_i18n_ws_toast_delete_failed,
-                        e.message ?: app.getString(R.string.kairos_i18n_ws_unknown_error),
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (workspace.isSandbox() && !force) {
+                    _deleteFailure.value = WorkspaceDeleteFailure(
+                        workspace = workspace,
+                        error = error.toWorkspaceError(R.string.workspace_sandbox_delete_failed),
                     )
-                )
+                } else {
+                    showToast(
+                        app.getString(
+                            R.string.kairos_i18n_ws_toast_delete_failed,
+                            error.message ?: app.getString(R.string.kairos_i18n_ws_unknown_error),
+                        )
+                    )
+                }
             }
         }
     }
@@ -131,3 +151,5 @@ class WorkspaceVM(
         Toast.makeText(app, message, Toast.LENGTH_SHORT).show()
     }
 }
+
+data class WorkspaceDeleteFailure(val workspace: WorkspaceEntity, val error: WorkspaceError)

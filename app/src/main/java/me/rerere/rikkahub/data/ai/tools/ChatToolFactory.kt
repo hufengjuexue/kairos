@@ -8,9 +8,11 @@ import kotlinx.serialization.json.jsonObject
 import me.rerere.ai.core.Tool
 import me.rerere.ai.provider.BuiltInTools
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.ai.MemoryConsolidationScheduler
 import me.rerere.rikkahub.data.ai.mcp.McpManager
+import me.rerere.rikkahub.data.ai.mcp.mcpToolName
 import me.rerere.rikkahub.data.ai.tools.local.LocalTools
 import me.rerere.rikkahub.data.ai.workspace.RpSnapshotManager
 import me.rerere.rikkahub.data.ai.workspace.WorkspaceRpDataExporter
@@ -18,6 +20,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.dao.MemoryConsolidationDAO
 import me.rerere.rikkahub.data.db.entity.MemoryConsolidationEntity
+import me.rerere.rikkahub.data.files.DocumentReader
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.ConversationRepository
@@ -66,6 +69,7 @@ class ChatToolFactory(
     private val settingsStore: SettingsStore,
     private val rpSnapshotManager: RpSnapshotManager,
     private val webServerManager: Lazy<WebServerManager>,
+    private val documentReader: DocumentReader,
 ) {
     suspend fun createTools(
         settings: Settings,
@@ -75,15 +79,46 @@ class ChatToolFactory(
         workspaceCwd: String? = null,
         isWorkspaceChat: Boolean = false,
         workspaceId: String? = null,
+        documents: List<UIMessagePart.Document> = emptyList(),
     ): List<Tool> {
         val effectiveWorkspaceId = workspaceId ?: assistant.workspaceId?.toString()
         val mountWorkspaceTools = isWorkspaceChat || assistant.enableWorkspaceToolsInChat
-        val workspaceTools = if (mountWorkspaceTools) {
-            createWorkspaceToolsIfReady(
-                workspaceId = effectiveWorkspaceId,
-                cwd = workspaceCwd,
+        val workspaces = if (!mountWorkspaceTools) {
+            emptyList()
+        } else if (isWorkspaceChat && !effectiveWorkspaceId.isNullOrBlank()) {
+            val primary = workspaceRepository.getById(effectiveWorkspaceId)
+            val primaryBound = primary
+                ?.takeIf { it.shellStatus == WorkspaceShellStatus.READY.name }
+                ?.let { ws -> workspaceRepository.layout(ws.id)?.let { BoundWorkspace(ws, it, workspaceCwd) } }
+            val extras = workspaceRepository.readyWorkspacesOf(assistant, workspaceCwd)
+                .filter { it.id != effectiveWorkspaceId && it.entity.isRemote() }
+            listOfNotNull(primaryBound) + extras
+        } else {
+            workspaceRepository.readyWorkspacesOf(assistant, workspaceCwd)
+        }
+        val workspaceTools = if (workspaces.isNotEmpty()) {
+            val primaryId = workspaces.first().id
+            createWorkspaceTools(
+                workspaces = workspaces,
+                workspaceRepository = workspaceRepository,
                 conversationId = conversationId,
-                enableRpBridge = isWorkspaceChat,
+                backgroundShellManager = backgroundShellManager,
+                beforeShellExecute = {
+                    val latestSettings = settingsStore.awaitLoaded()
+                    runCatching { workspaceRpDataExporter.sync(primaryId, latestSettings) }
+                },
+                rpBridgeEnvProvider = if (isWorkspaceChat) {
+                    {
+                        webServerManager.value.ensureLocalRpBridge()?.let { endpoint ->
+                            mapOf(
+                                "KAIROS_RP_API" to "${endpoint.baseUrl.trimEnd('/')}/api/rp",
+                                "KAIROS_RP_TOKEN" to endpoint.token,
+                            )
+                        }.orEmpty()
+                    }
+                } else {
+                    null
+                },
             )
         } else {
             emptyList()
@@ -137,25 +172,28 @@ class ChatToolFactory(
                     addAll(createConversationTools(conversationRepository, assistant.id))
                 }
             }
+            // 模型不支持工具时长附件仍然直接附上全文
+            if (ModelAbility.TOOL in model.abilities) {
+                addAll(createDocumentTools(documents) { documentReader.read(it) })
+            }
             addAll(workspaceTools)
-            val allSkills = skillManager.listSkills()
             val skillNames = if (isWorkspaceChat) {
                 // 工坊对话默认可用除前台记忆技能外的所有技能：current-conversation-memory 引用的是前台专属的
                 // memory_* / graph_* 工具（工坊仅挂载 rp_memory / rp_graph），避免模型误载后调错工具名报错
-                allSkills.mapNotNullTo(LinkedHashSet()) { skill ->
+                skillManager.listSkills().mapNotNullTo(LinkedHashSet()) { skill ->
                     skill.name.takeUnless { it == BuiltinSkills.DEFAULT_MEMORY_SKILL_NAME }
                 }
             } else {
                 assistant.enabledSkills
             }
-            if (skillNames.isNotEmpty()) {
-                addAll(
-                    createSkillTools(
-                        enabledSkills = skillNames,
-                        allSkills = allSkills,
-                    )
+            addAll(
+                createSkillTools(
+                    enabledSkills = skillNames,
+                    allSkills = if (skillNames.isEmpty()) emptyList() else skillManager.listSkills(),
+                    mcpSkills = mcpManager.getAvailableSkills(assistant),
+                    readMcpSkill = mcpManager::readSkill,
                 )
-            }
+            )
 
             val mcpTools = mcpManager.getAllAvailableTools(assistant)
             val invalidNames = mcpTools
@@ -168,7 +206,7 @@ class ChatToolFactory(
             mcpTools.forEach { (serverId, serverName, tool) ->
                 add(
                     Tool(
-                        name = "mcp__${serverName}__${tool.name}",
+                        name = mcpToolName(serverName, tool.name),
                         description = tool.description ?: "",
                         parameters = { tool.inputSchema },
                         needsApproval = { tool.needsApproval },
@@ -178,18 +216,19 @@ class ChatToolFactory(
             }
         }
         // 过长的输出存成文件让模型用 shell 按需读取；没有本地 Rootfs 时做头尾安全截断，防止单次巨型输出顶爆上下文。
-        val canReadToolOutputs = workspaceTools.isNotEmpty() &&
-            effectiveWorkspaceId?.let { workspaceRepository.getById(it) }?.capabilities()?.rootfs == true
-        return tools.map { withOutputTruncation(it, saveToFile = canReadToolOutputs) }
+        // 文件放在本机，只有本地 Rootfs 挂载了 /tool_outputs，远程工作区同样读不到。
+        val local = workspaces.takeIf { workspaceTools.isNotEmpty() }?.find { !it.entity.isRemote() }
+        val location = if (workspaces.size > 1 && local != null) " in workspace \"${local.label}\"" else ""
+        return tools.map { withOutputTruncation(it, saveToFile = local != null, location = location) }
     }
 
-    private fun withOutputTruncation(tool: Tool, saveToFile: Boolean): Tool {
+    private fun withOutputTruncation(tool: Tool, saveToFile: Boolean, location: String): Tool {
         if (tool.name in TOOLS_WITHOUT_OUTPUT_TRUNCATION) return tool
         val execute = tool.execute
-        return tool.copy(execute = { truncateOutput(execute(it), saveToFile = saveToFile) })
+        return tool.copy(execute = { truncateOutput(execute(it), saveToFile = saveToFile, location = location) })
     }
 
-    private fun truncateOutput(output: List<UIMessagePart>, saveToFile: Boolean): List<UIMessagePart> {
+    private fun truncateOutput(output: List<UIMessagePart>, saveToFile: Boolean, location: String): List<UIMessagePart> {
         val textParts = output.filterIsInstance<UIMessagePart.Text>()
         val totalChars = textParts.sumOf { it.text.length }
         if (totalChars <= MAX_TOOL_OUTPUT_CHARS) return output
@@ -219,7 +258,7 @@ class ChatToolFactory(
             UIMessagePart.Text(
                 buildString {
                     appendLine("[Tool output truncated: $totalChars characters total]")
-                    appendLine("Full output saved to: /tool_outputs/$fileName")
+                    appendLine("Full output saved to: /tool_outputs/$fileName$location")
                     appendLine("Use shell to read: `cat /tool_outputs/$fileName`")
                     appendLine("Use shell to search: `grep \"pattern\" /tool_outputs/$fileName`")
                     appendLine()
@@ -228,47 +267,6 @@ class ChatToolFactory(
             )
         ) + output.filter { it !is UIMessagePart.Text }
     }
-
-    private suspend fun createWorkspaceToolsIfReady(
-        workspaceId: String?,
-        cwd: String?,
-        conversationId: Uuid,
-        enableRpBridge: Boolean,
-    ): List<Tool> {
-        if (workspaceId.isNullOrBlank()) return emptyList()
-        val workspace = workspaceRepository.getById(workspaceId) ?: return emptyList()
-        if (workspace.shellStatus != WorkspaceShellStatus.READY.name) {
-            Log.d(
-                TAG,
-                "createWorkspaceToolsIfReady: skip workspace tools, workspace=$workspaceId, status=${workspace.shellStatus}"
-            )
-            return emptyList()
-        }
-        return createWorkspaceTools(
-            workspaceId = workspaceId,
-            workspaceRepository = workspaceRepository,
-            cwd = cwd,
-            conversationId = conversationId,
-            backgroundShellManager = backgroundShellManager,
-            beforeShellExecute = {
-                val latestSettings = settingsStore.awaitLoaded()
-                runCatching { workspaceRpDataExporter.sync(workspaceId, latestSettings) }
-            },
-            rpBridgeEnvProvider = if (enableRpBridge) {
-                {
-                    webServerManager.value.ensureLocalRpBridge()?.let { endpoint ->
-                        mapOf(
-                            "KAIROS_RP_API" to "${endpoint.baseUrl.trimEnd('/')}/api/rp",
-                            "KAIROS_RP_TOKEN" to endpoint.token,
-                        )
-                    }.orEmpty()
-                }
-            } else {
-                null
-            },
-        )
-    }
-
     private suspend fun advanceCursorAfterForegroundMemoryWrite(
         assistantMemoryId: String,
         conversationId: Uuid,

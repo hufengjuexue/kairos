@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.extensions.workspace
 
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.OpenableColumns
@@ -161,6 +162,7 @@ import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.fileSizeToString
 import me.rerere.rikkahub.utils.navigateToChatPage
+import me.rerere.rikkahub.utils.openFile
 import me.rerere.rikkahub.utils.writeClipboardText
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.workspace.RootfsInstallProgress
@@ -257,6 +259,16 @@ fun WorkspaceDetailPage(id: String) {
 
     val onFilesTab = pagerState.currentPage == WorkspaceDetailTab.FILES.ordinal
     val effectiveInstallProgress = installProgress ?: sharedRootfsProgress
+    val sandboxState by vm.sandboxState.collectAsStateWithLifecycle()
+
+    LifecycleResumeEffect(vm) {
+        vm.onResume()
+        onPauseOrDispose {}
+    }
+    LaunchedEffect(onFilesTab) {
+        // 打开文件页可能唤醒了沙箱, 切回来时更新状态
+        if (onFilesTab) vm.onFilesTabOpened() else vm.refreshSandboxStatus()
+    }
 
     BackHandler(enabled = onFilesTab && state.path.isNotBlank()) {
         vm.goUp()
@@ -297,7 +309,16 @@ fun WorkspaceDetailPage(id: String) {
                     ) {
                         Icon(HugeIcons.MessageAdd01, contentDescription = "打开工坊对话")
                     }
-                    IconButton(onClick = { vm.refreshAll() }) {
+                    IconButton(
+                        onClick = {
+                            // 不在文件页时只查状态, 不启动沙箱
+                            if (state.workspace?.isSandbox() == true && !onFilesTab) {
+                                vm.refreshSandboxStatus()
+                            } else {
+                                vm.refreshAll()
+                            }
+                        },
+                    ) {
                         Icon(HugeIcons.Refresh01, contentDescription = null)
                     }
                     if (state.workspace?.supportsTerminal() == true) {
@@ -388,6 +409,10 @@ fun WorkspaceDetailPage(id: String) {
                         onOpenAdvancedEnv = { showAdvancedEnvDialog = true },
                         onOpenStorageMounts = { showStorageMountsDialog = true },
                         onEditSsh = { navController.navigate(Screen.WorkspaceSshEditor(id)) },
+                        sandboxState = sandboxState,
+                        onPauseSandbox = vm::pauseSandbox,
+                        onResetSandbox = vm::resetSandbox,
+                        onEditSandbox = { navController.navigate(Screen.WorkspaceSandboxEditor(id)) },
                     )
 
                     WorkspaceDetailTab.FILES -> WorkspaceFilesPage(
@@ -418,21 +443,7 @@ fun WorkspaceDetailPage(id: String) {
                                     }
 
                                     WorkspaceFileType.OTHER -> vm.exportToCacheFile(entry, context.cacheDir) { file ->
-                                        val uri = FileProvider.getUriForFile(
-                                            context,
-                                            "${context.packageName}.fileprovider",
-                                            file,
-                                        )
-                                        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(
-                                            file.extension.lowercase()
-                                        ) ?: "*/*"
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(uri, mime)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        runCatching {
-                                            context.startActivity(Intent.createChooser(intent, null))
-                                        }
+                                        runCatching { context.openFile(file) }
                                     }
                                 }
                             }
@@ -1159,6 +1170,10 @@ private fun WorkspaceBasicPage(
     onOpenAdvancedEnv: () -> Unit,
     onOpenStorageMounts: () -> Unit,
     onEditSsh: () -> Unit,
+    sandboxState: SandboxUiState,
+    onPauseSandbox: () -> Unit,
+    onResetSandbox: () -> Unit,
+    onEditSandbox: () -> Unit,
 ) {
     val hasLocalFiles = workspace?.capabilities()?.localFiles ?: true
     val boundAssistants = remember(allAssistants, boundAssistantIds) {
@@ -1195,6 +1210,22 @@ private fun WorkspaceBasicPage(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        if (workspace?.isSsh() == true) {
+            item {
+                SshConnectionCard(workspace = workspace, onEdit = onEditSsh)
+            }
+        }
+        if (workspace?.isSandbox() == true) {
+            item {
+                WorkspaceSandboxCard(
+                    workspace = workspace,
+                    state = sandboxState,
+                    onPause = onPauseSandbox,
+                    onReset = onResetSandbox,
+                    onEdit = onEditSandbox,
+                )
+            }
+        }
         // 顶部醒目提醒：检测到旧版独立 Linux 底座时，一进页面直接告知，避免藏在底部折叠区
         if (hasRootfs && hasOwnRootfs) {
             item {
@@ -1757,7 +1788,10 @@ private fun InstallRootfsDialog(
 }
 
 @Composable
-private fun WorkspaceError.text(): String = detail ?: stringResource(messageRes)
+internal fun WorkspaceError.text(): String = detail ?: stringResource(messageRes, *args.toTypedArray())
+
+internal fun WorkspaceError.text(context: Context): String =
+    detail ?: context.getString(messageRes, *args.toTypedArray())
 
 @Composable
 private fun TransferResultDialog(
@@ -2359,14 +2393,17 @@ private fun rememberDelayedVisibility(loading: Boolean, delayMillis: Long = 300)
     return visible
 }
 
-/** 列表里展示的状态: 远程工作区显示连接地址, 本地工作区显示 shell 状态 */
 @Composable
-internal fun WorkspaceEntity.statusLabel(): String =
-    if (isSsh()) {
-        sshSettings()?.let { "SSH · ${it.username}@${it.host}" } ?: "SSH"
-    } else {
-        shellStatus.toShellStatusLabel()
-    }
+internal fun WorkspaceEntity.statusLabel(): String = when {
+    isSsh() -> sshSettings()?.let { "SSH · ${it.username}@${it.host}" } ?: "SSH"
+
+    isSandbox() -> listOfNotNull(
+        stringResource(R.string.workspace_page_type_sandbox),
+        sandboxSettings()?.service?.label(),
+    ).joinToString(" · ")
+
+    else -> shellStatus.toShellStatusLabel()
+}
 
 @Composable
 internal fun String.toShellStatusLabel(): String = when (this) {
