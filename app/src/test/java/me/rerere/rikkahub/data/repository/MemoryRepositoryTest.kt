@@ -219,6 +219,26 @@ class MemoryRepositoryTest {
     }
 
     @Test
+    fun `import maps legacy pinned paths onto existing core and state without duplicates`() = runBlocking {
+        create("/core.md", "old core")
+        create("/state.md", "old state")
+
+        val result = repository.importFiles(
+            assistant,
+            listOf(
+                MemoryFile("/profile.md", "new core", updatedAt = 1000),
+                MemoryFile("/preferences.md", "new state", updatedAt = 1000),
+            ),
+        )
+
+        assertEquals(MemoryImportResult(added = 0, updated = 2, unchanged = 0, skipped = 0), result)
+        val files = repository.getFiles(assistant).associateBy { it.path }
+        assertEquals(setOf("/core.md", "/state.md"), files.keys)
+        assertEquals("new core", files["/core.md"]?.content)
+        assertEquals("new state", files["/state.md"]?.content)
+    }
+
+    @Test
     fun `description and aliases come from the frontmatter`() = runBlocking {
         val file = create(
             "/people/mom.md",

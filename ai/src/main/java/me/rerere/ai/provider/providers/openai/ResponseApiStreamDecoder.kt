@@ -20,7 +20,9 @@ import me.rerere.ai.util.json
 import me.rerere.ai.util.parseErrorDetail
 import me.rerere.common.http.jsonObjectOrNull
 
-internal class ResponseApiStreamDecoder : StreamChunkDecoder {
+internal class ResponseApiStreamDecoder(
+    private val reasoningScope: String? = null,
+) : StreamChunkDecoder {
     private val state = ResponseStreamState()
 
     override fun accept(event: SseEvent): DecodeResult {
@@ -103,6 +105,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                         state.reasoningMetadata[id] = OpenAIReasoningMetadata(
                             reasoningId = id,
                             encryptedContent = item["encrypted_content"]?.jsonPrimitive?.contentOrNull,
+                            scope = reasoningScope,
                         ).toMetadata()
                         emptyList()
                     }
@@ -122,6 +125,7 @@ internal class ResponseApiStreamDecoder : StreamChunkDecoder {
                         val metadata = OpenAIReasoningMetadata(
                             reasoningId = id,
                             encryptedContent = item["encrypted_content"]?.jsonPrimitive?.contentOrNull,
+                            scope = reasoningScope,
                         ).toMetadata()
                         state.reasoningMetadata[id] = metadata
                         state.endReasoningItem(id, metadata)

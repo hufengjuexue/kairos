@@ -136,8 +136,16 @@ class MemoryRepository(private val memoryDAO: MemoryDAO) {
         val existing = memoryDAO.getFilesOfAssistant(assistantId).associateBy { it.path }
         val now = System.currentTimeMillis()
         val incoming = files.mapNotNull { file ->
-            val path = MemoryFile.normalizePath(file.path) ?: return@mapNotNull null
+            val normalized = MemoryFile.normalizePath(file.path) ?: return@mapNotNull null
             if (file.content.toByteArray().size > MAX_IMPORT_BYTES) return@mapNotNull null
+            // 兼容原版 RikkaHub（/profile.md、/preferences.md）导出：已有同名文件则原地覆盖；
+            // 若库中已有对应别名（如 /core.md、/state.md）则原地合并避免双份分裂；否则落到规范路径
+            val alias = MemoryFile.pinnedAliasOf(normalized)
+            val path = when {
+                normalized in existing -> normalized
+                alias != null && alias in existing -> alias
+                else -> MemoryFile.canonicalPinnedPath(normalized)
+            }
             MemoryFileEntity(
                 assistantId = assistantId,
                 path = path,

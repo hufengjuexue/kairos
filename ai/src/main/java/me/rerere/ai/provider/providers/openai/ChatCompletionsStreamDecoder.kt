@@ -1,6 +1,7 @@
 package me.rerere.ai.provider.providers.openai
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -146,6 +147,10 @@ internal class ChatCompletionsStreamDecoder(
     private fun mergeReasoningDetail(existing: JsonObject?, incoming: JsonObject): JsonObject = buildJsonObject {
         existing?.forEach { (key, value) -> put(key, value) }
         incoming.forEach { (key, value) ->
+            // 部分中转会在后续分片附带 "text": null，不可覆盖已累积的非空字段
+            if (value is JsonNull && existing != null && existing[key]?.let { it !is JsonNull } == true) {
+                return@forEach
+            }
             val delta = value.jsonPrimitiveOrNull?.contentOrNull
             if (existing != null && key in REASONING_DETAIL_DELTA_FIELDS && delta != null) {
                 val previous = existing[key]?.jsonPrimitiveOrNull?.contentOrNull.orEmpty()

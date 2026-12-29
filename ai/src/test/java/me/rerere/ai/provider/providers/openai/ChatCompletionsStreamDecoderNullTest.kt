@@ -2,6 +2,8 @@ package me.rerere.ai.provider.providers.openai
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
@@ -146,5 +148,20 @@ class ChatCompletionsStreamDecoderNullTest {
 
         assertEquals("stop", (done.last() as StreamChunk.Finish).finishReason)
         assertEquals(null, (closed.last() as StreamChunk.Finish).finishReason)
+    }
+
+    @Test
+    fun `reasoning_details ignores null overwriting accumulated text`() {
+        val decoder = ChatCompletionsStreamDecoder()
+        val lines = listOf(
+            """{"id":"r7","choices":[{"index":0,"delta":{"reasoning_details":[{"index":0,"type":"reasoning.text","text":"Step 1"}]}}]}""",
+            """{"id":"r7","choices":[{"index":0,"delta":{"reasoning_details":[{"index":0,"type":"reasoning.text","text":null,"signature":"sig-1"}]}}]}""",
+        )
+
+        val chunks = lines.flatMap { decoder.accept(SseEvent(data = it)).chunks } + decoder.onClosed()
+        val lastReasoning = chunks.filterIsInstance<StreamChunk.ReasoningDelta>().last()
+        val detail = lastReasoning.metadata!!["openrouter_reasoning_details"]!!.jsonArray.single().jsonObject
+        assertEquals("Step 1", detail["text"]!!.jsonPrimitive.content)
+        assertEquals("sig-1", detail["signature"]!!.jsonPrimitive.content)
     }
 }
