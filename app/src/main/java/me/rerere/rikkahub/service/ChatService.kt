@@ -59,6 +59,7 @@ import me.rerere.rikkahub.data.ai.tools.InvalidMcpServerNamesException
 import me.rerere.rikkahub.data.ai.tools.shouldUseExternalWebSearch
 import me.rerere.rikkahub.data.ai.transformers.PlaceholderTransformer
 import me.rerere.rikkahub.data.ai.transformers.MemoryVectorTailTransformer
+import me.rerere.rikkahub.data.ai.transformers.WorkspaceReminderTransformer
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
@@ -1295,6 +1296,7 @@ class ChatService(
             // 新一轮生成（含重新生成 Roll / 编辑重发）清除上一轮冻结的召回结果，
             // 确保每次 Roll 都能重新执行向量召回与决策精排；同轮多步工具调用期间仍保持冻结以护前缀缓存
             MemoryVectorTailTransformer.clearFrozenRecall(conversationId)
+            WorkspaceReminderTransformer.clearFrozenPrompt(conversationId)
             try {
                 while (true) {
                     var emittedContent = false
@@ -1411,6 +1413,7 @@ class ChatService(
                     if (finishReason != AgentFinishReason.Paused) break
 
                     afterCompression = compressMidTurn(session)
+                    WorkspaceReminderTransformer.clearFrozenPrompt(conversationId)
                     emergencyLimit = null
                     overflowAttempt = 0
                     // 压缩成功：检查点在末尾，新开一条回复；失败：接着刚才那条回复写

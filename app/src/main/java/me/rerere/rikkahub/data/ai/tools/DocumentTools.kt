@@ -58,6 +58,7 @@ private fun readDocumentTool(
     read: (UIMessagePart.Document) -> DocumentContent,
 ) = Tool(
     name = READ_DOCUMENT_TOOL,
+    readOnly = true,
     description = """
         Read or search a file the user attached to this conversation. Long attachments appear in the conversation
         as an <UploadFile> with an id and only a short preview; use this tool to get the rest.

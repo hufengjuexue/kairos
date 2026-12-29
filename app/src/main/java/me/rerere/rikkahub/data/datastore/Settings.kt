@@ -51,7 +51,7 @@ data class Settings(
     val workspaceModelId: Uuid? = null,
     val workspaceModelReasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
     val enableAutoTitle: Boolean = true,
-    val enableToolAutoApproval: Boolean = true, // 需要审批的工具调用先由快速模型审核, 放行的直接执行
+    val enableToolAutoApproval: Boolean = false, // 需要审批的工具调用先由快速模型审核, 放行的直接执行（默认关闭，按需开启）
     val titlePrompt: String = DEFAULT_TITLE_PROMPT,
     val translateModeId: Uuid = Uuid.random(),
     val translatePrompt: String = DEFAULT_TRANSLATION_PROMPT,

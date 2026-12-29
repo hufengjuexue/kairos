@@ -97,15 +97,17 @@ class ChatToolFactory(
             workspaceRepository.readyWorkspacesOf(assistant, workspaceCwd)
         }
         val workspaceTools = if (workspaces.isNotEmpty()) {
-            val primaryId = workspaces.first().id
+            val localWorkspaceId = workspaces.firstOrNull { !it.entity.isRemote() }?.id
             createWorkspaceTools(
                 workspaces = workspaces,
                 workspaceRepository = workspaceRepository,
                 conversationId = conversationId,
                 backgroundShellManager = backgroundShellManager,
-                beforeShellExecute = {
-                    val latestSettings = settingsStore.awaitLoaded()
-                    runCatching { workspaceRpDataExporter.sync(primaryId, latestSettings) }
+                beforeShellExecute = localWorkspaceId?.let { localId ->
+                    {
+                        val latestSettings = settingsStore.awaitLoaded()
+                        runCatching { workspaceRpDataExporter.sync(localId, latestSettings) }
+                    }
                 },
                 rpBridgeEnvProvider = if (isWorkspaceChat) {
                     {

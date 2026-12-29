@@ -17,6 +17,8 @@ data class Tool(
     val needsApproval: (JsonElement) -> Boolean = { false },
     /** 审批其实是等用户作答（比如提问），只能由用户本人处理，不交给自动审核 */
     val requiresUserInput: Boolean = false,
+    /** 无副作用只读工具；同批工具全部为只读时可并发执行以缩短多工具延迟 */
+    val readOnly: Boolean = false,
     val execute: suspend (JsonElement) -> List<UIMessagePart>
 )
 

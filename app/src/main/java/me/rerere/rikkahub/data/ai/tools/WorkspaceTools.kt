@@ -173,6 +173,7 @@ private fun createReadFileTool(
     workspaceRepository: WorkspaceRepository,
 ) = Tool(
     name = "workspace_read_file",
+    readOnly = true,
     description = targets.describeFileTool("Read a file") +
         " Supports UTF-8 text files and image files (png, jpg, jpeg, gif, webp, bmp, svg, heic, heif, avif, ico).",
     parameters = {
@@ -410,7 +411,9 @@ private fun createShellTool(
         val params = it.jsonObject
         val workspace = targets.resolve(it)
         val command = params.string("command") ?: error("command is required")
-        if (beforeShellExecute != null && command.contains(".kairos/rp")) {
+        // RP 数据镜像与本地桥接仅适用于本地 PRoot 工作区，绝不在远程 SSH / 云沙箱中同步或注入手机本地 Token
+        val isLocalWorkspace = !workspace.entity.isRemote()
+        if (isLocalWorkspace && beforeShellExecute != null && command.contains(".kairos/rp")) {
             runCatching { beforeShellExecute(command) }
         }
         val cwd = workspace.layout.relativeToWorkspace(params.string("cwd") ?: workspace.shellCwd.orEmpty())
@@ -425,7 +428,7 @@ private fun createShellTool(
                 ?.coerceIn(1L, SHELL_TIMEOUT_MAX_SECONDS)
                 ?.times(1_000L)
                 ?: WorkspaceManager.DEFAULT_COMMAND_TIMEOUT_MS
-            val needsRpBridge = rpBridgeEnvProvider != null && (
+            val needsRpBridge = isLocalWorkspace && rpBridgeEnvProvider != null && (
                 command.contains("KAIROS_RP") ||
                     command.contains("kairos_rp") ||
                     command.contains("rp_timeline_audit") ||

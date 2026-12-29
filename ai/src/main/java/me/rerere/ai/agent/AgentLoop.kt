@@ -8,6 +8,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
@@ -46,24 +49,12 @@ private const val MIN_CHECKPOINT_TEXT_CHARS = 40
 // 模型返回 0 字空正文（含只吐思考链无正文）时自动静默重拉的间隔
 private const val EMPTY_RESPONSE_RETRY_DELAY_MS = 350L
 
-// 连续重复调用完全相同的工具与参数达到阈值时，先提醒纠错，仍不改则熔断防空烧额度
+// 连续重复调用完全相同的工具与参数达到阈值时，先提醒纠错，仍不改则在执行前熔断防空烧额度
 private const val LOOP_WARN_STREAK = 2
 private const val LOOP_ABORT_STREAK = 4
-
-// 明确无副作用、可安全并发执行的只读工具名（混合含写/审批/shell 工具时仍严格串行）
-private val PARALLEL_SAFE_READ_ONLY_TOOLS = setOf(
-    "workspace_read_file",
-    "memory_list",
-    "memory_read",
-    "recall_relations",
-    "use_skill",
-    "search_web",
-    "scrape_web",
-    "recent_chats",
-    "conversation_search",
-    "conversation_read",
-    "get_time_info",
-)
+// A->B->A->B 交替死循环检测窗口：连续 2 个完整周期提醒，连续 3 个完整周期熔断
+private const val PING_PONG_WARN_WINDOW = 4
+private const val PING_PONG_ABORT_WINDOW = 6
 
 private class StreamChunkHandlingException(override val cause: Throwable) : RuntimeException(cause)
 
@@ -94,6 +85,7 @@ internal class AgentLoop(
         var lastStepPrevTextLen = 0
         var lastToolSignature: List<Pair<String, String>>? = null
         var identicalToolStreak = 0
+        val recentBatchSignatures = ArrayDeque<List<Pair<String, String>>>()
         while (true) {
             val current = message
             var toolsExecuted = false
@@ -101,23 +93,50 @@ internal class AgentLoop(
             if (current != null && current.getTools().any { !it.isExecuted }) {
                 val pending = requestApprovals(current)
                 if (pending.isNotEmpty()) return finish(AgentFinishReason.AwaitingApproval(pending))
-                val batchSignature = current.getTools()
-                    .filter { !it.isExecuted && it.approvalState == ToolApprovalState.Auto }
-                    .map { it.toolName to it.input.trim() }
+                // 覆盖 Auto 与 AutoApproved，避免自动审批放行的工具绕过死循环熔断；用户手动 Approved 视为显式重试
+                val batchSignature = checkNotNull(message).getTools()
+                    .filter {
+                        !it.isExecuted &&
+                            (it.approvalState == ToolApprovalState.Auto || it.approvalState is ToolApprovalState.AutoApproved)
+                    }
+                    .map { it.toolName to canonicalizeToolInput(it.input) }
                 if (batchSignature.isNotEmpty() && batchSignature == lastToolSignature) {
                     identicalToolStreak++
                 } else {
                     lastToolSignature = batchSignature.takeIf { it.isNotEmpty() }
                     identicalToolStreak = if (batchSignature.isNotEmpty()) 1 else 0
                 }
+                if (batchSignature.isNotEmpty()) {
+                    recentBatchSignatures.addLast(batchSignature)
+                    while (recentBatchSignatures.size > PING_PONG_ABORT_WINDOW) {
+                        recentBatchSignatures.removeFirst()
+                    }
+                } else {
+                    recentBatchSignatures.clear()
+                }
+                val isPingPongAbort = isAlternatingLoop(recentBatchSignatures, PING_PONG_ABORT_WINDOW)
+                val isPingPongWarn = !isPingPongAbort && isAlternatingLoop(recentBatchSignatures, PING_PONG_WARN_WINDOW)
+
+                if (identicalToolStreak >= LOOP_ABORT_STREAK || isPingPongAbort) {
+                    val abortReason = if (isPingPongAbort) {
+                        "Stopped automatically after repeating an alternating tool call loop to prevent wasting tokens."
+                    } else {
+                        "Stopped automatically after repeating the exact same tool call(s) $identicalToolStreak times in a row to prevent wasting tokens."
+                    }
+                    // 熔断前不实际执行重复工具，但必须为未闭合的 tool_call 填回错误结果，保证消息历史协议合法
+                    abortPendingTools(abortReason)
+                    update(checkNotNull(message).let { it.copy(parts = it.parts + UIMessagePart.Notice(title = "Loop Guard", text = abortReason)) })
+                    return finish(AgentFinishReason.StepLimitReached)
+                }
+
                 executeTools()
                 toolsExecuted = true
-                if (identicalToolStreak >= LOOP_ABORT_STREAK) {
-                    val abortNotice = "Stopped automatically after repeating the exact same tool call(s) $identicalToolStreak times in a row to prevent wasting tokens."
-                    update(checkNotNull(message).let { it.copy(parts = it.parts + UIMessagePart.Notice(title = "Loop Guard", text = abortNotice)) })
-                    return finish(AgentFinishReason.StepLimitReached)
-                } else if (identicalToolStreak >= LOOP_WARN_STREAK) {
-                    val warnNotice = "You repeated the exact same tool call(s) with identical arguments. Do NOT repeat them again — change your arguments, choose a different tool, or report the result to the user."
+                if (identicalToolStreak >= LOOP_WARN_STREAK || isPingPongWarn) {
+                    val warnNotice = if (isPingPongWarn) {
+                        "You are alternating between the exact same tool calls without progress. Break the loop — try a different approach or report the result to the user."
+                    } else {
+                        "You repeated the exact same tool call(s) with identical arguments. Do NOT repeat them again — change your arguments, choose a different tool, or report the result to the user."
+                    }
                     update(checkNotNull(message).let { it.copy(parts = it.parts + UIMessagePart.Notice(title = "Loop Guard", text = warnNotice)) })
                 }
             } else if (current != null && steps > 0) {
@@ -510,11 +529,14 @@ internal class AgentLoop(
         return delta to requestTime
     }
 
-    // 同批全为无副作用只读工具且自动放行时并发执行以缩短多工具延迟；其余严格串行保安全与顺序。
+    // 同批工具全部声明为无副作用只读且均已放行时并发执行以缩短多工具延迟；其余严格串行保安全与顺序。
     private suspend fun executeTools() {
         val tools = checkNotNull(message).getTools().filter { !it.isExecuted }
         val canParallelize = tools.size >= 2 && tools.all { tool ->
-            tool.approvalState == ToolApprovalState.Auto && tool.toolName in PARALLEL_SAFE_READ_ONLY_TOOLS
+            (tool.approvalState == ToolApprovalState.Auto ||
+                tool.approvalState == ToolApprovalState.Approved ||
+                tool.approvalState is ToolApprovalState.AutoApproved) &&
+                findTool(tool.toolName)?.readOnly == true
         }
         if (canParallelize) {
             val start = Clock.System.now()
@@ -543,6 +565,20 @@ internal class AgentLoop(
             updateTool(tool.toolCallId) {
                 it.copy(output = output, finishedAt = if (runs) Clock.System.now() else it.finishedAt)
             }
+        }
+    }
+
+    private suspend fun abortPendingTools(reason: String) {
+        val pendingTools = checkNotNull(message).getTools().filter { !it.isExecuted }
+        for (tool in pendingTools) {
+            val output = when (val state = tool.approvalState) {
+                is ToolApprovalState.Denied -> errorOutput(
+                    "Tool execution denied by user. Reason: ${state.reason.ifBlank { "No reason provided" }}"
+                )
+                is ToolApprovalState.Answered -> listOf(UIMessagePart.Text(state.answer))
+                else -> errorOutput(reason)
+            }
+            updateTool(tool.toolCallId) { it.copy(output = output) }
         }
     }
 
@@ -607,6 +643,34 @@ private fun UIMessagePart?.isModelsTurn() =
 
 private fun errorOutput(error: String): List<UIMessagePart> =
     listOf(UIMessagePart.Text(buildJsonObject { put("error", error) }.toString()))
+
+private fun canonicalizeToolInput(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return "{}"
+    return runCatching {
+        canonicalizeJsonElement(json.parseToJsonElement(trimmed)).toString()
+    }.getOrDefault(trimmed)
+}
+
+private fun canonicalizeJsonElement(element: JsonElement): JsonElement = when (element) {
+    is JsonObject -> JsonObject(
+        element.entries.sortedBy { it.key }.associate { (k, v) -> k to canonicalizeJsonElement(v) }
+    )
+    is JsonArray -> JsonArray(element.map(::canonicalizeJsonElement))
+    else -> element
+}
+
+private fun isAlternatingLoop(
+    history: ArrayDeque<List<Pair<String, String>>>,
+    window: Int,
+): Boolean {
+    if (history.size < window) return false
+    val tail = history.toList().takeLast(window)
+    val a = tail[0]
+    val b = tail[1]
+    if (a == b) return false
+    return tail.indices.all { idx -> tail[idx] == if (idx % 2 == 0) a else b }
+}
 
 // 判断是否为真正携带模型生成内容的 chunk（跳过空元数据/start/finish，精准切分 TTFT 与纯吐字耗时）
 private fun StreamChunk.isContentToken(): Boolean = when (this) {

@@ -792,6 +792,94 @@ class AgentLoopTest {
         assertEquals(2, provider.requests.size)
         assertEquals(AgentFinishReason.Completed, events.finished().reason)
     }
+
+    @Test
+    fun `readOnly tools in the same batch execute concurrently`() = runTest {
+        val firstEntered = CompletableDeferred<Unit>()
+        val secondEntered = CompletableDeferred<Unit>()
+        val tools = listOf(
+            tool("read_a", readOnly = true) {
+                firstEntered.complete(Unit)
+                secondEntered.await()
+                listOf(UIMessagePart.Text("a"))
+            },
+            tool("read_b", readOnly = true) {
+                secondEntered.complete(Unit)
+                firstEntered.await()
+                listOf(UIMessagePart.Text("b"))
+            },
+        )
+        provider.stream {
+            toolCall("call-1", "read_a")
+            toolCall("call-2", "read_b")
+            finish()
+        }
+        provider.stream {
+            text("done")
+            finish()
+        }
+
+        val finished = runToEnd(request(tools = tools)).finished()
+
+        assertEquals(AgentFinishReason.Completed, finished.reason)
+        assertEquals("a", finished.message.tool("call-1").outputText())
+        assertEquals("b", finished.message.tool("call-2").outputText())
+    }
+
+    @Test
+    fun `loop guard catches repeated AutoApproved calls and aborts before running the 4th time`() = runTest {
+        var executions = 0
+        val tools = listOf(
+            tool("shell", needsApproval = true) {
+                executions++
+                ok()
+            }
+        )
+        repeat(4) { i ->
+            // 故意打乱 JSON 键序和空格，验证规范化签名同样能识别重复调用
+            val args = if (i % 2 == 0) """{"a": 1, "b": 2}""" else """{"b":2,"a":1}"""
+            provider.stream {
+                toolCall("call-$i", "shell", args)
+                finish()
+            }
+        }
+
+        val reviewing = object : AgentHooks by hooks {
+            override suspend fun reviewApprovals(
+                message: UIMessage,
+                calls: List<UIMessagePart.Tool>,
+            ): Map<String, ApprovalReview> =
+                calls.associate { it.toolCallId to ApprovalReview(approved = true, reason = "safe") }
+        }
+        val finished = runToEnd(request(tools = tools), reviewing).finished()
+
+        assertEquals(AgentFinishReason.StepLimitReached, finished.reason)
+        assertEquals(3, executions)
+        assertTrue(finished.message.tool("call-3").isExecuted)
+        assertTrue(finished.message.tool("call-3").outputText().contains("Stopped automatically"))
+    }
+
+    @Test
+    fun `loop guard aborts alternating A-B-A-B tool loops before running the 6th call`() = runTest {
+        var executions = 0
+        val tools = listOf(
+            tool("tool_a") { executions++; ok() },
+            tool("tool_b") { executions++; ok() },
+        )
+        repeat(6) { i ->
+            val name = if (i % 2 == 0) "tool_a" else "tool_b"
+            provider.stream {
+                toolCall("call-$i", name, """{"k":"v"}""")
+                finish()
+            }
+        }
+
+        val finished = runToEnd(request(tools = tools)).finished()
+
+        assertEquals(AgentFinishReason.StepLimitReached, finished.reason)
+        assertEquals(5, executions)
+        assertTrue(finished.message.tool("call-5").isExecuted)
+    }
 }
 
 /** 按调用顺序依次返回预设的响应，并记录每次请求 */
@@ -908,8 +996,15 @@ private suspend fun FlowCollector<StreamChunk>.finish() {
 private fun tool(
     name: String,
     needsApproval: Boolean = false,
+    readOnly: Boolean = false,
     execute: suspend (JsonElement) -> List<UIMessagePart> = { ok() },
-) = Tool(name = name, description = name, needsApproval = { needsApproval }, execute = execute)
+) = Tool(
+    name = name,
+    description = name,
+    needsApproval = { needsApproval },
+    readOnly = readOnly,
+    execute = execute,
+)
 
 private fun ok() = listOf(UIMessagePart.Text("ok"))
 

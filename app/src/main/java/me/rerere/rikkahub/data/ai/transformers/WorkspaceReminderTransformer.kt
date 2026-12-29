@@ -20,6 +20,7 @@ import me.rerere.workspace.WorkspaceShellStatus
 import java.io.ByteArrayOutputStream
 import java.nio.file.Paths
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.uuid.Uuid
 
 /**
  * Workspace 系统提示注入转换器
@@ -87,6 +88,15 @@ class WorkspaceReminderTransformer(
         } else {
             ctx.assistant.workspaceId?.toString()
         }
+        val turnFreezeKey = ctx.conversationId?.let { convId ->
+            val wsSig = workspaces.joinToString(",") { "${it.id}:${it.cwd.orEmpty()}:${it.entity.updatedAt}" }
+            "$convId|${ctx.isWorkspaceChat}|${ctx.workspacePreset.orEmpty()}|$primaryId|$wsSig"
+        }
+        if (turnFreezeKey != null) {
+            frozenTurnPrompts[turnFreezeKey]?.let { frozen ->
+                return messages.withPrompt(frozen)
+            }
+        }
         // 远程工作区首次探测要等连接, 并行进行
         val prompts = coroutineScope {
             workspaces.map { workspace ->
@@ -103,7 +113,14 @@ class WorkspaceReminderTransformer(
             addAll(overview)
             addAll(prompts)
         }
-        return messages.withPrompt(sections.joinToString("\n\n"))
+        val combinedPrompt = sections.joinToString("\n\n")
+        if (turnFreezeKey != null) {
+            if (frozenTurnPrompts.size >= MAX_FROZEN_TURN_PROMPTS) {
+                frozenTurnPrompts.clear()
+            }
+            frozenTurnPrompts[turnFreezeKey] = combinedPrompt
+        }
+        return messages.withPrompt(combinedPrompt)
     }
 
     private suspend fun buildPrompt(workspace: BoundWorkspace, name: String, primary: Boolean): String {
@@ -231,11 +248,20 @@ class WorkspaceReminderTransformer(
             null
         }
 
-    private companion object {
-        const val MAX_AGENTS_BYTES = 64L * 1024
-        const val MAX_OS_RELEASE_BYTES = 16L * 1024
-        const val LOCAL_ENV_CACHE_TTL_MS = 15_000L
-        val OS_RELEASE_PATHS = listOf("/etc/os-release", "/usr/lib/os-release")
+    companion object {
+        private const val MAX_AGENTS_BYTES = 64L * 1024
+        private const val MAX_OS_RELEASE_BYTES = 16L * 1024
+        private const val LOCAL_ENV_CACHE_TTL_MS = 15_000L
+        private const val MAX_FROZEN_TURN_PROMPTS = 64
+        private val OS_RELEASE_PATHS = listOf("/etc/os-release", "/usr/lib/os-release")
+        // 同轮多步工具调用期间冻结工作区系统提示词，避免 15s 缓存过期中途重拼打碎 Prompt Caching 前缀
+        private val frozenTurnPrompts = ConcurrentHashMap<String, String>()
+
+        /** 在新一轮对话开始或中途压缩完成后清除冻结的工作区提示词，确保新轮次读到最新 AGENTS.md 与状态 */
+        fun clearFrozenPrompt(conversationId: Uuid?) {
+            val prefix = "${conversationId ?: return}|"
+            frozenTurnPrompts.keys.removeIf { it.startsWith(prefix) }
+        }
     }
 }
 

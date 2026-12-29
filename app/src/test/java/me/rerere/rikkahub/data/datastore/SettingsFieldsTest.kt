@@ -81,7 +81,7 @@ class SettingsFieldsTest {
         assertEquals(null, settings.memoryModelId)
         assertEquals(true, settings.dynamicColor)
         assertEquals(8080, settings.webServerPort)
-        assertEquals(true, settings.enableToolAutoApproval)
+        assertEquals(false, settings.enableToolAutoApproval)
     }
 
     @Test
@@ -133,7 +133,7 @@ private val SAMPLE = Settings(
     workspaceModelId = id(36),
     workspaceModelReasoningLevel = ReasoningLevel.MEDIUM,
     enableAutoTitle = false,
-    enableToolAutoApproval = false,
+    enableToolAutoApproval = true,
     titlePrompt = "title",
     translateModeId = id(4),
     translatePrompt = "translate",
