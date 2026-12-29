@@ -42,6 +42,7 @@ fun buildMemoryGraphTools(
 ): List<Tool> = listOf(
     Tool(
         name = MemoryGraphToolNames.RECALL_RELATIONS,
+        readOnly = true,
         description = """
             Query the temporal relationship graph for characters, factions, locations, items, vows, events, or concepts.
             - mode="network" (default): 1-3 hop active relation chains (current facts only).

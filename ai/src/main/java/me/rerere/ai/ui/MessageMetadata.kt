@@ -34,7 +34,8 @@ data class ClaudeReasoningMetadata(
 ) : PartMetadata
 
 /**
- * OpenAI Responses API reasoning item 的元数据, 回传时需要携带 id 和 encrypted_content
+ * OpenAI Responses API reasoning item 的元数据, 回传时需要携带 id 和 encrypted_content；
+ * [scope] 记录生成时的 endpoint 与模型，切换提供商/模型时跳过不透明密文避免 400
  */
 @Serializable
 data class OpenAIReasoningMetadata(
@@ -42,6 +43,8 @@ data class OpenAIReasoningMetadata(
     val reasoningId: String? = null,
     @SerialName("encrypted_content")
     val encryptedContent: String? = null,
+    @SerialName("reasoning_scope")
+    val scope: String? = null,
 ) : PartMetadata
 
 /**
@@ -118,6 +121,12 @@ data class GoogleInteractionsMetadata(
 @Serializable
 data class DiffMetadata(
     val diff: String? = null,
+) : PartMetadata
+
+/** read_document 输出部件的元数据，入参里只有文件 ID，用来在 UI 上显示文件名，不会发送给 API */
+@Serializable
+data class DocumentMetadata(
+    val documentName: String? = null,
 ) : PartMetadata
 
 /**

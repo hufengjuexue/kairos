@@ -578,6 +578,49 @@ class ResponseApiRequestMessageTest {
     }
 
     @Test
+    fun `responses reasoning blocks from a different provider or model scope are skipped`() {
+        val messages = listOf(
+            UIMessage.user("question"),
+            UIMessage(
+                role = MessageRole.ASSISTANT,
+                parts = listOf(
+                    UIMessagePart.Reasoning(
+                        reasoning = "foreign summary",
+                        metadata = OpenAIReasoningMetadata(
+                            reasoningId = "rs_foreign",
+                            encryptedContent = "enc_foreign",
+                            scope = "https://other.example/v1/responses|other-model",
+                        ).toMetadata(),
+                    ),
+                    UIMessagePart.Reasoning(
+                        reasoning = "matching summary",
+                        metadata = OpenAIReasoningMetadata(
+                            reasoningId = "rs_match",
+                            encryptedContent = "enc_match",
+                            scope = "https://api.openai.com/v1/responses|gpt-5",
+                        ).toMetadata(),
+                    ),
+                    UIMessagePart.Reasoning(
+                        reasoning = "legacy untagged",
+                        metadata = OpenAIReasoningMetadata(
+                            reasoningId = "rs_legacy",
+                            encryptedContent = "enc_legacy",
+                        ).toMetadata(),
+                    ),
+                    UIMessagePart.Text("answer"),
+                ),
+            ),
+        )
+
+        val items = api.buildMessages(messages, reasoningScope = "https://api.openai.com/v1/responses|gpt-5")
+        val reasoningIds = items
+            .map { it.jsonObject }
+            .filter { it["type"]?.jsonPrimitive?.content == "reasoning" }
+            .map { it["id"]?.jsonPrimitive?.content }
+        assertEquals(listOf("rs_match", "rs_legacy"), reasoningIds)
+    }
+
+    @Test
     fun `mid-conversation multi-part system message should serialize text as input_text`() {
         val messages = listOf(
             UIMessage.system("Primary system prompt"),

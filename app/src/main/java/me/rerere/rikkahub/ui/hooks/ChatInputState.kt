@@ -6,6 +6,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.ChatDraft
 import kotlin.uuid.Uuid
@@ -14,6 +15,13 @@ class ChatInputState {
     val textContent = TextFieldState()
     var messageContent by mutableStateOf(listOf<UIMessagePart>())
     var editingMessage by mutableStateOf<Uuid?>(null)
+
+    /** 要引用回复的文字，显示在输入框上方；[getContents] 时作为 Markdown 引用块拼在正文前面 */
+    var quote by mutableStateOf<String?>(null)
+        private set
+
+    /** 聊天页输入框的焦点 */
+    val focusRequester = FocusRequester()
 
     /** 编辑中的消息允许改思考内容时不为 null，见 [setContents] */
     var editingReasoning by mutableStateOf<TextFieldState?>(null)
@@ -28,6 +36,7 @@ class ChatInputState {
         val hadEditing = isEditing()
         val restoreText = stashedDraftText
         val restoreParts = stashedDraftParts
+        quote = null
         editingMessage = null
         editingReasoning = null
         editingParts = null
@@ -44,6 +53,14 @@ class ChatInputState {
     }
 
     fun isEditing() = editingMessage != null
+
+    fun quoteText(text: String) {
+        quote = text.trim().ifEmpty { null }
+    }
+
+    fun clearQuote() {
+        quote = null
+    }
 
     /** 开始编辑历史消息：若当前不在编辑态且输入框有未发送草稿，先暂存草稿再载入目标消息 */
     fun beginEditing(messageId: Uuid, contents: List<UIMessagePart>) {
@@ -83,11 +100,13 @@ class ChatInputState {
         editingMessageId = editingMessage,
         editingParts = editingParts.takeIf { editingMessage != null },
         editingReasoning = editingReasoning?.text?.toString(),
+        quote = quote,
     )
 
     fun restoreDraft(draft: ChatDraft) {
         textContent.setTextAndPlaceCursorAtEnd(draft.text)
         messageContent = draft.parts
+        quote = draft.quote
         editingMessage = draft.editingMessageId
         editingParts = draft.editingParts
         editingAttachmentUrls = draft.editingParts.orEmpty().mapNotNull { it.attachmentUrlOrNull() }.toSet()
@@ -117,6 +136,7 @@ class ChatInputState {
             ""
         }
         textContent.setTextAndPlaceCursorAtEnd(text)
+        quote = null
         val reasoning = contents.editableReasoningOrNull()
         editingReasoning = reasoning?.let { TextFieldState(it.reasoning) }
         messageContent =
@@ -126,7 +146,9 @@ class ChatInputState {
     }
 
     fun getContents(): List<UIMessagePart> {
-        val text = textContent.text.toString()
+        // 只有引用、没写别的内容不算一条消息
+        val quoteBlock = quote?.takeUnless { isEmpty() }?.toMarkdownQuote()
+        val text = listOfNotNull(quoteBlock, textContent.text.toString().ifBlank { null }).joinToString("\n\n")
         if (isEditing()) {
             val originalParts = editingParts
             if (originalParts != null) {
@@ -231,6 +253,9 @@ class ChatInputState {
         val reasoning = filterIsInstance<UIMessagePart.Reasoning>().singleOrNull() ?: return null
         return reasoning.takeIf { it.metadata.isNullOrEmpty() }
     }
+
+    private fun String.toMarkdownQuote(): String =
+        lines().joinToString("\n") { if (it.isBlank()) ">" else "> $it" }
 
     private fun UIMessagePart.attachmentUrlOrNull(): String? {
         return when (this) {

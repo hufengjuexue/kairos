@@ -2,6 +2,8 @@ package me.rerere.ai.provider.providers.openai
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.StreamChunkHandler
@@ -128,5 +130,38 @@ class ChatCompletionsStreamDecoderNullTest {
             "Reply",
             chunks.filterIsInstance<StreamChunk.TextDelta>().joinToString("") { it.text },
         )
+    }
+
+    @Test
+    fun `done without a finish reason is a normal end but a closed connection is not`() {
+        val line =
+            SseEvent(data = """{"id":"r1","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}""")
+
+        val done = ChatCompletionsStreamDecoder().run {
+            accept(line)
+            accept(SseEvent(data = "[DONE]")).chunks
+        }
+        val closed = ChatCompletionsStreamDecoder().run {
+            accept(line)
+            onClosed()
+        }
+
+        assertEquals("stop", (done.last() as StreamChunk.Finish).finishReason)
+        assertEquals(null, (closed.last() as StreamChunk.Finish).finishReason)
+    }
+
+    @Test
+    fun `reasoning_details ignores null overwriting accumulated text`() {
+        val decoder = ChatCompletionsStreamDecoder()
+        val lines = listOf(
+            """{"id":"r7","choices":[{"index":0,"delta":{"reasoning_details":[{"index":0,"type":"reasoning.text","text":"Step 1"}]}}]}""",
+            """{"id":"r7","choices":[{"index":0,"delta":{"reasoning_details":[{"index":0,"type":"reasoning.text","text":null,"signature":"sig-1"}]}}]}""",
+        )
+
+        val chunks = lines.flatMap { decoder.accept(SseEvent(data = it)).chunks } + decoder.onClosed()
+        val lastReasoning = chunks.filterIsInstance<StreamChunk.ReasoningDelta>().last()
+        val detail = lastReasoning.metadata!!["openrouter_reasoning_details"]!!.jsonArray.single().jsonObject
+        assertEquals("Step 1", detail["text"]!!.jsonPrimitive.content)
+        assertEquals("sig-1", detail["signature"]!!.jsonPrimitive.content)
     }
 }

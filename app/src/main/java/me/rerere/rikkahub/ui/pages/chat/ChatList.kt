@@ -100,6 +100,7 @@ fun ChatList(
     onContinue: ((UIMessage) -> Unit)? = null,
     onEdit: (UIMessage) -> Unit = {},
     onForkMessage: (UIMessage) -> Unit = {},
+    onQuote: (String) -> Unit = {},
     onDelete: (UIMessage) -> Unit = {},
     onUpdateMessage: (MessageNode) -> Unit = {},
     onClickSuggestion: (String) -> Unit = {},
@@ -165,6 +166,7 @@ fun ChatList(
                 onContinue = onContinue,
                 onEdit = onEdit,
                 onForkMessage = onForkMessage,
+                onQuote = onQuote,
                 onDelete = onDelete,
                 onUpdateMessage = onUpdateMessage,
                 onClickSuggestion = onClickSuggestion,
@@ -241,6 +243,7 @@ private fun ChatListNormal(
     onContinue: ((UIMessage) -> Unit)?,
     onEdit: (UIMessage) -> Unit,
     onForkMessage: (UIMessage) -> Unit,
+    onQuote: (String) -> Unit,
     onDelete: (UIMessage) -> Unit,
     onUpdateMessage: (MessageNode) -> Unit,
     onClickSuggestion: (String) -> Unit,
@@ -429,6 +432,8 @@ private fun ChatListNormal(
                             onToolApproval = onToolApproval,
                             onToolAnswer = onToolAnswer,
                             conversationUsage = conversationUsage,
+                            onQuote = onQuote,
+                            firstMessage = index == 0,
                             lastMessage = index == lastMessageIndex,
                         )
                     }

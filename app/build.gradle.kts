@@ -26,8 +26,8 @@ android {
         applicationId = "me.kairos.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 236
-        versionName = "2.4.1"
+        versionCode = 237
+        versionName = "2.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -324,7 +324,7 @@ dependencies {
     implementation(libs.bettertext.highlight)
 
     // mcp
-    implementation(libs.modelcontextprotocol.kotlin.sdk)
+    implementation(libs.mcp4k)
 
     // jmDNS (mDNS/Bonjour for .local hostname)
     implementation(libs.jmdns)

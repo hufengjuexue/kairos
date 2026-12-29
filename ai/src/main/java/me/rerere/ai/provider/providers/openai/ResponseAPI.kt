@@ -60,15 +60,14 @@ import me.rerere.ai.util.mergeCustomBody
 import me.rerere.ai.util.mergeCustomHeaders
 import me.rerere.ai.util.sseFailure
 import me.rerere.ai.util.toHttpException
+import me.rerere.ai.util.toJsonRequestBody
 import me.rerere.common.http.await
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.common.http.jsonPrimitiveOrNull
 import me.rerere.common.http.sse.newEventSource
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
@@ -115,21 +114,26 @@ class ResponseAPI(
         },
     )
 
+    internal fun reasoningScope(endpoint: ResponsesEndpoint, modelId: String): String =
+        "${endpoint.url}|$modelId"
+
     internal suspend fun generateText(
         endpoint: ResponsesEndpoint,
         messages: List<UIMessage>,
         params: TextGenerationParams
     ): TextGenerationResult = withContext(Dispatchers.IO) {
+        val scope = reasoningScope(endpoint, params.model.modelId)
         val requestBody = buildRequestBody(
             capabilities = endpoint.capabilities,
             messages = messages,
             params = params,
             stream = false,
+            reasoningScope = scope,
         )
         val request = Request.Builder()
             .url(endpoint.url)
             .apply { endpoint.configureRequest(this) }
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
+            .post(requestBody.toJsonRequestBody())
             .addHeader("Content-Type", "application/json")
             .build()
 
@@ -145,7 +149,7 @@ class ResponseAPI(
             val bodyStr = response.body.string()
             logResponseContent(TAG) { "generateText: $bodyStr" }
             val bodyJson = json.parseToJsonElement(bodyStr).jsonObject
-            parseResponseOutput(bodyJson)
+            parseResponseOutput(bodyJson, reasoningScope = scope)
         }
     }
 
@@ -154,21 +158,23 @@ class ResponseAPI(
         messages: List<UIMessage>,
         params: TextGenerationParams
     ): Flow<StreamChunk> = callbackFlow {
+        val scope = reasoningScope(endpoint, params.model.modelId)
         val requestBody = buildRequestBody(
             capabilities = endpoint.capabilities,
             messages = messages,
             params = params,
             stream = true,
+            reasoningScope = scope,
         )
         val request = Request.Builder()
             .url(endpoint.url)
             .apply { endpoint.configureRequest(this) }
-            .post(json.encodeToString(requestBody).toRequestBody("application/json".toMediaType()))
+            .post(requestBody.toJsonRequestBody())
             .build()
 
         logRequestBody(TAG, "streamText") { json.encodeToString(requestBody) }
 
-        val decoder = ResponseApiStreamDecoder()
+        val decoder = ResponseApiStreamDecoder(reasoningScope = scope)
 
         fun sendChunks(chunks: Iterable<StreamChunk>) {
             chunks.forEach { chunk ->
@@ -223,7 +229,8 @@ class ResponseAPI(
         capabilities: ResponseProviderCapabilities,
         messages: List<UIMessage>,
         params: TextGenerationParams,
-        stream: Boolean
+        stream: Boolean,
+        reasoningScope: String? = null,
     ): JsonObject {
         return buildJsonObject {
             put("model", params.model.modelId)
@@ -244,15 +251,24 @@ class ResponseAPI(
             val systemRole = capabilities.systemMessageRole
             if (systemPrompt != null && systemRole == null) put("instructions", systemPrompt)
 
+            val functionTools = buildFunctionTools(params)
+
             // messages
             putJsonArray("input") {
+                if (functionTools.isNotEmpty() && capabilities.functionToolsInInput) {
+                    add(buildJsonObject {
+                        put("type", "additional_tools")
+                        put("role", "developer")
+                        put("tools", functionTools)
+                    })
+                }
                 if (!systemPrompt.isNullOrEmpty() && systemRole != null) {
                     add(buildJsonObject {
                         put("role", systemRole)
                         put("content", systemPrompt)
                     })
                 }
-                buildMessages(messages).forEach { add(it) }
+                buildMessages(messages, reasoningScope).forEach { add(it) }
             }
 
             // reasoning
@@ -279,53 +295,51 @@ class ResponseAPI(
             // tools
             // Response API 的 tools 是扁平数组, 函数工具和内置工具可以共存, 必须写在同一个 key 下,
             // 否则后写入的会覆盖前者
-            val useFunctionTools =
-                params.model.abilities.contains(ModelAbility.TOOL) && params.tools.isNotEmpty()
-            if (useFunctionTools || params.model.tools.isNotEmpty()) {
-                putJsonArray("tools") {
-                    if (useFunctionTools) {
-                        params.tools.forEach { tool ->
+            val topLevelTools = buildJsonArray {
+                if (!capabilities.functionToolsInInput) functionTools.forEach { add(it) }
+                // built-in tools
+                params.model.tools.forEach { builtInTool ->
+                    when (builtInTool) {
+                        BuiltInTools.Search -> {
                             add(buildJsonObject {
-                                put("type", "function")
-                                put("name", tool.name)
-                                put("description", tool.description)
-                                put(
-                                    "parameters",
-                                    json.encodeToJsonElement(
-                                        tool.parameters()
-                                    )
-                                )
-                                // Response API 不传 strict 时默认按严格模式处理, 会把 schema 里的可选字段全部变成必填,
-                                // 模型只能给本应省略的字段硬填默认值 (0 / "" / []), 导致工具参数校验失败
-                                put("strict", false)
+                                put("type", "web_search")
                             })
                         }
-                    }
-                    // built-in tools
-                    params.model.tools.forEach { builtInTool ->
-                        when (builtInTool) {
-                            BuiltInTools.Search -> {
-                                add(buildJsonObject {
-                                    put("type", "web_search")
-                                })
-                            }
 
-                            BuiltInTools.UrlContext -> {} // not supported
+                        BuiltInTools.UrlContext -> {} // not supported
 
-                            BuiltInTools.ImageGeneration -> {
-                                add(buildJsonObject {
-                                    put("type", "image_generation")
-                                    put("model", "gpt-image-2.5-sunburst")
-                                })
-                            }
+                        BuiltInTools.ImageGeneration -> if (capabilities.supportsImageGenerationTool) {
+                            add(buildJsonObject {
+                                put("type", "image_generation")
+                                put("model", "gpt-image-2.5-sunburst")
+                            })
                         }
                     }
                 }
             }
+            if (topLevelTools.isNotEmpty()) put("tools", topLevelTools)
         }.mergeCustomBody(params.customBody)
     }
 
-    internal fun buildMessages(messages: List<UIMessage>) = buildJsonArray {
+    private fun buildFunctionTools(params: TextGenerationParams): JsonArray = buildJsonArray {
+        if (ModelAbility.TOOL !in params.model.abilities) return@buildJsonArray
+        params.tools.forEach { tool ->
+            add(buildJsonObject {
+                put("type", "function")
+                put("name", tool.name)
+                put("description", tool.description)
+                put("parameters", json.encodeToJsonElement(tool.parameters()))
+                // Response API 不传 strict 时默认按严格模式处理, 会把 schema 里的可选字段全部变成必填,
+                // 模型只能给本应省略的字段硬填默认值 (0 / "" / []), 导致工具参数校验失败
+                put("strict", false)
+            })
+        }
+    }
+
+    internal fun buildMessages(
+        messages: List<UIMessage>,
+        reasoningScope: String? = null,
+    ) = buildJsonArray {
         val firstSystemMessage = messages.firstOrNull { it.role == MessageRole.SYSTEM }
         messages
             .filter { message ->
@@ -333,20 +347,25 @@ class ResponseAPI(
                     return@filter message !== firstSystemMessage && message.isValidToUpload()
                 }
                 message.isValidToUpload() || message.parts.any { part ->
-                    part is UIMessagePart.Reasoning &&
-                        part.metadataAs<OpenAIReasoningMetadata>()?.encryptedContent != null
+                    if (part !is UIMessagePart.Reasoning) return@any false
+                    val meta = part.metadataAs<OpenAIReasoningMetadata>() ?: return@any false
+                    meta.encryptedContent != null &&
+                        (reasoningScope == null || meta.scope == null || meta.scope == reasoningScope)
                 }
             }
             .forEach { message ->
                 if (message.role == MessageRole.ASSISTANT) {
-                    addAssistantItems(message)
+                    addAssistantItems(message, reasoningScope)
                 } else {
                     addUserItems(message)
                 }
             }
     }
 
-    private fun JsonArrayBuilder.addAssistantItems(message: UIMessage) {
+    private fun JsonArrayBuilder.addAssistantItems(
+        message: UIMessage,
+        reasoningScope: String? = null,
+    ) {
         val groups = groupPartsByToolBoundary(message.parts)
         val contentBuffer = mutableListOf<UIMessagePart>()
 
@@ -358,6 +377,13 @@ class ResponseAPI(
                         when (part) {
                             is UIMessagePart.Reasoning -> {
                                 val reasoningMetadata = part.metadataAs<OpenAIReasoningMetadata>()
+                                // 跳过来自其他提供商/模型的 Responses 推理块（密文与 ID 对新服务端不透明，重放会触发 400）
+                                if (reasoningScope != null &&
+                                    reasoningMetadata?.scope != null &&
+                                    reasoningMetadata.scope != reasoningScope
+                                ) {
+                                    return@forEach
+                                }
                                 val reasoningId = reasoningMetadata?.reasoningId
                                 val encryptedContent = reasoningMetadata?.encryptedContent
                                 // 跳过来自其他协议、既无 reasoningId 也无 encryptedContent 的思考块，避免 Responses API 400
@@ -576,7 +602,10 @@ class ResponseAPI(
         })
     }
 
-    internal fun parseResponseOutput(jsonObject: JsonObject): TextGenerationResult {
+    internal fun parseResponseOutput(
+        jsonObject: JsonObject,
+        reasoningScope: String? = null,
+    ): TextGenerationResult {
         val outputs = jsonObject["output"]?.jsonArray ?: error("output not found")
         val parts = arrayListOf<UIMessagePart>()
 
@@ -588,6 +617,7 @@ class ResponseAPI(
                     val reasoningMetadata = OpenAIReasoningMetadata(
                         reasoningId = output["id"]?.jsonPrimitive?.contentOrNull,
                         encryptedContent = output["encrypted_content"]?.jsonPrimitive?.contentOrNull,
+                        scope = reasoningScope,
                     ).toMetadata()
                     val reasoningPartStart = parts.size
                     output["summary"]?.jsonArray.orEmpty().map { it.jsonObject }.forEach { part ->
@@ -778,6 +808,10 @@ internal data class ResponseProviderCapabilities(
     val supportsSamplingParams: Boolean = true,
     // 非推理模型也请求加密推理内容：不保存会话时，自带推理的模型要靠它接上多轮推理
     val alwaysIncludeEncryptedContent: Boolean = false,
+    // 函数工具放在 input 开头的 additional_tools 里，不放进顶层 tools
+    val functionToolsInInput: Boolean = false,
+    // 是否支持服务端的 image_generation 工具
+    val supportsImageGenerationTool: Boolean = true,
     // 推理档位对应的 reasoning.effort（参数依次是档位、模型 id），返回 null 时不带
     val reasoningEffort: (
         ReasoningLevel,

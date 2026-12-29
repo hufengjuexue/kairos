@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
 
@@ -21,6 +22,7 @@ class ConversationForkTest {
             messageNodes = listOf(message.toMessageNode()),
             config = ConversationConfig(chatModelId = Uuid.random(), reasoningLevel = ReasoningLevel.HIGH),
             workspaceCwd = "/workspace/project",
+            workspaceId = "00000000-0000-4000-8000-000000000001",
             folderId = Uuid.random(),
             isPinned = true,
         )
@@ -31,6 +33,7 @@ class ConversationForkTest {
         assertEquals(source.assistantId, fork.assistantId)
         assertEquals(source.config, fork.config)
         assertEquals(source.workspaceCwd, fork.workspaceCwd)
+        assertEquals(source.workspaceId, fork.workspaceId)
         assertEquals(source.folderId, fork.folderId)
         assertEquals("Source conversation(1)", fork.title)
         assertFalse(fork.isPinned)
@@ -91,6 +94,47 @@ class ConversationForkTest {
         assertEquals(remote, (parts[1] as UIMessagePart.Image).url)
         // 两个会话各删各的附件，工具结果里的文件也不能共用
         assertEquals("$nested.copy", ((parts[2] as UIMessagePart.Tool).output.single() as UIMessagePart.Image).url)
+    }
+
+    @Test
+    fun `fork from the last checkpoint drops only what was compressed before the message`() {
+        fun checkpoint(summary: String) = UIMessage.user(summary).copy(isContextCheckpoint = true)
+        val messages = listOf(
+            UIMessage.user("q1"),
+            checkpoint("s1"),
+            UIMessage.user("q2"),
+            checkpoint("s2"),
+            UIMessage.user("q3"),
+            UIMessage.user("q4"),
+        )
+        val source = Conversation.ofId(Uuid.random(), messages = messages.map { it.toMessageNode() })
+        fun forkTexts(index: Int, fromLastCheckpoint: Boolean) =
+            source.fork(messages[index].id, emptySet(), fromLastCheckpoint) { it }!!.currentMessages.map { it.toText() }
+
+        assertEquals(listOf("s2", "q3"), forkTexts(4, fromLastCheckpoint = true))
+        // 分支点之后的检查点不算
+        assertEquals(listOf("s1", "q2"), forkTexts(2, fromLastCheckpoint = true))
+        assertEquals(listOf("q1"), forkTexts(0, fromLastCheckpoint = true))
+        assertEquals(listOf("q1", "s1", "q2", "s2", "q3"), forkTexts(4, fromLastCheckpoint = false))
+    }
+
+    @Test
+    fun `forking from a checkpoint is offered only when it leaves something out`() {
+        val question = UIMessage.user("q1")
+        val checkpoint = UIMessage.user("s1").copy(isContextCheckpoint = true)
+        val later = UIMessage.user("q2")
+        val source = Conversation.ofId(
+            Uuid.random(),
+            messages = listOf(question, checkpoint, later).map { it.toMessageNode() },
+        )
+
+        assertTrue(source.canForkFromCheckpoint(later.id))
+        assertFalse(source.canForkFromCheckpoint(question.id))
+        assertFalse(source.canForkFromCheckpoint(Uuid.random()))
+        // 从检查点创建的分支已经没有更早的消息
+        assertFalse(
+            source.fork(later.id, emptySet(), fromLastCheckpoint = true) { it }!!.canForkFromCheckpoint(later.id)
+        )
     }
 
     @Test
