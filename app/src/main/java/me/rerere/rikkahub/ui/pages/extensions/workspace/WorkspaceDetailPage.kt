@@ -114,6 +114,7 @@ import me.rerere.hugeicons.stroke.FileEdit
 import me.rerere.hugeicons.stroke.FileExport
 import me.rerere.hugeicons.stroke.FileImport
 import me.rerere.hugeicons.stroke.FileView
+import me.rerere.hugeicons.stroke.FingerPrint
 import me.rerere.hugeicons.stroke.CloudServer
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.FolderAdd
@@ -121,6 +122,7 @@ import me.rerere.hugeicons.stroke.FolderOpen
 import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.PencilEdit01
 import me.rerere.hugeicons.stroke.Refresh01
+import me.rerere.hugeicons.stroke.Route01
 import me.rerere.hugeicons.stroke.Settings03
 import me.rerere.hugeicons.stroke.Share08
 import me.rerere.hugeicons.stroke.Sparkles
@@ -1638,6 +1640,52 @@ private fun ShellStatusBadge(status: String?) {
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             style = MaterialTheme.typography.labelLarge,
             maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun SshConnectionCard(
+    workspace: WorkspaceEntity,
+    onEdit: () -> Unit,
+) {
+    val settings = workspace.sshSettings()
+    CardGroup(title = { Text(stringResource(R.string.workspace_detail_ssh_connection)) }) {
+        item(
+            leadingContent = { CardGroupIcon(HugeIcons.CloudServer) },
+            headlineContent = { Text(stringResource(R.string.workspace_detail_ssh_address)) },
+            supportingContent = {
+                Text(settings?.let { "${it.username}@${it.host}:${it.port}" } ?: stringResource(R.string.workspace_detail_ssh_config_missing))
+            },
+        )
+        settings?.jumpHost?.let { jump ->
+            item(
+                leadingContent = { CardGroupIcon(HugeIcons.Route01) },
+                headlineContent = { Text(stringResource(R.string.workspace_ssh_editor_jump_host)) },
+                supportingContent = { Text("${jump.username}@${jump.host}:${jump.port}") },
+            )
+        }
+        item(
+            leadingContent = { CardGroupIcon(HugeIcons.Folder01) },
+            headlineContent = { Text(stringResource(R.string.workspace_detail_ssh_remote_dir)) },
+            supportingContent = { Text(settings?.remoteDir ?: "-") },
+        )
+        item(
+            leadingContent = { CardGroupIcon(HugeIcons.FingerPrint) },
+            headlineContent = { Text(stringResource(R.string.workspace_detail_ssh_host_key)) },
+            supportingContent = {
+                val hostKey = settings?.hostKey
+                Text(
+                    text = hostKey?.let { "${it.type}\n${it.fingerprint}" } ?: stringResource(R.string.workspace_detail_ssh_host_key_unconfirmed),
+                    fontFamily = if (hostKey != null) FontFamily.Monospace else null,
+                )
+            },
+        )
+        item(
+            onClick = onEdit,
+            leadingContent = { CardGroupIcon(HugeIcons.PencilEdit01) },
+            headlineContent = { Text(stringResource(R.string.workspace_detail_ssh_edit)) },
+            supportingContent = { Text(stringResource(R.string.workspace_detail_ssh_edit_desc)) },
         )
     }
 }
