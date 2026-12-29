@@ -473,6 +473,7 @@ class FilesManager(
         }
 
         var allDeletedFromDisk = true
+        val deletedEntries = mutableListOf<File>()
         entries.orEmpty().forEach { entry ->
             val relativePath = getRelativePathInFilesDir(entry) ?: buildRelativePath(folder, entry)
             val isProtected = relativePath in protectedRelativePaths ||
@@ -482,9 +483,11 @@ class FilesManager(
             }
             if (!runCatching { entry.deleteRecursively() }.getOrDefault(false)) {
                 allDeletedFromDisk = false
+            } else {
+                deletedEntries.add(entry)
             }
         }
-        documentReader.forget(entries.orEmpty().toList())
+        documentReader.forget(deletedEntries)
 
         if (allDeletedFromDisk && protectedRelativePaths.isEmpty()) {
             repository.deleteByFolder(folder)
@@ -508,13 +511,13 @@ class FilesManager(
         protectedRelativePaths: Set<String> = emptySet(),
     ): Boolean = withContext(Dispatchers.IO) {
         var allDeleted = true
-        repository.listByFolder(folder).first()
+        val expired = repository.listByFolder(folder).first()
             .filter { it.createdAt < cutoffMillis && it.relativePath !in protectedRelativePaths }
-            .forEach { entity ->
-                val file = getFile(entity)
-                val deletedFromDisk = !file.exists() || runCatching {
-                    file.deleteRecursively()
-                }.getOrDefault(false)
+        expired.forEach { entity ->
+            val file = getFile(entity)
+            val deletedFromDisk = !file.exists() || runCatching {
+                file.deleteRecursively()
+            }.getOrDefault(false)
 
             if (deletedFromDisk) {
                 if (repository.deleteById(entity.id) == 0) {

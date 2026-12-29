@@ -144,7 +144,6 @@ fun AssistantMemoryPage(id: String, initialTab: Int = 0) {
         initialPage = initialTab.coerceIn(0, MemoryTab.entries.lastIndex)
     ) { MemoryTab.entries.size }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val toaster = LocalToaster.current
     val snackbarHostState = remember { SnackbarHostState() }
     var showAddGraphDialog by remember { mutableStateOf(false) }

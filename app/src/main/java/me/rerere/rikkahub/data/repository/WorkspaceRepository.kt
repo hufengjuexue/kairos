@@ -208,7 +208,7 @@ class WorkspaceRepository(
     /** 确保存在至少一个默认工坊项目（供手动做梦等快捷直达入口调用） */
     suspend fun ensureDefaultWorkshop(): WorkspaceEntity = withContext(Dispatchers.IO) {
         dao.getById(WorkspaceDefaults.DEFAULT_WORKSHOP_ID)?.let { return@withContext it }
-        dao.getAll().firstOrNull { !it.isSsh() }?.let { return@withContext it }
+        dao.getAll().firstOrNull { it.capabilities().localFiles }?.let { return@withContext it }
         createDefaultWorkshopInternal()
     }
 
@@ -238,7 +238,7 @@ class WorkspaceRepository(
         )
         manager.ensureWorkspace(workspace.root)
         seedWorkspaceTemplates(workspace.root)
-        dao.upsert(workspace)
+        dao.insert(workspace)
         return workspace
     }
 
@@ -767,11 +767,11 @@ class WorkspaceRepository(
      */
     suspend fun delete(id: String, force: Boolean = false): Boolean {
         val workspace = dao.getById(id) ?: return false
-        // 删除工作区前先经 ChatService 停止并清理该工作区下的全部活跃会话（避免循环依赖，运行时按需解析），
-        // 防止后台生成中的会话在删库后重新 flush 复活。
         val chatService = GlobalContext.getOrNull()?.getOrNull<ChatService>()
-        if (chatService != null) {
-            chatService.deleteConversationsOfWorkspace(id)
+        // 非云沙箱或强制删除前先经 ChatService 停止并清理活跃会话，防止后台生成中的会话在删库后重新 flush 复活；
+        // 云沙箱非强制删除须先成功终止远端 sandbox，避免远端删除失败却提前清掉本地工作区对话。
+        if (!workspace.isSandbox() || force) {
+            chatService?.deleteConversationsOfWorkspace(id)
         }
         if (workspace.isSandbox()) {
             runInterruptible(Dispatchers.IO) {
@@ -780,6 +780,9 @@ class WorkspaceRepository(
                     config = { if (force) null else workspace.sandboxConnection() },
                     remove = { dao.deleteByIdBlocking(id) },
                 )
+            }
+            if (!force) {
+                chatService?.deleteConversationsOfWorkspace(id)
             }
         } else {
             dao.deleteById(id)
@@ -794,7 +797,7 @@ class WorkspaceRepository(
     }
 
     private suspend fun cleanupAssistantReferences(workspaceId: String) {
-        val id = Uuid.parse(workspaceId)
+        val id = Uuid.parseOrNull(workspaceId) ?: return
         settingsStore.update { settings ->
             settings.copy(assistants = settings.assistants.map { it.withoutWorkspace(id) })
         }

@@ -1,6 +1,5 @@
 package me.rerere.rikkahub.data.ai.transformers
 
-import android.content.Context
 import androidx.core.net.toFile
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
@@ -79,13 +78,5 @@ internal fun buildDocumentPrompt(
         appendLine("```")
         if (previewOnly) appendLine("[Preview only. Use $READ_DOCUMENT_TOOL with this id to read or search the rest.]")
         append("</UploadFile>")
-    }
-
-    private fun resolveDocumentFile(document: UIMessagePart.Document): File? {
-        val context = runCatching { get<Context>() }.getOrNull()
-        if (context != null) {
-            FileUtils.resolveLocalFile(context, document.url)?.let { return it }
-        }
-        return runCatching { document.url.toUri().toFile() }.getOrNull()
     }
 }

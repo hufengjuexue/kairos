@@ -42,8 +42,13 @@ val WorkspaceToolDefaultApprovals: Map<String, Boolean> = mapOf(
 /** 直接写文件的工具, 只在支持 [WorkspaceCapabilities.fileWriteTools] 的工作区提供 */
 val WorkspaceFileWriteToolNames: Set<String> = setOf("workspace_write_file", "workspace_edit_file")
 
-fun resolveWorkspaceToolApproval(name: String, overrides: Map<String, Boolean>): Boolean =
-    overrides[name] ?: WorkspaceToolDefaultApprovals[name] ?: false
+fun resolveWorkspaceToolApproval(
+    name: String,
+    overrides: Map<String, Boolean>,
+    isSsh: Boolean = false,
+): Boolean =
+    overrides[name]
+        ?: if (isSsh && name == "workspace_shell") true else WorkspaceToolDefaultApprovals[name] ?: false
 
 /** 有多个工作区时，工具多一个必填的 workspace 参数，由模型指明在哪个里执行 */
 fun createWorkspaceTools(
@@ -110,7 +115,11 @@ internal class WorkspaceTargets(val workspaces: List<BoundWorkspace>, val select
         extraCheck: (BoundWorkspace) -> Boolean = { false },
     ): Boolean {
         val workspace = runCatching { resolve(input) }.getOrNull() ?: return false
-        return resolveWorkspaceToolApproval(toolName, workspace.entity.toolApprovalOverrides()) || extraCheck(workspace)
+        return resolveWorkspaceToolApproval(
+            name = toolName,
+            overrides = workspace.entity.toolApprovalOverrides(),
+            isSsh = workspace.entity.isSsh(),
+        ) || extraCheck(workspace)
     }
 
     fun required(vararg names: String): List<String> =

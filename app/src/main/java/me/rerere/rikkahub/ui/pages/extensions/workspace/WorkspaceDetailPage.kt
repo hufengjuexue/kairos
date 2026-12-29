@@ -1667,7 +1667,7 @@ private fun WorkspaceToolApprovalCard(
     ) {
         tools.forEach { (toolName, label, icon) ->
             switchItem(
-                checked = resolveWorkspaceToolApproval(toolName, overrides),
+                checked = resolveWorkspaceToolApproval(toolName, overrides, isSsh = workspace?.isSsh() == true),
                 onCheckedChange = { onToolApprovalChange(toolName, it) },
                 enabled = workspace != null,
                 supportingContent = {

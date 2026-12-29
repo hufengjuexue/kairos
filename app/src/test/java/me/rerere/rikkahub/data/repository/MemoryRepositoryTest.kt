@@ -182,7 +182,7 @@ class MemoryRepositoryTest {
 
     @Test
     fun `import merges files by path and keeps the rest`() = runBlocking {
-        create("/profile.md", "old profile")
+        create("/core.md", "old core")
         create("/topics/food.md", "same")
         create("/topics/books.md", "only local")
         val unchangedBefore = repository.getFile(assistant, "/topics/food.md")
@@ -190,7 +190,7 @@ class MemoryRepositoryTest {
         val result = repository.importFiles(
             assistant,
             listOf(
-                MemoryFile("/profile.md", "new profile", updatedAt = 1000),
+                MemoryFile("/core.md", "new core", updatedAt = 1000),
                 MemoryFile("/topics/food.md", "same", updatedAt = 1000),
                 MemoryFile("people/mom.md", "added", updatedAt = 0),
                 MemoryFile("/topics/../escape.md", "bad path", updatedAt = 1000),
@@ -200,8 +200,8 @@ class MemoryRepositoryTest {
 
         assertEquals(MemoryImportResult(added = 1, updated = 1, unchanged = 1, skipped = 2), result)
         val files = repository.getFiles(assistant).associateBy { it.path }
-        assertEquals(setOf("/profile.md", "/topics/food.md", "/topics/books.md", "/people/mom.md"), files.keys)
-        assertEquals(MemoryFile("/profile.md", "new profile", 1000), files["/profile.md"])
+        assertEquals(setOf("/core.md", "/topics/food.md", "/topics/books.md", "/people/mom.md"), files.keys)
+        assertEquals(MemoryFile("/core.md", "new core", 1000), files["/core.md"])
         assertEquals(unchangedBefore, files["/topics/food.md"])
         assertEquals("only local", files["/topics/books.md"]?.content)
         // 没有有效时间的按导入时间算
