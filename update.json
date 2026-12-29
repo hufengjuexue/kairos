@@ -1,17 +1,17 @@
 {
-  "version": "2.4.0",
-  "versionCode": 235,
-  "publishedAt": "2026-12-26T08:12:00Z",
-  "changelog": "Kairos v2.4.0（记忆双保险撤销 × UI 与工坊边界精修）：\n\n1. 记忆 `.md` 文件删除双保险撤销：二次确认删除前自动写入 `RpSnapshotManager` 轻量快照（不覆盖「撤销上次做梦」槽位），删除后底部弹出「撤销」提示条可一键按原路径原内容写回。\n2. 重构角色记忆页「做梦」卡片布局：告别被右侧按钮挤成窄竖条的排版，改为全宽上下三层结构（标题 + 待整理轮数胶囊 + 三点菜单 / 全宽说明文字 / 单行舒展操作按钮行），运行态同步美化，首屏清爽可见更多记忆文件。\n3. 工坊与前台记忆技能物理隔离：工坊对话默认技能列表排除前台专属的 `current-conversation-memory`，避免模型误载后调用不存在的 `memory_*` / `graph_*` 工具报错。\n4. 修正误导文案与默认项：将「防空回复（消息内系统指令）」明确标示为「旧中转兼容 · 不建议开」并写清副作用；修复 `TransientContentPrune` 中不存在的假工具名 `read_history_message`，新建角色与工坊默认关闭并如实重写说明。\n5. 修复多处裸英文下拉枚举：玩家人设弹窗注入位置（`IN_PROMPT` 等）与角色（`SYSTEM / USER / ASSISTANT`）、助手提示词预设消息角色下拉框全面补齐中英文显示标签。",
+  "version": "2.5.0",
+  "versionCode": 237,
+  "publishedAt": "2026-12-29T18:40:00Z",
+  "changelog": "Kairos v2.5.0（同步 RikkaHub 3.5.0 底座 × 云沙箱与多工作区 × Agent 内核加固）：\n\n1. 聊天交互升级：支持划词引用回复、编辑消息自动暂存未发草稿、有上下文压缩检查点时支持「从最近检查点创建分支」（工坊对话分叉完整保留工作区上下文），并支持直接点击消息里的工作区文件链接打开文件；修复返回与抽屉展开时键盘残留。\n2. 多工作区与云沙箱（Room v38）：新增 E2B 兼容云沙箱工作区（状态/暂停/重置/端口链接），支持单个角色绑定主工作区 + 多个远程工作区；本地 PRoot 工坊与云沙箱保持默认免审批丝滑连跑，SSH 真实主机默认启用 shell 审批防误操作。\n3. 长文档按需读取与 MCP 换代：模型支持工具时超长附件改为附预览 + `read_document` 工具按需分段读/搜；MCP 底层升级至 `mcp4k 0.2.0`（支持 MCP 技能与新版详情页）；新增 AnySearch 搜索引擎、记忆 JSON 导入导出（兼容原版 `/profile.md` / `/preferences.md` 无重复合并至 `/core.md` / `/state.md`）、提供商分类筛选（已移除商业推广项）以及可选的 AI 工具自动审批（默认关闭）。\n4. Agent 内核与稳定性加固：Loop Guard 死循环熔断现覆盖自动审批调用、规范化 JSON 参数并拦截 `A->B->A->B` 交替循环（执行前即熔断并回填合法结果）；引入 `Tool.readOnly` 解耦无副作用只读工具并发；单轮冻结工作区系统提示词保护 Prompt Caching 前缀；收紧 RP 本地桥接与镜像同步仅限本地工坊；新增 Responses API 密文思考块跨渠道/跨模型作用域隔离与 `reasoning_details` 空值覆盖防护。\n5. 注意：ChatGPT 账号登录已随上游迁移至 SIWC，升级后旧版 Codex 凭据会自动清空，需重新登录一次。",
   "downloads": [
     {
-      "name": "kairos-2.4.0-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.4.0/kairos-2.4.0-arm64-v8a.apk",
+      "name": "kairos-2.5.0-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.5.0/kairos-2.5.0-arm64-v8a.apk",
       "size": "约 60 MB"
     },
     {
-      "name": "kairos-2.4.0-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.4.0/kairos-2.4.0-universal.apk",
+      "name": "kairos-2.5.0-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.5.0/kairos-2.5.0-universal.apk",
       "size": "约 63 MB"
     }
   ]
