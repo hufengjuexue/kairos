@@ -60,6 +60,7 @@ internal fun Conversation.fork(
         lorebookIds = lorebookIds,
         config = config,
         workspaceCwd = workspaceCwd,
+        workspaceId = workspaceId,
         folderId = folderId,
     )
 }
