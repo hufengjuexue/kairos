@@ -53,6 +53,7 @@ import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceManager
 import me.rerere.workspace.WorkspacePathExistsException
 import me.rerere.workspace.WorkspaceStorageArea
+import me.rerere.workspace.deleteRecursivelyNoFollow
 import me.rerere.workspace.sandbox.SandboxAddressException
 import me.rerere.workspace.sandbox.SandboxAuthException
 import me.rerere.workspace.sandbox.SandboxBusyException
@@ -898,7 +899,7 @@ class WorkspaceDetailVM(
                     return@launch
                 }
                 withContext(Dispatchers.IO) {
-                    wsManager.ownLinuxDir(workspace.root).deleteRecursively()
+                    wsManager.ownLinuxDir(workspace.root).deleteRecursivelyNoFollow()
                 }
                 repository.checkIntegrity()
                 loadWorkspace()
