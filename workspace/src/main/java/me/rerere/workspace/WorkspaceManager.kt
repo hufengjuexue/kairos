@@ -6,6 +6,7 @@ import java.io.OutputStream
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
+import java.nio.file.LinkOption
 
 class WorkspaceManager(
     private val baseDir: File,
@@ -116,7 +117,7 @@ class WorkspaceManager(
     /** 删除工作区独立 Rootfs 目录（用于一键清理被共享底座取代的旧空壳） */
     fun removeOwnRootfs(root: String): Boolean {
         val own = ownLinuxDir(root)
-        return if (own.exists()) own.deleteRecursively() else false
+        return if (Files.exists(own.toPath(), LinkOption.NOFOLLOW_LINKS)) own.deleteRecursivelyNoFollow() else false
     }
 
     fun tempDir(root: String): File = File(workspaceDir(root), TEMP_DIR)
@@ -125,7 +126,7 @@ class WorkspaceManager(
 
     fun rootfsShell(root: String): String = rootfsShell(linuxDir(root))
 
-    fun deleteWorkspace(root: String): Boolean = workspaceDir(root).deleteRecursively()
+    fun deleteWorkspace(root: String): Boolean = workspaceDir(root).deleteRecursivelyNoFollow()
 
     fun listFiles(
         root: String,
@@ -378,9 +379,12 @@ class WorkspaceManager(
     }
 
     fun cleanupAllTempDirs() {
-        sharedTempDir().let { if (it.exists()) it.deleteRecursively() }
-        File(sharedLinuxDir(), "tmp").let { if (it.exists()) it.deleteRecursively() }
-        File(sharedLinuxDir(), "var/tmp").let { if (it.exists()) it.deleteRecursively() }
+        deleteTempDir(sharedTempDir())
+        val sharedLinux = sharedLinuxDir()
+        deleteTempDir(File(sharedLinux, "tmp"))
+        if (!Files.isSymbolicLink(File(sharedLinux, "var").toPath())) {
+            deleteTempDir(File(sharedLinux, "var/tmp"))
+        }
 
         val roots = baseDir.listFiles()?.filter { it.isDirectory } ?: return
         for (dir in roots) {
@@ -388,12 +392,20 @@ class WorkspaceManager(
             if (root == SHARED_LINUX_DIR || root == SHARED_TEMP_DIR) continue
             if (!root.matches(ROOT_NAME_REGEX)) continue
             // PRoot temp files
-            tempDir(root).let { if (it.exists()) it.deleteRecursively() }
+            deleteTempDir(tempDir(root))
             // Rootfs /tmp and /var/tmp
             val ownLinux = ownLinuxDir(root)
-            File(ownLinux, "tmp").let { if (it.exists()) it.deleteRecursively() }
-            File(ownLinux, "var/tmp").let { if (it.exists()) it.deleteRecursively() }
+            deleteTempDir(File(ownLinux, "tmp"))
+            // /var 本身是软链时, var/tmp 会落到 Rootfs 之外
+            if (!Files.isSymbolicLink(File(ownLinux, "var").toPath())) {
+                deleteTempDir(File(ownLinux, "var/tmp"))
+            }
         }
+    }
+
+    /** 只清理真实目录: 临时目录本身是软链时 (如 /var/tmp -> /tmp) 保留链接, 不碰它指向的内容 */
+    private fun deleteTempDir(dir: File) {
+        if (Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) dir.deleteRecursivelyNoFollow()
     }
 
     companion object {
