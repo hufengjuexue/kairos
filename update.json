@@ -1,18 +1,18 @@
 {
-  "version": "2.5.0",
-  "versionCode": 237,
-  "publishedAt": "2026-12-29T18:40:00Z",
-  "changelog": "Kairos v2.5.0（同步 RikkaHub 3.5.0 底座 × 云沙箱与多工作区 × Agent 内核加固）：\n\n1. 聊天交互升级：支持划词引用回复、编辑消息自动暂存未发草稿、有上下文压缩检查点时支持「从最近检查点创建分支」（工坊对话分叉完整保留工作区上下文），并支持直接点击消息里的工作区文件链接打开文件；修复返回与抽屉展开时键盘残留。\n2. 多工作区与云沙箱（Room v38）：新增 E2B 兼容云沙箱工作区（状态/暂停/重置/端口链接），支持单个角色绑定主工作区 + 多个远程工作区；本地 PRoot 工坊与云沙箱保持默认免审批丝滑连跑，SSH 真实主机默认启用 shell 审批防误操作。\n3. 长文档按需读取与 MCP 换代：模型支持工具时超长附件改为附预览 + `read_document` 工具按需分段读/搜；MCP 底层升级至 `mcp4k 0.2.0`（支持 MCP 技能与新版详情页）；新增 AnySearch 搜索引擎、记忆 JSON 导入导出（兼容原版 `/profile.md` / `/preferences.md` 无重复合并至 `/core.md` / `/state.md`）、提供商分类筛选（已移除商业推广项）以及可选的 AI 工具自动审批（默认关闭）。\n4. Agent 内核与稳定性加固：Loop Guard 死循环熔断现覆盖自动审批调用、规范化 JSON 参数并拦截 `A->B->A->B` 交替循环（执行前即熔断并回填合法结果）；引入 `Tool.readOnly` 解耦无副作用只读工具并发；单轮冻结工作区系统提示词保护 Prompt Caching 前缀；收紧 RP 本地桥接与镜像同步仅限本地工坊；新增 Responses API 密文思考块跨渠道/跨模型作用域隔离与 `reasoning_details` 空值覆盖防护。\n5. 注意：ChatGPT 账号登录已随上游迁移至 SIWC，升级后旧版 Codex 凭据会自动清空，需重新登录一次。",
+  "version": "2.5.1",
+  "versionCode": 238,
+  "publishedAt": "2026-12-30T11:10:00Z",
+  "changelog": "Kairos v2.5.1（同步 RikkaHub 3.5.1 安全与终端修复）：\n\n1. 工作区清理与删除防软链穿透：新增 `deleteRecursivelyNoFollow()`，清理临时目录、删除/覆盖工作区文件、卸载/重置技能、删除文档与临时上传缓存时不再跟随软链，避免误删手机共享存储真实文件；同时加固 Kairos 独有的共享 Linux 底座安装/清理、旧独立底座迁移及 `.kairos/rp` 旧镜像目录清理路径。\n2. 修复本地和 SSH 工作区终端一直停在加载中的问题（`WorkspaceDetailVM` 初始化时立即加载工作区信息，不再依赖 `onResume`）。",
   "downloads": [
     {
-      "name": "kairos-2.5.0-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.5.0/kairos-2.5.0-arm64-v8a.apk",
-      "size": "约 60 MB"
+      "name": "kairos-2.5.1-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.5.1/kairos-2.5.1-arm64-v8a.apk",
+      "size": "约 61 MB"
     },
     {
-      "name": "kairos-2.5.0-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.5.0/kairos-2.5.0-universal.apk",
-      "size": "约 63 MB"
+      "name": "kairos-2.5.1-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.5.1/kairos-2.5.1-universal.apk",
+      "size": "约 64 MB"
     }
   ]
 }

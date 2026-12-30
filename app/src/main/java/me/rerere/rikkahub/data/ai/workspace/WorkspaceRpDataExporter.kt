@@ -23,6 +23,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryGraphRepository
+import me.rerere.workspace.deleteRecursivelyNoFollow
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceDefaults
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
@@ -197,7 +198,7 @@ class WorkspaceRpDataExporter(
         // 清理已移出当前范围的旧角色镜像目录
         charsRootDir.listFiles()?.forEach { child ->
             if (child.isDirectory && child.name !in activeSlugSet) {
-                child.deleteRecursively()
+                child.deleteRecursivelyNoFollow()
             }
         }
 

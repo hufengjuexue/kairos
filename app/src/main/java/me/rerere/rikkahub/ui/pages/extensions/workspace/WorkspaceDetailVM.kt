@@ -53,6 +53,7 @@ import me.rerere.workspace.WorkspaceLayout
 import me.rerere.workspace.WorkspaceManager
 import me.rerere.workspace.WorkspacePathExistsException
 import me.rerere.workspace.WorkspaceStorageArea
+import me.rerere.workspace.deleteRecursivelyNoFollow
 import me.rerere.workspace.sandbox.SandboxAddressException
 import me.rerere.workspace.sandbox.SandboxAuthException
 import me.rerere.workspace.sandbox.SandboxBusyException
@@ -519,9 +520,11 @@ class WorkspaceDetailVM(
     }
 
     init {
+        // 终端页也用这个 VM 但不会调用 onResume, 工作区信息必须在这里加载
+        loadWorkspace()
         viewModelScope.launch {
             val startsOnAccess = repository.getById(id)?.capabilities()?.startsOnAccess ?: return@launch
-            if (startsOnAccess) loadWorkspace() else refresh()
+            if (!startsOnAccess) refresh()
         }
     }
 
@@ -896,7 +899,7 @@ class WorkspaceDetailVM(
                     return@launch
                 }
                 withContext(Dispatchers.IO) {
-                    wsManager.ownLinuxDir(workspace.root).deleteRecursively()
+                    wsManager.ownLinuxDir(workspace.root).deleteRecursivelyNoFollow()
                 }
                 repository.checkIntegrity()
                 loadWorkspace()
