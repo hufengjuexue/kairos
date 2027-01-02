@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,6 +56,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
@@ -346,9 +348,18 @@ fun MemoryGraphTab(
             GraphNodeType.entries.forEach { type ->
                 val count = snapshot.nodes.count { it.type == type }
                 if (count > 0) {
+                    val chipColor = nodeTypeColor(type)
                     FilterChip(
                         selected = selectedType == type,
                         onClick = { selectedType = if (selectedType == type) null else type },
+                        leadingIcon = {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(chipColor),
+                            )
+                        },
                         label = { Text("${nodeTypeLabel(type)} ($count)") },
                     )
                 }
@@ -425,6 +436,7 @@ fun MemoryGraphTab(
                     item(
                         headlineContent = {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -436,22 +448,13 @@ fun MemoryGraphTab(
                                 )
                                 Text(
                                     text = node.name,
+                                    modifier = Modifier.weight(1f, fill = false),
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = nodeTypeColor(node.type).copy(alpha = 0.14f),
-                                ) {
-                                    Text(
-                                        text = nodeTypeLabel(node.type),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = nodeTypeColor(node.type),
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
+                                GraphNodeTypeBadge(type = node.type)
                             }
                         },
                         supportingContent = {
@@ -558,6 +561,10 @@ private fun GraphNetworkCanvasCard(
     val onSurfaceColor = MaterialTheme.colorScheme.onSurface
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
     val surfaceBadgeColor = MaterialTheme.colorScheme.surface
+    val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val typeColorMap = remember(isDarkTheme) {
+        GraphNodeType.entries.associateWith { resolveNodeTypeColor(it, isDarkTheme) }
+    }
     val labelStyle = remember(onSurfaceColor) {
         TextStyle(color = onSurfaceColor, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
@@ -796,7 +803,7 @@ private fun GraphNetworkCanvasCard(
                 nodes.forEach { node ->
                     val pos = nodeScreenPos[node.id] ?: return@forEach
                     val radius = nodeRadii[node.id] ?: 16f
-                    val baseColor = nodeTypeColor(node.type)
+                    val baseColor = typeColorMap[node.type] ?: primaryColor
                     val isSelected = node.id == selectedNodeId
                     val isConnected = selectedNodeId == null || isSelected || edges.any {
                         (it.fromId == selectedNodeId && it.toId == node.id) ||
@@ -1012,75 +1019,84 @@ private fun SelectedNodeTimelineCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // 顶部元信息栏：左侧类型圆点 + 类型标签，右侧操作按钮，避免挤压下方标题与长摘要
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = node.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = nodeTypeColor(node.type).copy(alpha = 0.14f),
-                        ) {
-                            Text(
-                                text = nodeTypeLabel(node.type),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = nodeTypeColor(node.type),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    if (node.aliases.isNotEmpty()) {
-                        Text(
-                            text = node.aliases.joinToString(" / "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (node.summary.isNotBlank()) {
-                        Text(
-                            text = node.summary,
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(nodeTypeColor(node.type)),
+                    )
+                    GraphNodeTypeBadge(type = node.type)
                 }
-                Row {
-                    IconButton(onClick = onEditNode) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    IconButton(onClick = onEditNode, modifier = Modifier.size(36.dp)) {
                         Icon(
                             imageVector = HugeIcons.PencilEdit01,
                             contentDescription = stringResource(R.string.assistant_page_graph_edit_node),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     if (onMergeNode != null) {
-                        IconButton(onClick = onMergeNode) {
+                        IconButton(onClick = onMergeNode, modifier = Modifier.size(36.dp)) {
                             Icon(
                                 imageVector = HugeIcons.GitFork,
                                 contentDescription = stringResource(R.string.assistant_page_graph_merge_node),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
-                    IconButton(onClick = onAddRelationFromNode) {
+                    IconButton(onClick = onAddRelationFromNode, modifier = Modifier.size(36.dp)) {
                         Icon(
                             imageVector = HugeIcons.Add01,
                             contentDescription = stringResource(R.string.assistant_page_graph_add_relation),
+                            modifier = Modifier.size(18.dp),
                         )
                     }
-                    IconButton(onClick = onDeleteNode) {
+                    IconButton(onClick = onDeleteNode, modifier = Modifier.size(36.dp)) {
                         Icon(
                             imageVector = HugeIcons.Delete01,
                             contentDescription = stringResource(R.string.delete),
                             tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
+                }
+            }
+
+            // 实体名称、别名与完整摘要占满 100% 宽度
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = node.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (node.aliases.isNotEmpty()) {
+                    Text(
+                        text = node.aliases.joinToString(" / "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (node.summary.isNotBlank()) {
+                    Text(
+                        text = node.summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
             }
 
@@ -1201,33 +1217,36 @@ private fun GraphEdgeRow(
             .clip(RoundedCornerShape(12.dp))
             .clickable { onSelectRelatedNode(otherNodeId) },
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = "${fromNode?.name ?: edge.fromId}  --[${edge.relation}]-->  ${toNode?.name ?: edge.toId}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (edge.isCurrent) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            if (edge.excerpt.isNotBlank()) {
                 Text(
-                    text = "${fromNode?.name ?: edge.fromId}  --[${edge.relation}]-->  ${toNode?.name ?: edge.toId}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = if (edge.isCurrent) {
-                        MaterialTheme.colorScheme.onSurface
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    text = edge.excerpt,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                if (edge.excerpt.isNotBlank()) {
-                    Text(
-                        text = edge.excerpt,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
                 Text(
                     text = if (edge.isCurrent) {
                         stringResource(R.string.assistant_page_graph_valid_since, timeRange)
@@ -1236,36 +1255,45 @@ private fun GraphEdgeRow(
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.outline,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onToggleState) {
-                    Text(
-                        text = stringResource(
-                            if (edge.isCurrent) {
-                                R.string.assistant_page_graph_mark_past
-                            } else {
-                                R.string.assistant_page_graph_restore
-                            }
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-                IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = HugeIcons.PencilEdit01,
-                        contentDescription = stringResource(R.string.assistant_page_graph_edit_edge),
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        imageVector = HugeIcons.Delete01,
-                        contentDescription = stringResource(R.string.delete),
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    TextButton(
+                        onClick = onToggleState,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (edge.isCurrent) {
+                                    R.string.assistant_page_graph_mark_past
+                                } else {
+                                    R.string.assistant_page_graph_restore
+                                }
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = HugeIcons.PencilEdit01,
+                            contentDescription = stringResource(R.string.assistant_page_graph_edit_edge),
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = HugeIcons.Delete01,
+                            contentDescription = stringResource(R.string.delete),
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -1531,14 +1559,54 @@ private fun nodeTypeLabel(type: GraphNodeType): String = when (type) {
     GraphNodeType.CONCEPT -> stringResource(R.string.assistant_page_graph_type_concept)
 }
 
-private fun nodeTypeColor(type: GraphNodeType): Color = when (type) {
-    GraphNodeType.CHARACTER -> Color(0xFF6750A4)
-    GraphNodeType.LOCATION -> Color(0xFF0B8043)
-    GraphNodeType.FACTION -> Color(0xFFC5221F)
-    GraphNodeType.ITEM -> Color(0xFFD97706)
-    GraphNodeType.VOW -> Color(0xFFAD1457)
-    GraphNodeType.EVENT -> Color(0xFF0284C7)
-    GraphNodeType.CONCEPT -> Color(0xFF5F6368)
+@Composable
+private fun GraphNodeTypeBadge(
+    type: GraphNodeType,
+    modifier: Modifier = Modifier,
+) {
+    val color = nodeTypeColor(type)
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        color = color.copy(alpha = 0.16f),
+    ) {
+        Text(
+            text = nodeTypeLabel(type),
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun nodeTypeColor(type: GraphNodeType): Color {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    return resolveNodeTypeColor(type, isDark)
+}
+
+private fun resolveNodeTypeColor(type: GraphNodeType, isDark: Boolean): Color = if (isDark) {
+    when (type) {
+        GraphNodeType.CHARACTER -> Color(0xFFB69DF8)
+        GraphNodeType.LOCATION -> Color(0xFF5DD39E)
+        GraphNodeType.FACTION -> Color(0xFFFF897D)
+        GraphNodeType.ITEM -> Color(0xFFFFB74D)
+        GraphNodeType.VOW -> Color(0xFFF48FB1)
+        GraphNodeType.EVENT -> Color(0xFF64B5F6)
+        GraphNodeType.CONCEPT -> Color(0xFFB0BEC5)
+    }
+} else {
+    when (type) {
+        GraphNodeType.CHARACTER -> Color(0xFF6750A4)
+        GraphNodeType.LOCATION -> Color(0xFF0B8043)
+        GraphNodeType.FACTION -> Color(0xFFC5221F)
+        GraphNodeType.ITEM -> Color(0xFFD97706)
+        GraphNodeType.VOW -> Color(0xFFAD1457)
+        GraphNodeType.EVENT -> Color(0xFF0284C7)
+        GraphNodeType.CONCEPT -> Color(0xFF5F6368)
+    }
 }
 
 private fun formatGraphDate(timestamp: Long): String {
