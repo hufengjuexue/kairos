@@ -1,17 +1,17 @@
 {
-  "version": "2.5.1",
-  "versionCode": 238,
-  "publishedAt": "2026-12-30T11:10:00Z",
-  "changelog": "Kairos v2.5.1（同步 RikkaHub 3.5.1 安全与终端修复）：\n\n1. 工作区清理与删除防软链穿透：新增 `deleteRecursivelyNoFollow()`，清理临时目录、删除/覆盖工作区文件、卸载/重置技能、删除文档与临时上传缓存时不再跟随软链，避免误删手机共享存储真实文件；同时加固 Kairos 独有的共享 Linux 底座安装/清理、旧独立底座迁移及 `.kairos/rp` 旧镜像目录清理路径。\n2. 修复本地和 SSH 工作区终端一直停在加载中的问题（`WorkspaceDetailVM` 初始化时立即加载工作区信息，不再依赖 `onResume`）。",
+  "version": "2.5.2",
+  "versionCode": 239,
+  "publishedAt": "2027-01-02T05:17:00Z",
+  "changelog": "Kairos v2.5.2（关系图谱 UI 排布与配色优化）：\n\n1. 修复选中节点详情卡被右侧操作按钮挤成窄竖条的问题：顶部元信息栏与下方名称/别名/完整摘要上下分层，正文与关系边条目均占满卡片宽度。\n2. 修复实体列表长标题把右侧类型标签挤成竖排或完全挡掉的问题：类型胶囊固定保留完整宽度、单行不换行，长标题优雅省略截断。\n3. 适配深色模式高对比度类型色板，并在顶部类型过滤栏增加对应颜色圆点作为图例，一眼区分各类节点。",
   "downloads": [
     {
-      "name": "kairos-2.5.1-arm64-v8a.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.5.1/kairos-2.5.1-arm64-v8a.apk",
+      "name": "kairos-2.5.2-arm64-v8a.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.5.2/kairos-2.5.2-arm64-v8a.apk",
       "size": "约 61 MB"
     },
     {
-      "name": "kairos-2.5.1-universal.apk",
-      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.5.1/kairos-2.5.1-universal.apk",
+      "name": "kairos-2.5.2-universal.apk",
+      "url": "https://github.com/hufengjuexue/kairos/releases/download/v2.5.2/kairos-2.5.2-universal.apk",
       "size": "约 64 MB"
     }
   ]
